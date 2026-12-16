@@ -68,16 +68,38 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self' kaptu:; img-src 'self' data: blob: kaptu:; connect-src 'self' kaptu: blob:; style-src 'self' 'unsafe-inline'"
+      "csp": "default-src 'self' kaptu: http://kaptu.localhost; img-src 'self' data: blob: kaptu: http://kaptu.localhost; connect-src 'self' kaptu: http://kaptu.localhost blob:; style-src 'self' 'unsafe-inline'"
     }
   },
   "bundle": {
     "active": true,
     "targets": "all",
+    "category": "Utility",
+    "shortDescription": "Lightweight cross-platform screenshot, annotation & beautifier utility",
+    "longDescription": "Kaptu is a lightweight, cross-platform desktop screenshot utility built with Tauri 2.0, Rust, and Canvas 2D.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico",
       "icons/icon.png"
-    ]
+    ],
+    "macOS": {
+      "minimumSystemVersion": "12.0"
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser"
+      }
+    },
+    "linux": {
+      "deb": {
+        "depends": ["libgtk-layer-shell0"]
+      },
+      "rpm": {
+        "depends": ["gtk-layer-shell"]
+      }
+    }
   }
 }

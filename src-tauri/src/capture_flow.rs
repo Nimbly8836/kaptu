@@ -15,7 +15,9 @@ use uuid::Uuid;
 
 use crate::commands::{ActionDispatchResponse, AppState};
 use crate::gallery;
-use crate::platform::{install_overlay_escape_handler, overlay_handle_for_window};
+use crate::platform::{
+    install_overlay_escape_handler, overlay_handle_for_window, span_window_to_display,
+};
 use crate::quick_access;
 
 /// Active frozen capture session kept in memory only while the overlay is open.
@@ -113,6 +115,7 @@ pub fn reveal_overlay_for_session(app: &AppHandle, session_id: Uuid) {
             if let Err(err) = state.services.overlay.show_overlay(&handle, &display_meta) {
                 warn!(error = %err, "show_overlay failed");
             }
+            span_window_to_display(&window, &display_meta);
             let _ = window.show();
             let _ = window.set_focus();
         }

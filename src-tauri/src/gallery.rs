@@ -8,7 +8,9 @@ use tracing::{info, warn};
 use uuid::Uuid;
 
 use crate::commands::AppState;
-use crate::platform::{install_overlay_escape_handler, overlay_handle_for_window};
+use crate::platform::{
+    install_overlay_escape_handler, overlay_handle_for_window, span_window_to_display,
+};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct PackZipResult {
@@ -68,6 +70,7 @@ pub fn open_gallery(app: &AppHandle) -> Result<Vec<HistoryRecord>, String> {
             let handle = overlay_handle_for_window(&window);
             if let Some(display) = &target_display {
                 let _ = state.services.overlay.show_overlay(&handle, display);
+                span_window_to_display(&window, display);
             }
             let _ = window.emit("kaptu://gallery-updated", &records_for_event);
             let _ = window.show();

@@ -1,4 +1,4 @@
-use kaptu_core::{OverlayHandle, PlatformServices};
+use kaptu_core::{DisplayFrameMeta, OverlayHandle, PlatformServices};
 use serde::Serialize;
 use tauri::WebviewWindow;
 
@@ -9,6 +9,27 @@ use tauri::WebviewWindow;
 pub enum ModifierStyle {
     Meta,
     Ctrl,
+}
+
+/// Position and size a full-screen overlay/gallery window on non-layer-shell platforms (macOS/Windows).
+/// On Linux, `gtk-layer-shell` 4-edge anchoring handles sizing natively.
+pub fn span_window_to_display(window: &WebviewWindow, display: &DisplayFrameMeta) {
+    #[cfg(not(target_os = "linux"))]
+    {
+        use tauri::{LogicalPosition, LogicalSize, Position, Size};
+        let _ = window.set_position(Position::Logical(LogicalPosition::new(
+            display.logical_x,
+            display.logical_y,
+        )));
+        let _ = window.set_size(Size::Logical(LogicalSize::new(
+            display.logical_width,
+            display.logical_height,
+        )));
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = (window, display);
+    }
 }
 
 /// Assemble the OS-specific 5-trait backend bundle.

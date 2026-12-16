@@ -247,6 +247,23 @@ export interface BackgroundSpec {
   aspect_ratio: AspectRatioPreset;
 }
 
+export type ExportFormat = "png" | "jpeg";
+
+export interface ExportSpec {
+  scene: AnnotationScene;
+  background: BackgroundSpec;
+  format: ExportFormat;
+  jpeg_quality: number;
+  scale: number;
+}
+
+export interface EditorExportResult {
+  width: number;
+  height: number;
+  copied: boolean;
+  saved_path: string | null;
+}
+
 export type ScreenCorner = "top_left" | "top_right" | "bottom_left" | "bottom_right";
 
 export interface GeneralConfig {

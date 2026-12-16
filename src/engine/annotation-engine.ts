@@ -1,0 +1,833 @@
+import type {
+  AnnotationItem,
+  AnnotationScene,
+  AspectRatioPreset,
+  BackgroundSpec,
+  LogicalPoint,
+  NormalizedRect,
+} from "../lib/types";
+import { rgbaToCss } from "./presets";
+
+export interface BeautifierLayout {
+  canvasW: number;
+  canvasH: number;
+  cardX: number;
+  cardY: number;
+  cardW: number;
+  cardH: number;
+  imgX: number;
+  imgY: number;
+  imgW: number;
+  imgH: number;
+}
+
+export type ItemHandle = "move" | "start" | "end" | "nw" | "ne" | "se" | "sw";
+
+function aspectRatioValue(preset: AspectRatioPreset): number | null {
+  switch (preset) {
+    case "auto":
+      return null;
+    case "ratio16x9":
+      return 16 / 9;
+    case "ratio4x3":
+      return 4 / 3;
+    case "ratio1x1":
+      return 1;
+    case "ratio3x2":
+      return 3 / 2;
+  }
+}
+
+/**
+ * Exact layout math mirrored 1-to-1 with `crates/kaptu-core/src/render.rs::compose_background`.
+ */
+export function computeBeautifierLayout(
+  imgW: number,
+  imgH: number,
+  bg: BackgroundSpec,
+): BeautifierLayout {
+  if (!bg.enabled) {
+    return {
+      canvasW: imgW,
+      canvasH: imgH,
+      cardX: 0,
+      cardY: 0,
+      cardW: imgW,
+      cardH: imgH,
+      imgX: 0,
+      imgY: 0,
+      imgW,
+      imgH,
+    };
+  }
+
+  const inset = Math.max(0, bg.inset);
+  const padding = Math.max(0, bg.padding);
+  const cardW = imgW + inset * 2;
+  const cardH = imgH + inset * 2;
+
+  let canvasW = Math.ceil(cardW + padding * 2);
+  let canvasH = Math.ceil(cardH + padding * 2);
+
+  const ratio = aspectRatioValue(bg.aspect_ratio);
+  if (ratio !== null) {
+    const cur = canvasW / Math.max(1, canvasH);
+    if (cur < ratio) {
+      canvasW = Math.ceil(canvasH * ratio);
+    } else if (cur > ratio) {
+      canvasH = Math.ceil(canvasW / ratio);
+    }
+  }
+
+  const cardX = Math.round((canvasW - cardW) * 0.5);
+  const cardY = Math.round((canvasH - cardH) * 0.5);
+
+  return {
+    canvasW,
+    canvasH,
+    cardX,
+    cardY,
+    cardW,
+    cardH,
+    imgX: cardX + inset,
+    imgY: cardY + inset,
+    imgW,
+    imgH,
+  };
+}
+
+function distToSegment(p: LogicalPoint, a: LogicalPoint, b: LogicalPoint): number {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq < 1e-4) return Math.hypot(p.x - a.x, p.y - a.y);
+  const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / lenSq));
+  return Math.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy));
+}
+
+export function getItemBounds(item: AnnotationItem): NormalizedRect {
+  switch (item.kind) {
+    case "arrow":
+    case "line": {
+      const x = Math.min(item.start.x, item.end.x);
+      const y = Math.min(item.start.y, item.end.y);
+      return {
+        x,
+        y,
+        width: Math.abs(item.end.x - item.start.x),
+        height: Math.abs(item.end.y - item.start.y),
+      };
+    }
+    case "rectangle":
+    case "ellipse":
+    case "pixelate":
+    case "blur":
+      return item.rect;
+    case "counter":
+      return {
+        x: item.center.x - item.radius,
+        y: item.center.y - item.radius,
+        width: item.radius * 2,
+        height: item.radius * 2,
+      };
+    case "text": {
+      const approxW = Math.max(36, item.text.length * item.font_size * 0.62) + 18;
+      const approxH = item.font_size * 1.25 + 10;
+      return {
+        x: item.position.x - 9,
+        y: item.position.y - 5,
+        width: approxW,
+        height: approxH,
+      };
+    }
+    case "freehand":
+    case "highlighter": {
+      if (item.points.length === 0) return { x: 0, y: 0, width: 0, height: 0 };
+      let minX = item.points[0].x;
+      let maxX = item.points[0].x;
+      let minY = item.points[0].y;
+      let maxY = item.points[0].y;
+      for (const pt of item.points) {
+        if (pt.x < minX) minX = pt.x;
+        if (pt.x > maxX) maxX = pt.x;
+        if (pt.y < minY) minY = pt.y;
+        if (pt.y > maxY) maxY = pt.y;
+      }
+      return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
+    }
+  }
+}
+
+export function hitTestItemHandle(
+  item: AnnotationItem,
+  point: LogicalPoint,
+  tolerance = 10,
+): ItemHandle | null {
+  if (item.kind === "arrow" || item.kind === "line") {
+    if (Math.hypot(point.x - item.start.x, point.y - item.start.y) <= tolerance) return "start";
+    if (Math.hypot(point.x - item.end.x, point.y - item.end.y) <= tolerance) return "end";
+    if (distToSegment(point, item.start, item.end) <= Math.max(tolerance, item.stroke_width)) {
+      return "move";
+    }
+    return null;
+  }
+
+  if (
+    item.kind === "rectangle" ||
+    item.kind === "ellipse" ||
+    item.kind === "pixelate" ||
+    item.kind === "blur"
+  ) {
+    const r = item.rect;
+    if (Math.hypot(point.x - r.x, point.y - r.y) <= tolerance) return "nw";
+    if (Math.hypot(point.x - (r.x + r.width), point.y - r.y) <= tolerance) return "ne";
+    if (Math.hypot(point.x - (r.x + r.width), point.y - (r.y + r.height)) <= tolerance) return "se";
+    if (Math.hypot(point.x - r.x, point.y - (r.y + r.height)) <= tolerance) return "sw";
+    if (
+      point.x >= r.x - 4 &&
+      point.x <= r.x + r.width + 4 &&
+      point.y >= r.y - 4 &&
+      point.y <= r.y + r.height + 4
+    ) {
+      return "move";
+    }
+    return null;
+  }
+
+  if (item.kind === "counter") {
+    return Math.hypot(point.x - item.center.x, point.y - item.center.y) <= item.radius + 6
+      ? "move"
+      : null;
+  }
+
+  if (item.kind === "text") {
+    const b = getItemBounds(item);
+    return point.x >= b.x &&
+      point.x <= b.x + b.width &&
+      point.y >= b.y &&
+      point.y <= b.y + b.height
+      ? "move"
+      : null;
+  }
+
+  const pts = item.points;
+  const hitTol = Math.max(tolerance, item.stroke_width * 0.6);
+  for (let i = 1; i < pts.length; i++) {
+    if (distToSegment(point, pts[i - 1], pts[i]) <= hitTol) {
+      return "move";
+    }
+  }
+  return null;
+}
+
+export function translateAnnotationItem(
+  item: AnnotationItem,
+  dx: number,
+  dy: number,
+): AnnotationItem {
+  switch (item.kind) {
+    case "arrow":
+    case "line":
+      return {
+        ...item,
+        start: { x: item.start.x + dx, y: item.start.y + dy },
+        end: { x: item.end.x + dx, y: item.end.y + dy },
+      };
+    case "rectangle":
+    case "ellipse":
+    case "pixelate":
+    case "blur":
+      return {
+        ...item,
+        rect: { ...item.rect, x: item.rect.x + dx, y: item.rect.y + dy },
+      };
+    case "counter":
+      return { ...item, center: { x: item.center.x + dx, y: item.center.y + dy } };
+    case "text":
+      return { ...item, position: { x: item.position.x + dx, y: item.position.y + dy } };
+    case "freehand":
+    case "highlighter":
+      return {
+        ...item,
+        points: item.points.map((p) => ({ x: p.x + dx, y: p.y + dy })),
+      };
+  }
+}
+
+export function resizeAnnotationItem(
+  origin: AnnotationItem,
+  handle: ItemHandle,
+  startPoint: LogicalPoint,
+  currentPoint: LogicalPoint,
+): AnnotationItem {
+  if (handle === "move") {
+    return translateAnnotationItem(
+      origin,
+      currentPoint.x - startPoint.x,
+      currentPoint.y - startPoint.y,
+    );
+  }
+
+  if (origin.kind === "arrow" || origin.kind === "line") {
+    if (handle === "start") return { ...origin, start: { ...currentPoint } };
+    if (handle === "end") return { ...origin, end: { ...currentPoint } };
+    return origin;
+  }
+
+  if (
+    origin.kind === "rectangle" ||
+    origin.kind === "ellipse" ||
+    origin.kind === "pixelate" ||
+    origin.kind === "blur"
+  ) {
+    let left = origin.rect.x;
+    let right = origin.rect.x + origin.rect.width;
+    let top = origin.rect.y;
+    let bottom = origin.rect.y + origin.rect.height;
+
+    if (handle.includes("w")) left = currentPoint.x;
+    if (handle.includes("e")) right = currentPoint.x;
+    if (handle.includes("n")) top = currentPoint.y;
+    if (handle.includes("s")) bottom = currentPoint.y;
+
+    return {
+      ...origin,
+      rect: {
+        x: Math.min(left, right),
+        y: Math.min(top, bottom),
+        width: Math.max(4, Math.abs(right - left)),
+        height: Math.max(4, Math.abs(bottom - top)),
+      },
+    };
+  }
+
+  return origin;
+}
+
+/**
+ * Pure TypeScript Canvas 2D renderer for the Annotation Editor & Background Beautifier.
+ *
+ * Uses strictly Canvas 2D (zero WebGL) and mirrors `crates/kaptu-core/src/render.rs`
+ * so live interactive previews match Rust exports pixel-for-pixel.
+ */
+export class AnnotationCanvasEngine {
+  private canvas: HTMLCanvasElement | null = null;
+  private ctx: CanvasRenderingContext2D | null = null;
+  private sourceCanvas: HTMLCanvasElement | null = null;
+  private sourceCtx: CanvasRenderingContext2D | null = null;
+  private edgeColor = "rgb(24, 26, 34)";
+  private layout: BeautifierLayout = {
+    canvasW: 1,
+    canvasH: 1,
+    cardX: 0,
+    cardY: 0,
+    cardW: 1,
+    cardH: 1,
+    imgX: 0,
+    imgY: 0,
+    imgW: 1,
+    imgH: 1,
+  };
+
+  attach(canvas: HTMLCanvasElement): void {
+    this.canvas = canvas;
+    this.ctx = canvas.getContext("2d", { alpha: true });
+  }
+
+  detach(): void {
+    this.canvas = null;
+    this.ctx = null;
+    this.sourceCanvas = null;
+    this.sourceCtx = null;
+  }
+
+  setSourceImage(img: HTMLImageElement): void {
+    const off = document.createElement("canvas");
+    off.width = img.naturalWidth;
+    off.height = img.naturalHeight;
+    const offCtx = off.getContext("2d", { willReadFrequently: true });
+    if (offCtx) {
+      offCtx.drawImage(img, 0, 0);
+      this.sourceCanvas = off;
+      this.sourceCtx = offCtx;
+      try {
+        const px = offCtx.getImageData(0, 0, 1, 1).data;
+        if ((px[3] ?? 0) > 200) {
+          this.edgeColor = `rgb(${px[0]}, ${px[1]}, ${px[2]})`;
+        }
+      } catch {
+        this.edgeColor = "rgb(24, 26, 34)";
+      }
+    }
+  }
+
+  getLayout(): BeautifierLayout {
+    return this.layout;
+  }
+
+  /**
+   * Convert a canvas DOM event point into source-image pixel coordinates
+   * (accounting for display scaling, background padding/inset, and active crop).
+   */
+  clientToImagePoint(
+    clientX: number,
+    clientY: number,
+    crop: NormalizedRect | null,
+  ): LogicalPoint | null {
+    if (!this.canvas) return null;
+    const rect = this.canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+
+    const canvasX = ((clientX - rect.left) / rect.width) * this.layout.canvasW;
+    const canvasY = ((clientY - rect.top) / rect.height) * this.layout.canvasH;
+    const ox = crop ? crop.x : 0;
+    const oy = crop ? crop.y : 0;
+    return {
+      x: canvasX - this.layout.imgX + ox,
+      y: canvasY - this.layout.imgY + oy,
+    };
+  }
+
+  render(
+    scene: AnnotationScene,
+    bg: BackgroundSpec,
+    selectedId: string | null,
+    draftItem: AnnotationItem | null,
+    cropDraft: NormalizedRect | null,
+  ): void {
+    if (!this.canvas || !this.ctx || !this.sourceCanvas) return;
+
+    const srcW = this.sourceCanvas.width;
+    const srcH = this.sourceCanvas.height;
+    const crop = scene.crop;
+    const cropX = crop ? Math.max(0, Math.floor(crop.x)) : 0;
+    const cropY = crop ? Math.max(0, Math.floor(crop.y)) : 0;
+    const imgW = crop ? Math.max(1, Math.min(srcW - cropX, Math.round(crop.width))) : srcW;
+    const imgH = crop ? Math.max(1, Math.min(srcH - cropY, Math.round(crop.height))) : srcH;
+
+    const layout = computeBeautifierLayout(imgW, imgH, bg);
+    this.layout = layout;
+
+    if (this.canvas.width !== layout.canvasW || this.canvas.height !== layout.canvasH) {
+      this.canvas.width = layout.canvasW;
+      this.canvas.height = layout.canvasH;
+    }
+
+    const ctx = this.ctx;
+    ctx.clearRect(0, 0, layout.canvasW, layout.canvasH);
+
+    // 1. Background fill
+    if (bg.enabled) {
+      this.drawBackgroundFill(ctx, layout.canvasW, layout.canvasH, bg);
+      this.drawDropShadowAndInset(ctx, layout, bg);
+    }
+
+    // 2. Clipped Screenshot + Redactions + Vector Annotations
+    ctx.save();
+    const cornerR = bg.enabled
+      ? bg.inset > 0.5
+        ? Math.max(0, bg.corner_radius - bg.inset * 0.6)
+        : Math.max(0, bg.corner_radius)
+      : 0;
+
+    ctx.beginPath();
+    if (cornerR > 0.5) {
+      ctx.roundRect(layout.imgX, layout.imgY, imgW, imgH, cornerR);
+    } else {
+      ctx.rect(layout.imgX, layout.imgY, imgW, imgH);
+    }
+    ctx.clip();
+
+    // Draw cropped source screenshot
+    ctx.drawImage(
+      this.sourceCanvas,
+      cropX,
+      cropY,
+      imgW,
+      imgH,
+      layout.imgX,
+      layout.imgY,
+      imgW,
+      imgH,
+    );
+
+    const allItems = draftItem ? [...scene.items, draftItem] : scene.items;
+    const offsetX = layout.imgX - cropX;
+    const offsetY = layout.imgY - cropY;
+
+    // 2a. Redactions (Pixelate & Blur)
+    for (const item of allItems) {
+      if (item.kind === "pixelate") {
+        this.drawPixelatePreview(ctx, item.rect, item.block_size, offsetX, offsetY);
+      } else if (item.kind === "blur") {
+        this.drawBlurPreview(ctx, item.rect, item.radius, offsetX, offsetY);
+      }
+    }
+
+    // 2b. Vector Annotations
+    for (const item of allItems) {
+      this.drawVectorItem(ctx, item, offsetX, offsetY);
+    }
+
+    // 2c. Crop draft overlay if actively cropping
+    if (cropDraft && cropDraft.width > 0 && cropDraft.height > 0) {
+      const cx = cropDraft.x + offsetX;
+      const cy = cropDraft.y + offsetY;
+      ctx.save();
+      ctx.fillStyle = "rgba(8, 10, 16, 0.52)";
+      ctx.beginPath();
+      ctx.rect(layout.imgX, layout.imgY, imgW, imgH);
+      ctx.rect(cx, cy, cropDraft.width, cropDraft.height);
+      ctx.fill("evenodd");
+      ctx.strokeStyle = "#38bdf8";
+      ctx.lineWidth = 2;
+      ctx.setLineDash([6, 4]);
+      ctx.strokeRect(cx + 0.5, cy + 0.5, cropDraft.width - 1, cropDraft.height - 1);
+      ctx.restore();
+    }
+
+    ctx.restore();
+
+    // 3. Selection handles (rendered unclipped on top so handles remain clearly visible)
+    if (selectedId) {
+      const selected = scene.items.find((it) => it.id === selectedId);
+      if (selected) {
+        this.drawSelectionChrome(ctx, selected, offsetX, offsetY);
+      }
+    }
+  }
+
+  private drawBackgroundFill(
+    ctx: CanvasRenderingContext2D,
+    w: number,
+    h: number,
+    bg: BackgroundSpec,
+  ): void {
+    const fill = bg.fill;
+    if (fill.type === "transparent") return;
+    if (fill.type === "solid") {
+      ctx.fillStyle = rgbaToCss(fill.color);
+      ctx.fillRect(0, 0, w, h);
+      return;
+    }
+    if (fill.stops.length >= 2) {
+      const rad = ((fill.angle_deg - 90) * Math.PI) / 180;
+      const dx = Math.cos(rad);
+      const dy = Math.sin(rad);
+      const halfDiag = (Math.abs(w * dx) + Math.abs(h * dy)) * 0.5;
+      const cx = w * 0.5;
+      const cy = h * 0.5;
+      const grad = ctx.createLinearGradient(
+        cx - dx * halfDiag,
+        cy - dy * halfDiag,
+        cx + dx * halfDiag,
+        cy + dy * halfDiag,
+      );
+      for (const stop of fill.stops) {
+        grad.addColorStop(Math.max(0, Math.min(1, stop.offset)), rgbaToCss(stop.color));
+      }
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, w, h);
+    }
+  }
+
+  private drawDropShadowAndInset(
+    ctx: CanvasRenderingContext2D,
+    layout: BeautifierLayout,
+    bg: BackgroundSpec,
+  ): void {
+    ctx.save();
+    if (bg.shadow_blur > 0.5 && bg.shadow_opacity > 0.01) {
+      ctx.shadowColor = `rgba(0, 0, 0, ${bg.shadow_opacity})`;
+      ctx.shadowBlur = bg.shadow_blur;
+      ctx.shadowOffsetY = Math.round(bg.shadow_blur * 0.28);
+    }
+    ctx.fillStyle = bg.inset > 0.5 ? this.edgeColor : "rgba(0, 0, 0, 1)";
+    ctx.beginPath();
+    ctx.roundRect(
+      layout.cardX,
+      layout.cardY,
+      layout.cardW,
+      layout.cardH,
+      Math.max(0, bg.corner_radius),
+    );
+    ctx.fill();
+    ctx.restore();
+  }
+
+  private drawPixelatePreview(
+    ctx: CanvasRenderingContext2D,
+    rect: NormalizedRect,
+    blockSize: number,
+    ox: number,
+    oy: number,
+  ): void {
+    if (!this.sourceCanvas || !this.sourceCtx) return;
+    const x0 = Math.max(0, Math.floor(rect.x));
+    const y0 = Math.max(0, Math.floor(rect.y));
+    const rw = Math.min(this.sourceCanvas.width - x0, Math.ceil(rect.width));
+    const rh = Math.min(this.sourceCanvas.height - y0, Math.ceil(rect.height));
+    if (rw <= 0 || rh <= 0) return;
+
+    const block = Math.max(2, Math.round(blockSize));
+    const data = this.sourceCtx.getImageData(x0, y0, rw, rh).data;
+
+    for (let by = 0; by < rh; by += block) {
+      const bh = Math.min(block, rh - by);
+      for (let bx = 0; bx < rw; bx += block) {
+        const bw = Math.min(block, rw - bx);
+        let r = 0;
+        let g = 0;
+        let b = 0;
+        let count = 0;
+        for (let py = by; py < by + bh; py++) {
+          for (let px = bx; px < bx + bw; px++) {
+            const idx = (py * rw + px) * 4;
+            r += data[idx] ?? 0;
+            g += data[idx + 1] ?? 0;
+            b += data[idx + 2] ?? 0;
+            count++;
+          }
+        }
+        if (count > 0) {
+          ctx.fillStyle = `rgb(${Math.round(r / count)}, ${Math.round(g / count)}, ${Math.round(b / count)})`;
+          ctx.fillRect(x0 + bx + ox, y0 + by + oy, bw, bh);
+        }
+      }
+    }
+  }
+
+  private drawBlurPreview(
+    ctx: CanvasRenderingContext2D,
+    rect: NormalizedRect,
+    radius: number,
+    ox: number,
+    oy: number,
+  ): void {
+    if (!this.sourceCanvas || rect.width <= 1 || rect.height <= 1) return;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(rect.x + ox, rect.y + oy, rect.width, rect.height);
+    ctx.clip();
+    ctx.filter = `blur(${Math.max(1, radius * 0.75)}px)`;
+    ctx.drawImage(this.sourceCanvas, ox, oy);
+    ctx.restore();
+  }
+
+  private drawVectorItem(
+    ctx: CanvasRenderingContext2D,
+    item: AnnotationItem,
+    ox: number,
+    oy: number,
+  ): void {
+    ctx.save();
+    switch (item.kind) {
+      case "line":
+        ctx.strokeStyle = rgbaToCss(item.color);
+        ctx.lineWidth = Math.max(1, item.stroke_width);
+        ctx.lineCap = "round";
+        ctx.beginPath();
+        ctx.moveTo(item.start.x + ox, item.start.y + oy);
+        ctx.lineTo(item.end.x + ox, item.end.y + oy);
+        ctx.stroke();
+        break;
+
+      case "arrow": {
+        const sx = item.start.x + ox;
+        const sy = item.start.y + oy;
+        const ex = item.end.x + ox;
+        const ey = item.end.y + oy;
+        const dx = ex - sx;
+        const dy = ey - sy;
+        const len = Math.hypot(dx, dy);
+        if (len < 1) break;
+        const ux = dx / len;
+        const uy = dy / len;
+        const headLen = Math.min(len * 0.65, Math.max(12, Math.min(42, item.stroke_width * 4.2)));
+        const headW = headLen * 0.62;
+        const color = rgbaToCss(item.color);
+
+        ctx.strokeStyle = color;
+        ctx.lineWidth = Math.max(1.5, item.stroke_width);
+        ctx.lineCap = "round";
+        ctx.beginPath();
+        ctx.moveTo(sx, sy);
+        ctx.lineTo(ex - ux * headLen * 0.72, ey - uy * headLen * 0.72);
+        ctx.stroke();
+
+        const px = -uy;
+        const py = ux;
+        const bx = ex - ux * headLen;
+        const by = ey - uy * headLen;
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        ctx.moveTo(ex, ey);
+        ctx.lineTo(bx + px * headW * 0.5, by + py * headW * 0.5);
+        ctx.lineTo(bx - px * headW * 0.5, by - py * headW * 0.5);
+        ctx.closePath();
+        ctx.fill();
+        break;
+      }
+
+      case "rectangle":
+        ctx.beginPath();
+        ctx.roundRect(
+          item.rect.x + ox,
+          item.rect.y + oy,
+          item.rect.width,
+          item.rect.height,
+          Math.max(0, item.corner_radius),
+        );
+        if (item.fill_color) {
+          ctx.fillStyle = rgbaToCss(item.fill_color);
+          ctx.fill();
+        }
+        if (item.stroke_width > 0) {
+          ctx.strokeStyle = rgbaToCss(item.stroke_color);
+          ctx.lineWidth = item.stroke_width;
+          ctx.stroke();
+        }
+        break;
+
+      case "ellipse": {
+        const cx = item.rect.x + item.rect.width * 0.5 + ox;
+        const cy = item.rect.y + item.rect.height * 0.5 + oy;
+        ctx.beginPath();
+        ctx.ellipse(
+          cx,
+          cy,
+          Math.max(0.5, item.rect.width * 0.5),
+          Math.max(0.5, item.rect.height * 0.5),
+          0,
+          0,
+          Math.PI * 2,
+        );
+        if (item.fill_color) {
+          ctx.fillStyle = rgbaToCss(item.fill_color);
+          ctx.fill();
+        }
+        if (item.stroke_width > 0) {
+          ctx.strokeStyle = rgbaToCss(item.stroke_color);
+          ctx.lineWidth = item.stroke_width;
+          ctx.stroke();
+        }
+        break;
+      }
+
+      case "freehand":
+      case "highlighter": {
+        if (item.points.length === 0) break;
+        const c =
+          item.kind === "highlighter"
+            ? { ...item.color, a: 96 }
+            : item.color;
+        ctx.strokeStyle = rgbaToCss(c);
+        ctx.lineWidth =
+          item.kind === "highlighter"
+            ? Math.max(10, item.stroke_width)
+            : Math.max(1, item.stroke_width);
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        ctx.beginPath();
+        ctx.moveTo(item.points[0].x + ox, item.points[0].y + oy);
+        for (let i = 1; i < item.points.length; i++) {
+          ctx.lineTo(item.points[i].x + ox, item.points[i].y + oy);
+        }
+        ctx.stroke();
+        break;
+      }
+
+      case "counter": {
+        const cx = item.center.x + ox;
+        const cy = item.center.y + oy;
+        const r = Math.max(10, item.radius);
+        ctx.shadowColor = "rgba(0, 0, 0, 0.36)";
+        ctx.shadowBlur = 6;
+        ctx.shadowOffsetY = 2;
+        ctx.fillStyle = rgbaToCss(item.color);
+        ctx.beginPath();
+        ctx.arc(cx, cy, r, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.shadowColor = "transparent";
+        ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = 2;
+        ctx.stroke();
+
+        ctx.fillStyle = "#ffffff";
+        ctx.font = `700 ${Math.round(r * 1.15)}px "Inter", sans-serif`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(String(item.number), cx, cy + 0.5);
+        break;
+      }
+
+      case "text": {
+        if (!item.text) break;
+        const x = item.position.x + ox;
+        const y = item.position.y + oy;
+        ctx.font = `600 ${Math.max(10, item.font_size)}px "Inter", sans-serif`;
+        ctx.textBaseline = "top";
+        const tw = ctx.measureText(item.text).width;
+        const th = item.font_size * 1.2;
+        if (item.background_color) {
+          ctx.fillStyle = rgbaToCss(item.background_color);
+          ctx.beginPath();
+          ctx.roundRect(x - 9, y - 5, tw + 18, th + 10, 7);
+          ctx.fill();
+        }
+        ctx.fillStyle = rgbaToCss(item.color);
+        ctx.fillText(item.text, x, y);
+        break;
+      }
+
+      case "pixelate":
+      case "blur":
+        break;
+    }
+    ctx.restore();
+  }
+
+  private drawSelectionChrome(
+    ctx: CanvasRenderingContext2D,
+    item: AnnotationItem,
+    ox: number,
+    oy: number,
+  ): void {
+    ctx.save();
+    ctx.strokeStyle = "#38bdf8";
+    ctx.lineWidth = 1.5;
+
+    const drawHandle = (hx: number, hy: number) => {
+      ctx.fillStyle = "#f8fafc";
+      ctx.strokeStyle = "#0ea5e9";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(hx, hy, 5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    };
+
+    if (item.kind === "arrow" || item.kind === "line") {
+      drawHandle(item.start.x + ox, item.start.y + oy);
+      drawHandle(item.end.x + ox, item.end.y + oy);
+    } else {
+      const b = getItemBounds(item);
+      ctx.setLineDash([4, 3]);
+      ctx.strokeRect(b.x + ox - 3, b.y + oy - 3, b.width + 6, b.height + 6);
+      ctx.setLineDash([]);
+      if (
+        item.kind === "rectangle" ||
+        item.kind === "ellipse" ||
+        item.kind === "pixelate" ||
+        item.kind === "blur"
+      ) {
+        drawHandle(b.x + ox, b.y + oy);
+        drawHandle(b.x + b.width + ox, b.y + oy);
+        drawHandle(b.x + b.width + ox, b.y + b.height + oy);
+        drawHandle(b.x + ox, b.y + b.height + oy);
+      }
+    }
+    ctx.restore();
+  }
+}

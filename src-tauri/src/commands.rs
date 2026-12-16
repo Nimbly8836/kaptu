@@ -2,8 +2,8 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, RwLock};
 
 use kaptu_core::{
-    Action, CaptureMode, CaptureSession, HistoryRecord, HistoryStore, KaptuConfig, NormalizedRect,
-    PlatformServices, QuickAccessItem,
+    Action, CaptureMode, CaptureSession, ExportSpec, HistoryRecord, HistoryStore, KaptuConfig,
+    NormalizedRect, PlatformServices, QuickAccessItem,
 };
 use serde::Serialize;
 use tauri::{AppHandle, State};
@@ -14,6 +14,7 @@ use crate::capture_flow::{
     cancel_delayed_capture as flow_cancel_delayed_capture, confirm_capture as flow_confirm_capture,
     handle_action, reveal_overlay_for_session, schedule_delayed_capture,
 };
+use crate::editor::{self, EditorExportResult};
 use crate::gallery::{self, BatchSaveResult, PackZipResult};
 use crate::platform::{ModifierStyle, modifier_style};
 use crate::protocol::FrameStore;
@@ -243,4 +244,31 @@ pub fn gallery_open_editor(app: AppHandle, ids: Vec<Uuid>) -> Result<(), String>
 #[tauri::command]
 pub fn gallery_open_pin(app: AppHandle, id: Uuid) -> Result<(), String> {
     gallery::open_pin_for_record(&app, id)
+}
+
+#[tauri::command]
+pub fn editor_export_copy(
+    app: AppHandle,
+    frame_key: String,
+    spec: ExportSpec,
+) -> Result<EditorExportResult, String> {
+    editor::export_copy(&app, &frame_key, spec)
+}
+
+#[tauri::command]
+pub fn editor_export_save(
+    app: AppHandle,
+    frame_key: String,
+    spec: ExportSpec,
+) -> Result<EditorExportResult, String> {
+    editor::export_save(&app, &frame_key, spec)
+}
+
+#[tauri::command]
+pub fn editor_export_pin(
+    app: AppHandle,
+    frame_key: String,
+    spec: ExportSpec,
+) -> Result<EditorExportResult, String> {
+    editor::export_pin(&app, &frame_key, spec)
 }

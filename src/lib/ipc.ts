@@ -6,6 +6,8 @@ import type {
   CaptureCompleteResult,
   CaptureMode,
   CaptureSession,
+  EditorExportResult,
+  ExportSpec,
   HistoryRecord,
   KaptuConfig,
   ModifierStyle,
@@ -274,9 +276,47 @@ export async function galleryOpenPin(id: string): Promise<void> {
   await invoke("gallery_open_pin", { id });
 }
 
-/** Zero-Base64 frame URL served directly from Rust memory via `kaptu://`. */
+export async function editorExportCopy(
+  frameKey: string,
+  spec: ExportSpec,
+): Promise<EditorExportResult> {
+  if (!isTauriRuntime()) {
+    return { width: spec.scene.source_width, height: spec.scene.source_height, copied: true, saved_path: null };
+  }
+  return invoke<EditorExportResult>("editor_export_copy", { frameKey, spec });
+}
+
+export async function editorExportSave(
+  frameKey: string,
+  spec: ExportSpec,
+): Promise<EditorExportResult> {
+  if (!isTauriRuntime()) {
+    return { width: spec.scene.source_width, height: spec.scene.source_height, copied: false, saved_path: null };
+  }
+  return invoke<EditorExportResult>("editor_export_save", { frameKey, spec });
+}
+
+export async function editorExportPin(
+  frameKey: string,
+  spec: ExportSpec,
+): Promise<EditorExportResult> {
+  if (!isTauriRuntime()) {
+    return { width: spec.scene.source_width, height: spec.scene.source_height, copied: false, saved_path: null };
+  }
+  return invoke<EditorExportResult>("editor_export_pin", { frameKey, spec });
+}
+
+/** Zero-Base64 frame URL served directly from Rust memory via `kaptu://` (or `http://kaptu.localhost` on WebView2). */
 export function frameUrl(sessionId: string): string {
-  return `kaptu://frame/${encodeURIComponent(sessionId)}`;
+  const encoded = encodeURIComponent(sessionId);
+  if (
+    typeof window !== "undefined" &&
+    window.location.protocol === "http:" &&
+    window.location.hostname.endsWith(".localhost")
+  ) {
+    return `http://kaptu.localhost/frame/${encoded}`;
+  }
+  return `kaptu://frame/${encoded}`;
 }
 
 /**

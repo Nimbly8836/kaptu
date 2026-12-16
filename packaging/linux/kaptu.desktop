@@ -1,0 +1,19 @@
+[Desktop Entry]
+Name=Kaptu
+Comment=Lightweight cross-platform screenshot, annotation & beautifier utility
+Exec=kaptu
+Icon=kaptu
+Terminal=false
+Type=Application
+Categories=Utility;Graphics;
+Keywords=screenshot;capture;annotate;ocr;screen;
+StartupNotify=false
+Actions=Capture;Gallery;
+
+[Desktop Action Capture]
+Name=All-in-One Capture
+Exec=kaptu capture
+
+[Desktop Action Gallery]
+Name=Capture Gallery (3x3)
+Exec=kaptu history

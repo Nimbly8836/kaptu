@@ -21,6 +21,10 @@ Thumbs.db
 .vscode/*
 !.vscode/extensions.json
 
-# Local runtime / test captures
+# Local runtime / test captures & built packages
 *.log
 tmp/
+dist-packages/
+packaging/aur/pkg/
+packaging/aur/src/
+packaging/aur/*.pkg.tar.*

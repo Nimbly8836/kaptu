@@ -48,6 +48,10 @@ impl FrameStore {
         }
     }
 
+    pub fn get_bytes(&self, key: &str) -> Option<Vec<u8>> {
+        self.get(key).map(|frame| frame.bytes)
+    }
+
     fn get(&self, key: &str) -> Option<StoredFrame> {
         self.frames
             .read()

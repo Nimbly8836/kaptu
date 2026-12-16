@@ -1,0 +1,35 @@
+# Maintainer: Kaptu Contributors
+pkgname=kaptu
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Lightweight cross-platform screenshot, vector annotation & beautifier utility"
+arch=('x86_64')
+url="https://github.com/kaptu/kaptu"
+license=('MIT' 'Apache-2.0')
+depends=(
+  'gtk3'
+  'gtk-layer-shell'
+  'webkit2gtk-4.1'
+  'libayatana-appindicator'
+)
+makedepends=(
+  'cargo'
+  'bun'
+  'pkgconf'
+)
+options=('!lto' '!debug')
+
+build() {
+  cd "${KAPTU_SRC_DIR:-$startdir/../..}"
+  bun install --frozen-lockfile
+  bun run build
+  cargo build --release --bin kaptu
+}
+
+package() {
+  local src="${KAPTU_SRC_DIR:-$startdir/../..}"
+  install -Dm755 "$src/target/release/kaptu" "$pkgdir/usr/bin/kaptu"
+  install -Dm644 "$src/packaging/linux/kaptu.desktop" "$pkgdir/usr/share/applications/kaptu.desktop"
+  install -Dm644 "$src/src-tauri/icons/128x128.png" "$pkgdir/usr/share/icons/hicolor/128x128/apps/kaptu.png"
+  install -Dm644 "$src/src-tauri/icons/icon.png" "$pkgdir/usr/share/icons/hicolor/512x512/apps/kaptu.png"
+}

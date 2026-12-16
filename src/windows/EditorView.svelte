@@ -1,6 +1,84 @@
 <script lang="ts">
-  import Titlebar from "../components/Titlebar.svelte";
-  import { frameUrl } from "../lib/ipc";
+  import { onMount } from "svelte";
+  import { getCurrentWindow } from "@tauri-apps/api/window";
+  import {
+    ArrowUpRight,
+    Check,
+    Circle,
+    Copy,
+    Crop,
+    Download,
+    Droplet,
+    Grid2x2,
+    Hash,
+    Highlighter,
+    Minus,
+    MousePointer2,
+    Palette,
+    PenTool,
+    Pin,
+    Redo2,
+    RotateCcw,
+    SlidersHorizontal,
+    Sparkles,
+    Square,
+    Trash2,
+    Type,
+    Undo2,
+    X,
+    ZoomIn,
+    ZoomOut,
+  } from "@lucide/svelte";
+  import {
+    AnnotationCanvasEngine,
+    hitTestItemHandle,
+    resizeAnnotationItem,
+    type ItemHandle,
+  } from "../engine/annotation-engine";
+  import { HistoryStack } from "../engine/history";
+  import {
+    ANNOTATION_SWATCHES,
+    BACKGROUND_PRESETS,
+    fillToCss,
+    hexToRgba,
+    rgbaToCss,
+    rgbaToHex,
+  } from "../engine/presets";
+  import {
+    editorExportCopy,
+    editorExportPin,
+    editorExportSave,
+    frameUrl,
+    getConfig,
+  } from "../lib/ipc";
+  import type {
+    AnnotationItem,
+    AnnotationScene,
+    AnnotationTool,
+    AspectRatioPreset,
+    BackgroundSpec,
+    ExportFormat,
+    ExportSpec,
+    LogicalPoint,
+    NormalizedRect,
+    RgbaColor,
+  } from "../lib/types";
+
+  interface EditorDoc {
+    frameKey: string;
+    history: HistoryStack<AnnotationScene>;
+    background: BackgroundSpec;
+    counterNext: number;
+    selectedId: string | null;
+  }
+
+  const ASPECT_RATIOS: { value: AspectRatioPreset; label: string }[] = [
+    { value: "auto", label: "Auto" },
+    { value: "ratio16x9", label: "16:9" },
+    { value: "ratio4x3", label: "4:3" },
+    { value: "ratio1x1", label: "1:1" },
+    { value: "ratio3x2", label: "3:2" },
+  ];
 
   const params = new URLSearchParams(window.location.search);
   const rawFrames = params.get("frames") ?? params.get("frame") ?? "";
@@ -9,49 +87,1295 @@
     .map((s) => s.trim())
     .filter(Boolean);
 
+  const defaultBg = (): BackgroundSpec => ({
+    enabled: false,
+    preset_id: BACKGROUND_PRESETS[0].id,
+    fill: structuredClone(BACKGROUND_PRESETS[0].fill),
+    padding: 56,
+    inset: 0,
+    corner_radius: 14,
+    shadow_blur: 32,
+    shadow_opacity: 0.42,
+    aspect_ratio: "auto",
+  });
+
+  function createDoc(frameKey: string, initialBg?: BackgroundSpec): EditorDoc {
+    return {
+      frameKey,
+      history: new HistoryStack<AnnotationScene>({
+        source_width: 0,
+        source_height: 0,
+        crop: null,
+        items: [],
+      }),
+      background: initialBg ? structuredClone(initialBg) : defaultBg(),
+      counterNext: 1,
+      selectedId: null,
+    };
+  }
+
+  const isTauri = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+  let canvasEl: HTMLCanvasElement | undefined = $state();
+  let stageEl: HTMLDivElement | undefined = $state();
+  let docs = $state<EditorDoc[]>(frameKeys.map((key) => createDoc(key)));
   let activeIndex = $state(0);
-  let activeFrame = $derived(frameKeys[activeIndex] ?? null);
+
+  // Active scene state mirrored from active doc for Svelte 5 reactivity
+  let scene = $state<AnnotationScene>({ source_width: 0, source_height: 0, crop: null, items: [] });
+  let background = $state<BackgroundSpec>(defaultBg());
+  let selectedId = $state<string | null>(null);
+  let counterNext = $state(1);
+  let canUndo = $state(false);
+  let canRedo = $state(false);
+
+  // Tool & style state
+  let tool = $state<AnnotationTool>("arrow");
+  let inspectorTab = $state<"style" | "background">("style");
+  let activeColor = $state<RgbaColor>({ r: 244, g: 63, b: 94, a: 255 });
+  let strokeWidth = $state(4);
+  let fontSize = $state(20);
+  let rectCornerRadius = $state(6);
+  let textPillBg = $state(true);
+  let pixelateBlockSize = $state(14);
+  let blurRadius = $state(14);
+  let exportFormat = $state<ExportFormat>("png");
+  let jpegQuality = $state(92);
+
+  // Viewport zoom & interaction state
+  let zoom = $state(1);
+  let draftItem = $state<AnnotationItem | null>(null);
+  let cropDraft = $state<NormalizedRect | null>(null);
+  let pendingTextPoint = $state<LogicalPoint | null>(null);
+  let pendingTextValue = $state("");
+  let textInputEl: HTMLInputElement | undefined = $state();
+
+  // Drag tracking
+  let dragStartImg: LogicalPoint | null = null;
+  let dragMode: "none" | "create" | "edit" | "crop" = "none";
+  let editHandle: ItemHandle | null = null;
+  let editOriginItem: AnnotationItem | null = null;
+
+  // Export status
+  let exporting = $state(false);
+  let statusToast = $state<string | null>(null);
+  let toastTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const engine = new AnnotationCanvasEngine();
+
+  let activeFrameKey = $derived(docs[activeIndex]?.frameKey ?? null);
+  let selectedItem = $derived(scene.items.find((it) => it.id === selectedId) ?? null);
+
+  function showToast(msg: string) {
+    statusToast = msg;
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+      statusToast = null;
+    }, 2200);
+  }
+
+  function newUuid(): string {
+    return crypto.randomUUID();
+  }
+
+  function redraw() {
+    engine.render(scene, background, selectedId, draftItem, cropDraft);
+  }
+
+  function syncFromActiveDoc() {
+    const doc = docs[activeIndex];
+    if (!doc) return;
+    scene = structuredClone(doc.history.current);
+    background = structuredClone(doc.background);
+    selectedId = doc.selectedId;
+    counterNext = doc.counterNext;
+    canUndo = doc.history.canUndo;
+    canRedo = doc.history.canRedo;
+  }
+
+  function saveDocMetadata() {
+    const doc = docs[activeIndex];
+    if (!doc) return;
+    doc.background = structuredClone(background);
+    doc.selectedId = selectedId;
+    doc.counterNext = counterNext;
+  }
+
+  function commitScene(nextScene: AnnotationScene) {
+    const doc = docs[activeIndex];
+    if (!doc) return;
+    doc.history.push(nextScene);
+    scene = structuredClone(doc.history.current);
+    canUndo = doc.history.canUndo;
+    canRedo = doc.history.canRedo;
+    redraw();
+  }
+
+  function undo() {
+    const doc = docs[activeIndex];
+    if (!doc || !doc.history.canUndo) return;
+    doc.history.undo();
+    scene = structuredClone(doc.history.current);
+    canUndo = doc.history.canUndo;
+    canRedo = doc.history.canRedo;
+    if (selectedId && !scene.items.some((i) => i.id === selectedId)) {
+      selectedId = null;
+    }
+    redraw();
+  }
+
+  function redo() {
+    const doc = docs[activeIndex];
+    if (!doc || !doc.history.canRedo) return;
+    doc.history.redo();
+    scene = structuredClone(doc.history.current);
+    canUndo = doc.history.canUndo;
+    canRedo = doc.history.canRedo;
+    redraw();
+  }
+
+  function loadActiveImage() {
+    const key = activeFrameKey;
+    if (!key) return;
+    const url = frameUrl(key);
+    let objUrl: string | null = null;
+
+    const finishLoad = (src: string, useCors: boolean) => {
+      const img = new Image();
+      if (useCors) img.crossOrigin = "anonymous";
+      img.onload = () => {
+        engine.setSourceImage(img);
+        if (objUrl) {
+          URL.revokeObjectURL(objUrl);
+          objUrl = null;
+        }
+        const doc = docs[activeIndex];
+        if (doc && doc.history.current.source_width === 0) {
+          doc.history.current.source_width = img.naturalWidth;
+          doc.history.current.source_height = img.naturalHeight;
+          scene = structuredClone(doc.history.current);
+        }
+        redraw();
+        fitZoomToStage();
+      };
+      img.src = src;
+    };
+
+    void fetch(url)
+      .then((r) => {
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        return r.blob();
+      })
+      .then((blob) => {
+        objUrl = URL.createObjectURL(blob);
+        finishLoad(objUrl, false);
+      })
+      .catch(() => {
+        finishLoad(url, true);
+      });
+  }
+
+  function fitZoomToStage() {
+    if (!stageEl) return;
+    const layout = engine.getLayout();
+    const availW = Math.max(100, stageEl.clientWidth - 48);
+    const availH = Math.max(100, stageEl.clientHeight - 48);
+    const fit = Math.min(availW / Math.max(1, layout.canvasW), availH / Math.max(1, layout.canvasH), 1);
+    zoom = Math.max(0.15, Math.round(fit * 100) / 100);
+  }
+
+  function switchDoc(nextIndex: number) {
+    if (nextIndex === activeIndex || nextIndex < 0 || nextIndex >= docs.length) return;
+    saveDocMetadata();
+    pendingTextPoint = null;
+    cropDraft = null;
+    draftItem = null;
+    activeIndex = nextIndex;
+    syncFromActiveDoc();
+    loadActiveImage();
+  }
+
+  function buildExportSpec(): ExportSpec {
+    return {
+      scene: structuredClone(scene),
+      background: structuredClone(background),
+      format: exportFormat,
+      jpeg_quality: jpegQuality,
+      scale: 1,
+    };
+  }
+
+  async function handleExportCopy() {
+    if (!activeFrameKey || exporting) return;
+    exporting = true;
+    try {
+      const res = await editorExportCopy(activeFrameKey, buildExportSpec());
+      showToast(`Copied ${res.width} × ${res.height} PNG to clipboard`);
+    } catch (err) {
+      showToast(`Copy failed: ${String(err)}`);
+    } finally {
+      exporting = false;
+    }
+  }
+
+  async function handleExportSave() {
+    if (!activeFrameKey || exporting) return;
+    exporting = true;
+    try {
+      const res = await editorExportSave(activeFrameKey, buildExportSpec());
+      showToast(res.saved_path ? `Saved ${res.saved_path}` : `Saved ${res.width} × ${res.height}`);
+    } catch (err) {
+      showToast(`Save failed: ${String(err)}`);
+    } finally {
+      exporting = false;
+    }
+  }
+
+  async function handleExportPin() {
+    if (!activeFrameKey || exporting) return;
+    exporting = true;
+    try {
+      await editorExportPin(activeFrameKey, buildExportSpec());
+      showToast("Pinned annotated capture");
+    } catch (err) {
+      showToast(`Pin failed: ${String(err)}`);
+    } finally {
+      exporting = false;
+    }
+  }
+
+  function applyColorToSelected(color: RgbaColor) {
+    activeColor = { ...color };
+    if (!selectedId) return;
+    const nextItems = scene.items.map((item) => {
+      if (item.id !== selectedId) return item;
+      switch (item.kind) {
+        case "arrow":
+        case "line":
+        case "counter":
+        case "text":
+        case "freehand":
+        case "highlighter":
+          return { ...item, color: { ...color } };
+        case "rectangle":
+        case "ellipse":
+          return { ...item, stroke_color: { ...color } };
+        default:
+          return item;
+      }
+    });
+    commitScene({ ...scene, items: nextItems });
+  }
+
+  function applyStrokeToSelected(width: number) {
+    strokeWidth = width;
+    if (!selectedId) return;
+    const nextItems = scene.items.map((item) => {
+      if (item.id !== selectedId) return item;
+      if (
+        item.kind === "arrow" ||
+        item.kind === "line" ||
+        item.kind === "rectangle" ||
+        item.kind === "ellipse" ||
+        item.kind === "freehand" ||
+        item.kind === "highlighter"
+      ) {
+        return { ...item, stroke_width: width };
+      }
+      return item;
+    });
+    commitScene({ ...scene, items: nextItems });
+  }
+
+  function deleteSelected() {
+    if (!selectedId) return;
+    const nextItems = scene.items.filter((i) => i.id !== selectedId);
+    selectedId = null;
+    commitScene({ ...scene, items: nextItems });
+  }
+
+  function applyCropDraft() {
+    if (!cropDraft || cropDraft.width < 8 || cropDraft.height < 8) {
+      cropDraft = null;
+      redraw();
+      return;
+    }
+    const nextCrop: NormalizedRect = {
+      x: Math.max(0, Math.round(cropDraft.x)),
+      y: Math.max(0, Math.round(cropDraft.y)),
+      width: Math.max(8, Math.round(cropDraft.width)),
+      height: Math.max(8, Math.round(cropDraft.height)),
+    };
+    cropDraft = null;
+    tool = "select";
+    commitScene({ ...scene, crop: nextCrop });
+    fitZoomToStage();
+  }
+
+  function resetCrop() {
+    if (!scene.crop) return;
+    commitScene({ ...scene, crop: null });
+    fitZoomToStage();
+  }
+
+  function commitPendingText() {
+    if (!pendingTextPoint) return;
+    const trimmed = pendingTextValue.trim();
+    if (trimmed.length > 0) {
+      const item: AnnotationItem = {
+        kind: "text",
+        id: newUuid(),
+        position: { ...pendingTextPoint },
+        text: trimmed,
+        color: { ...activeColor },
+        background_color: textPillBg ? { r: 16, g: 18, b: 24, a: 220 } : null,
+        font_size: fontSize,
+      };
+      selectedId = item.id;
+      commitScene({ ...scene, items: [...scene.items, item] });
+    }
+    pendingTextPoint = null;
+    pendingTextValue = "";
+  }
+
+  function handlePointerDown(event: PointerEvent) {
+    if (event.button !== 0 || !canvasEl) return;
+    if (pendingTextPoint) {
+      commitPendingText();
+    }
+
+    const pt = engine.clientToImagePoint(event.clientX, event.clientY, scene.crop);
+    if (!pt) return;
+
+    if (tool === "select") {
+      // Hit-test topmost items first
+      for (let i = scene.items.length - 1; i >= 0; i--) {
+        const item = scene.items[i];
+        const handle = hitTestItemHandle(item, pt, 12 / Math.max(0.3, zoom));
+        if (handle) {
+          selectedId = item.id;
+          dragMode = "edit";
+          dragStartImg = pt;
+          editHandle = handle;
+          editOriginItem = structuredClone(item);
+          canvasEl.setPointerCapture(event.pointerId);
+          redraw();
+          return;
+        }
+      }
+      selectedId = null;
+      redraw();
+      return;
+    }
+
+    if (tool === "counter") {
+      const item: AnnotationItem = {
+        kind: "counter",
+        id: newUuid(),
+        center: pt,
+        number: counterNext,
+        color: { ...activeColor },
+        radius: 15,
+      };
+      counterNext += 1;
+      selectedId = item.id;
+      commitScene({ ...scene, items: [...scene.items, item] });
+      return;
+    }
+
+    if (tool === "text") {
+      pendingTextPoint = pt;
+      pendingTextValue = "";
+      setTimeout(() => textInputEl?.focus(), 0);
+      return;
+    }
+
+    if (tool === "crop") {
+      dragMode = "crop";
+      dragStartImg = pt;
+      cropDraft = { x: pt.x, y: pt.y, width: 0, height: 0 };
+      canvasEl.setPointerCapture(event.pointerId);
+      redraw();
+      return;
+    }
+
+    // Drag-created vector/redaction tools
+    dragMode = "create";
+    dragStartImg = pt;
+    selectedId = null;
+    const id = newUuid();
+
+    switch (tool) {
+      case "arrow":
+        draftItem = { kind: "arrow", id, start: pt, end: pt, color: { ...activeColor }, stroke_width: strokeWidth };
+        break;
+      case "line":
+        draftItem = { kind: "line", id, start: pt, end: pt, color: { ...activeColor }, stroke_width: strokeWidth };
+        break;
+      case "rectangle":
+        draftItem = {
+          kind: "rectangle",
+          id,
+          rect: { x: pt.x, y: pt.y, width: 0, height: 0 },
+          stroke_color: { ...activeColor },
+          fill_color: null,
+          stroke_width: strokeWidth,
+          corner_radius: rectCornerRadius,
+        };
+        break;
+      case "ellipse":
+        draftItem = {
+          kind: "ellipse",
+          id,
+          rect: { x: pt.x, y: pt.y, width: 0, height: 0 },
+          stroke_color: { ...activeColor },
+          fill_color: null,
+          stroke_width: strokeWidth,
+        };
+        break;
+      case "freehand":
+        draftItem = { kind: "freehand", id, points: [pt], color: { ...activeColor }, stroke_width: strokeWidth };
+        break;
+      case "highlighter":
+        draftItem = {
+          kind: "highlighter",
+          id,
+          points: [pt],
+          color: { ...activeColor },
+          stroke_width: Math.max(14, strokeWidth * 4),
+        };
+        break;
+      case "pixelate":
+        draftItem = {
+          kind: "pixelate",
+          id,
+          rect: { x: pt.x, y: pt.y, width: 0, height: 0 },
+          block_size: pixelateBlockSize,
+        };
+        break;
+      case "blur":
+        draftItem = {
+          kind: "blur",
+          id,
+          rect: { x: pt.x, y: pt.y, width: 0, height: 0 },
+          radius: blurRadius,
+        };
+        break;
+    }
+
+    canvasEl.setPointerCapture(event.pointerId);
+    redraw();
+  }
+
+  function handlePointerMove(event: PointerEvent) {
+    if (dragMode === "none" || !dragStartImg) return;
+    const pt = engine.clientToImagePoint(event.clientX, event.clientY, scene.crop);
+    if (!pt) return;
+
+    if (dragMode === "crop") {
+      cropDraft = {
+        x: Math.min(dragStartImg.x, pt.x),
+        y: Math.min(dragStartImg.y, pt.y),
+        width: Math.abs(pt.x - dragStartImg.x),
+        height: Math.abs(pt.y - dragStartImg.y),
+      };
+      redraw();
+      return;
+    }
+
+    if (dragMode === "edit" && editOriginItem && editHandle) {
+      const updated = resizeAnnotationItem(editOriginItem, editHandle, dragStartImg, pt);
+      scene = {
+        ...scene,
+        items: scene.items.map((it) => (it.id === updated.id ? updated : it)),
+      };
+      redraw();
+      return;
+    }
+
+    if (dragMode === "create" && draftItem) {
+      const box: NormalizedRect = {
+        x: Math.min(dragStartImg.x, pt.x),
+        y: Math.min(dragStartImg.y, pt.y),
+        width: Math.abs(pt.x - dragStartImg.x),
+        height: Math.abs(pt.y - dragStartImg.y),
+      };
+      switch (draftItem.kind) {
+        case "arrow":
+        case "line":
+          draftItem = { ...draftItem, end: pt };
+          break;
+        case "rectangle":
+        case "ellipse":
+        case "pixelate":
+        case "blur":
+          draftItem = { ...draftItem, rect: box };
+          break;
+        case "freehand":
+        case "highlighter":
+          draftItem = { ...draftItem, points: [...draftItem.points, pt] };
+          break;
+      }
+      redraw();
+    }
+  }
+
+  function handlePointerUp(event: PointerEvent) {
+    if (dragMode === "none") return;
+    if (canvasEl?.hasPointerCapture(event.pointerId)) {
+      canvasEl.releasePointerCapture(event.pointerId);
+    }
+
+    if (dragMode === "edit" && editOriginItem) {
+      commitScene(scene);
+    } else if (dragMode === "create" && draftItem) {
+      const item = draftItem;
+      draftItem = null;
+      const valid =
+        item.kind === "arrow" || item.kind === "line"
+          ? Math.hypot(item.end.x - item.start.x, item.end.y - item.start.y) >= 4
+          : item.kind === "rectangle" ||
+              item.kind === "ellipse" ||
+              item.kind === "pixelate" ||
+              item.kind === "blur"
+            ? item.rect.width >= 4 && item.rect.height >= 4
+            : item.kind === "freehand" || item.kind === "highlighter"
+              ? item.points.length >= 2
+              : true;
+
+      if (valid) {
+        selectedId = item.id;
+        commitScene({ ...scene, items: [...scene.items, item] });
+      } else {
+        redraw();
+      }
+    }
+
+    dragMode = "none";
+    dragStartImg = null;
+    editHandle = null;
+    editOriginItem = null;
+  }
+
+  function handleKeyDown(event: KeyboardEvent) {
+    if (pendingTextPoint) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        pendingTextPoint = null;
+        pendingTextValue = "";
+      } else if (event.key === "Enter") {
+        event.preventDefault();
+        commitPendingText();
+      }
+      return;
+    }
+
+    const mod = event.ctrlKey || event.metaKey;
+    if (mod && event.key.toLowerCase() === "z") {
+      event.preventDefault();
+      if (event.shiftKey) redo();
+      else undo();
+      return;
+    }
+    if (mod && event.key.toLowerCase() === "y") {
+      event.preventDefault();
+      redo();
+      return;
+    }
+    if (mod && event.key.toLowerCase() === "c") {
+      event.preventDefault();
+      void handleExportCopy();
+      return;
+    }
+    if (mod && event.key.toLowerCase() === "s") {
+      event.preventDefault();
+      void handleExportSave();
+      return;
+    }
+
+    if (event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement) {
+      return;
+    }
+
+    if ((event.key === "Delete" || event.key === "Backspace") && selectedId) {
+      event.preventDefault();
+      deleteSelected();
+      return;
+    }
+    if (event.key === "Enter" && cropDraft) {
+      event.preventDefault();
+      applyCropDraft();
+      return;
+    }
+    if (event.key === "Escape") {
+      if (cropDraft) {
+        cropDraft = null;
+        redraw();
+      } else if (selectedId) {
+        selectedId = null;
+        redraw();
+      }
+      return;
+    }
+
+    const keyToolMap: Record<string, AnnotationTool> = {
+      v: "select",
+      a: "arrow",
+      l: "line",
+      r: "rectangle",
+      o: "ellipse",
+      n: "counter",
+      t: "text",
+      h: "highlighter",
+      d: "freehand",
+      p: "pixelate",
+      b: "blur",
+      c: "crop",
+    };
+    const nextTool = keyToolMap[event.key.toLowerCase()];
+    if (nextTool) {
+      event.preventDefault();
+      tool = nextTool;
+    }
+  }
+
+  async function minimizeWindow() {
+    if (!isTauri()) return;
+    await getCurrentWindow().minimize();
+  }
+
+  async function closeWindow() {
+    if (!isTauri()) return;
+    await getCurrentWindow().close();
+  }
+
+  // Live reactive redraw whenever background beautifier controls change
+  $effect(() => {
+    void background.enabled;
+    void background.preset_id;
+    void background.padding;
+    void background.inset;
+    void background.corner_radius;
+    void background.shadow_blur;
+    void background.shadow_opacity;
+    void background.aspect_ratio;
+    void background.fill;
+    redraw();
+  });
+
+  onMount(() => {
+    if (canvasEl) {
+      engine.attach(canvasEl);
+    }
+
+    window.addEventListener("keydown", handleKeyDown);
+    const onResize = () => fitZoomToStage();
+    window.addEventListener("resize", onResize);
+
+    void getConfig().then((cfg) => {
+      activeColor = { ...cfg.annotation.color };
+      strokeWidth = cfg.annotation.stroke_width;
+      fontSize = Math.max(14, cfg.annotation.font_size);
+      pixelateBlockSize = cfg.annotation.pixelate_block_size;
+      blurRadius = cfg.annotation.blur_radius;
+      counterNext = cfg.annotation.counter_start;
+      for (const doc of docs) {
+        doc.background = structuredClone(cfg.background);
+        doc.counterNext = cfg.annotation.counter_start;
+      }
+      syncFromActiveDoc();
+      loadActiveImage();
+    });
+
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("resize", onResize);
+      if (toastTimer) clearTimeout(toastTimer);
+      engine.detach();
+    };
+  });
+
+  const TOOLS: { id: AnnotationTool; label: string; key: string }[] = [
+    { id: "select", label: "Select", key: "V" },
+    { id: "arrow", label: "Arrow", key: "A" },
+    { id: "line", label: "Line", key: "L" },
+    { id: "rectangle", label: "Rect", key: "R" },
+    { id: "ellipse", label: "Ellipse", key: "O" },
+    { id: "counter", label: "Step", key: "N" },
+    { id: "text", label: "Text", key: "T" },
+    { id: "highlighter", label: "Highlight", key: "H" },
+    { id: "freehand", label: "Pen", key: "D" },
+    { id: "pixelate", label: "Mosaic", key: "P" },
+    { id: "blur", label: "Blur", key: "B" },
+    { id: "crop", label: "Crop", key: "C" },
+  ];
 </script>
 
 <div class="kaptu-surface flex h-full w-full flex-col overflow-hidden rounded-[var(--kaptu-radius-lg)]">
-  <Titlebar
-    title="Kaptu Editor"
-    subtitle={frameKeys.length > 1
-      ? `${activeIndex + 1} / ${frameKeys.length} captures · Vector Annotations & Beautifier`
-      : "Vector Annotations & Background Beautifier"}
-  />
-
-  <main class="flex flex-1 flex-col items-center justify-center gap-3 overflow-hidden p-6">
-    {#if activeFrame}
-      <img
-        src={frameUrl(activeFrame)}
-        alt="Capture preview in editor"
-        class="max-h-[82%] max-w-[92%] rounded-[var(--kaptu-radius-md)] border border-[var(--kaptu-border-subtle)] shadow-2xl"
-      />
-      <p class="text-xs text-[var(--kaptu-text-muted)]">
-        Full vector annotation tools &amp; Background Beautifier arrive in Milestone 3.
-      </p>
-    {:else}
-      <p class="text-sm text-[var(--kaptu-text-secondary)]">
-        Canvas 2D Annotation Editor &amp; Background Beautifier — Milestone 3.
-      </p>
-    {/if}
-  </main>
-
-  {#if frameKeys.length > 1}
-    <footer
-      class="flex h-20 shrink-0 items-center gap-2 overflow-x-auto border-t border-[var(--kaptu-border-subtle)] bg-black/25 px-4"
-    >
-      {#each frameKeys as key, idx (key)}
+  <!-- Unified Frameless Top Toolbar -->
+  <header
+    data-tauri-drag-region
+    class="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-[var(--kaptu-border-subtle)] bg-[rgba(15,16,20,0.92)] px-3"
+  >
+    <!-- Left: Undo / Redo & Capture Index -->
+    <div data-tauri-drag-region class="flex items-center gap-1.5">
+      <span class="mx-1 h-2.5 w-2.5 rounded-full bg-[var(--kaptu-accent)] shadow-[var(--kaptu-accent-glow)]"></span>
+      <button
+        type="button"
+        disabled={!canUndo}
+        onclick={undo}
+        title="Undo (Ctrl+Z)"
+        aria-label="Undo"
+        class="flex h-7 w-7 items-center justify-center rounded-[var(--kaptu-radius-sm)] text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)] disabled:opacity-30"
+      >
+        <Undo2 size={14} />
+      </button>
+      <button
+        type="button"
+        disabled={!canRedo}
+        onclick={redo}
+        title="Redo (Ctrl+Shift+Z)"
+        aria-label="Redo"
+        class="flex h-7 w-7 items-center justify-center rounded-[var(--kaptu-radius-sm)] text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)] disabled:opacity-30"
+      >
+        <Redo2 size={14} />
+      </button>
+      {#if scene.crop}
         <button
           type="button"
-          onclick={() => (activeIndex = idx)}
-          class="relative flex h-14 w-24 shrink-0 items-center justify-center overflow-hidden rounded-[var(--kaptu-radius-sm)] border bg-black/50 transition-all {idx === activeIndex
+          onclick={resetCrop}
+          title="Reset Crop"
+          class="flex items-center gap-1 rounded-[var(--kaptu-radius-sm)] border border-[var(--kaptu-border-subtle)] px-2 py-1 text-[11px] text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]"
+        >
+          <RotateCcw size={11} />
+          <span>Uncrop</span>
+        </button>
+      {/if}
+    </div>
+
+    <!-- Center: 12-Tool Vector Annotation Strip -->
+    <div class="flex items-center gap-0.5 rounded-[var(--kaptu-radius-md)] border border-[var(--kaptu-border-subtle)] bg-black/35 p-1">
+      {#each TOOLS as t (t.id)}
+        <button
+          type="button"
+          onclick={() => (tool = t.id)}
+          title={`${t.label} (${t.key})`}
+          aria-label={t.label}
+          class="flex h-7 w-7 items-center justify-center rounded-[6px] transition-colors {tool === t.id
+            ? 'bg-[var(--kaptu-accent-soft)] text-[var(--kaptu-accent)]'
+            : 'text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]'}"
+        >
+          {#if t.id === "select"}<MousePointer2 size={14} />
+          {:else if t.id === "arrow"}<ArrowUpRight size={15} />
+          {:else if t.id === "line"}<Minus size={14} class="-rotate-45" />
+          {:else if t.id === "rectangle"}<Square size={14} />
+          {:else if t.id === "ellipse"}<Circle size={14} />
+          {:else if t.id === "counter"}<Hash size={14} />
+          {:else if t.id === "text"}<Type size={14} />
+          {:else if t.id === "highlighter"}<Highlighter size={14} />
+          {:else if t.id === "freehand"}<PenTool size={14} />
+          {:else if t.id === "pixelate"}<Grid2x2 size={14} />
+          {:else if t.id === "blur"}<Droplet size={14} />
+          {:else if t.id === "crop"}<Crop size={14} />
+          {/if}
+        </button>
+      {/each}
+    </div>
+
+    <!-- Right: Deterministic Rust Export Actions + Window Controls -->
+    <div class="flex items-center gap-1.5">
+      <button
+        type="button"
+        disabled={exporting || !activeFrameKey}
+        onclick={() => void handleExportCopy()}
+        title="Render in Rust & Copy PNG (Ctrl+C)"
+        class="flex items-center gap-1.5 rounded-[var(--kaptu-radius-sm)] bg-[var(--kaptu-accent)] px-3 py-1.5 text-xs font-semibold text-slate-950 shadow-[var(--kaptu-accent-glow)] transition-opacity hover:opacity-90 active:scale-[0.97] disabled:opacity-40"
+      >
+        <Copy size={13} />
+        <span>Copy</span>
+      </button>
+      <button
+        type="button"
+        disabled={exporting || !activeFrameKey}
+        onclick={() => void handleExportSave()}
+        title="Render in Rust & Save (Ctrl+S)"
+        class="flex items-center gap-1 rounded-[var(--kaptu-radius-sm)] border border-[var(--kaptu-border-subtle)] bg-white/[0.02] px-2.5 py-1.5 text-xs text-[var(--kaptu-text-primary)] hover:bg-[var(--kaptu-surface-hover)] active:scale-[0.97] disabled:opacity-40"
+      >
+        <Download size={13} />
+        <span>Save</span>
+      </button>
+      <button
+        type="button"
+        disabled={exporting || !activeFrameKey}
+        onclick={() => void handleExportPin()}
+        title="Render & Pin to Screen"
+        aria-label="Pin annotated screenshot"
+        class="flex h-7 w-7 items-center justify-center rounded-[var(--kaptu-radius-sm)] border border-[var(--kaptu-border-subtle)] text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)] disabled:opacity-40"
+      >
+        <Pin size={13} />
+      </button>
+
+      <span class="mx-0.5 h-4 w-px bg-[var(--kaptu-border-subtle)]"></span>
+
+      <button
+        type="button"
+        onclick={minimizeWindow}
+        aria-label="Minimize editor"
+        class="flex h-7 w-7 items-center justify-center rounded-[var(--kaptu-radius-sm)] text-[var(--kaptu-text-muted)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]"
+      >
+        <Minus size={13} />
+      </button>
+      <button
+        type="button"
+        onclick={closeWindow}
+        aria-label="Close editor"
+        class="flex h-7 w-7 items-center justify-center rounded-[var(--kaptu-radius-sm)] text-[var(--kaptu-text-muted)] hover:bg-[rgba(244,63,94,0.18)] hover:text-[var(--kaptu-danger)]"
+      >
+        <X size={14} />
+      </button>
+    </div>
+  </header>
+
+  <!-- Main Workspace: Canvas 2D Stage + Right Inspector -->
+  <div class="flex flex-1 overflow-hidden">
+    <!-- Center Canvas Stage -->
+    <div
+      bind:this={stageEl}
+      onwheel={(e) => {
+        if (e.ctrlKey || e.metaKey) {
+          e.preventDefault();
+          const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
+          zoom = Math.max(0.15, Math.min(4, Math.round(zoom * factor * 100) / 100));
+        }
+      }}
+      class="kaptu-checker relative flex flex-1 items-center justify-center overflow-auto p-6"
+    >
+      {#if activeFrameKey}
+        <canvas
+          bind:this={canvasEl}
+          onpointerdown={handlePointerDown}
+          onpointermove={handlePointerMove}
+          onpointerup={handlePointerUp}
+          style="width: {Math.round(engine.getLayout().canvasW * zoom)}px; height: {Math.round(engine.getLayout().canvasH * zoom)}px;"
+          class="rounded-[4px] shadow-2xl {tool === 'select' ? 'cursor-default' : 'cursor-crosshair'}"
+        ></canvas>
+      {:else}
+        <p class="text-sm text-[var(--kaptu-text-muted)]">No capture loaded.</p>
+      {/if}
+
+      <!-- Inline Text Input Popover -->
+      {#if pendingTextPoint}
+        <div
+          class="kaptu-hud fixed top-16 left-1/2 z-20 flex -translate-x-1/2 items-center gap-2 rounded-[var(--kaptu-radius-md)] p-2"
+        >
+          <input
+            bind:this={textInputEl}
+            bind:value={pendingTextValue}
+            type="text"
+            placeholder="Type annotation text…"
+            class="w-64 rounded-[var(--kaptu-radius-sm)] border border-[var(--kaptu-border-accent)] bg-black/50 px-2.5 py-1.5 text-xs text-[var(--kaptu-text-primary)] outline-none"
+          />
+          <button
+            type="button"
+            onclick={commitPendingText}
+            class="flex items-center gap-1 rounded-[var(--kaptu-radius-sm)] bg-[var(--kaptu-accent)] px-2.5 py-1.5 text-xs font-semibold text-slate-950"
+          >
+            <Check size={13} />
+            <span>Add</span>
+          </button>
+          <button
+            type="button"
+            onclick={() => {
+              pendingTextPoint = null;
+              pendingTextValue = "";
+            }}
+            aria-label="Cancel text"
+            class="flex h-7 w-7 items-center justify-center rounded-[var(--kaptu-radius-sm)] text-[var(--kaptu-text-muted)] hover:bg-[var(--kaptu-surface-hover)]"
+          >
+            <X size={13} />
+          </button>
+        </div>
+      {/if}
+
+      <!-- Crop Confirmation Bar -->
+      {#if cropDraft && cropDraft.width >= 8 && cropDraft.height >= 8}
+        <div
+          class="kaptu-hud absolute bottom-4 left-1/2 flex -translate-x-1/2 items-center gap-2 rounded-[var(--kaptu-radius-pill)] px-3 py-1.5"
+        >
+          <span class="kaptu-mono-nums text-xs text-[var(--kaptu-text-secondary)]">
+            Crop {Math.round(cropDraft.width)} × {Math.round(cropDraft.height)}
+          </span>
+          <button
+            type="button"
+            onclick={applyCropDraft}
+            class="flex items-center gap-1 rounded-full bg-[var(--kaptu-accent)] px-3 py-1 text-xs font-semibold text-slate-950"
+          >
+            <Check size={12} />
+            <span>Apply</span>
+          </button>
+          <button
+            type="button"
+            onclick={() => {
+              cropDraft = null;
+              redraw();
+            }}
+            class="rounded-full px-2 py-1 text-xs text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)]"
+          >
+            Cancel
+          </button>
+        </div>
+      {/if}
+
+      <!-- Bottom-Right Zoom Pill -->
+      <div
+        class="kaptu-hud absolute right-4 bottom-4 flex items-center gap-0.5 rounded-[var(--kaptu-radius-pill)] p-1"
+      >
+        <button
+          type="button"
+          onclick={() => (zoom = Math.max(0.15, Math.round((zoom / 1.2) * 100) / 100))}
+          aria-label="Zoom out"
+          class="flex h-6 w-6 items-center justify-center rounded-full text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]"
+        >
+          <ZoomOut size={12} />
+        </button>
+        <button
+          type="button"
+          onclick={fitZoomToStage}
+          title="Fit to canvas"
+          class="kaptu-mono-nums min-w-[44px] rounded-full px-1.5 py-0.5 text-[11px] text-[var(--kaptu-text-primary)] hover:bg-[var(--kaptu-surface-hover)]"
+        >
+          {Math.round(zoom * 100)}%
+        </button>
+        <button
+          type="button"
+          onclick={() => (zoom = Math.min(4, Math.round(zoom * 1.2 * 100) / 100))}
+          aria-label="Zoom in"
+          class="flex h-6 w-6 items-center justify-center rounded-full text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]"
+        >
+          <ZoomIn size={12} />
+        </button>
+      </div>
+
+      <!-- Status Toast -->
+      {#if statusToast}
+        <div
+          class="kaptu-hud kaptu-mono-nums pointer-events-none absolute top-4 left-1/2 -translate-x-1/2 rounded-[var(--kaptu-radius-pill)] border-[var(--kaptu-border-accent)] px-4 py-1.5 text-xs text-[var(--kaptu-text-primary)]"
+        >
+          {statusToast}
+        </div>
+      {/if}
+    </div>
+
+    <!-- Right Inspector Sidebar (Style & Background Beautifier) -->
+    <aside
+      class="flex w-72 shrink-0 flex-col border-l border-[var(--kaptu-border-subtle)] bg-[rgba(15,16,20,0.92)]"
+    >
+      <!-- Inspector Tabs -->
+      <div class="grid grid-cols-2 border-b border-[var(--kaptu-border-subtle)] p-1.5">
+        <button
+          type="button"
+          onclick={() => (inspectorTab = "style")}
+          class="flex items-center justify-center gap-1.5 rounded-[var(--kaptu-radius-sm)] py-1.5 text-xs font-medium transition-colors {inspectorTab === 'style'
+            ? 'bg-[var(--kaptu-accent-soft)] text-[var(--kaptu-accent)]'
+            : 'text-[var(--kaptu-text-secondary)] hover:text-[var(--kaptu-text-primary)]'}"
+        >
+          <SlidersHorizontal size={13} />
+          <span>Annotate</span>
+        </button>
+        <button
+          type="button"
+          onclick={() => (inspectorTab = "background")}
+          class="flex items-center justify-center gap-1.5 rounded-[var(--kaptu-radius-sm)] py-1.5 text-xs font-medium transition-colors {inspectorTab === 'background'
+            ? 'bg-[var(--kaptu-accent-soft)] text-[var(--kaptu-accent)]'
+            : 'text-[var(--kaptu-text-secondary)] hover:text-[var(--kaptu-text-primary)]'}"
+        >
+          <Sparkles size={13} />
+          <span>Background</span>
+        </button>
+      </div>
+
+      <div class="flex flex-1 flex-col gap-4 overflow-y-auto p-4">
+        {#if inspectorTab === "style"}
+          <!-- Color Swatches -->
+          <div class="flex flex-col gap-2">
+            <div class="flex items-center justify-between text-[11px] font-medium text-[var(--kaptu-text-secondary)]">
+              <span class="flex items-center gap-1.5"><Palette size={12} /> Color</span>
+              <input
+                type="color"
+                value={rgbaToHex(activeColor)}
+                oninput={(e) => applyColorToSelected(hexToRgba((e.currentTarget as HTMLInputElement).value))}
+                class="h-5 w-6 cursor-pointer rounded border-0 bg-transparent"
+              />
+            </div>
+            <div class="grid grid-cols-8 gap-1.5">
+              {#each ANNOTATION_SWATCHES as sw (sw.name)}
+                {@const active = rgbaToHex(activeColor) === rgbaToHex(sw.color)}
+                <button
+                  type="button"
+                  title={sw.name}
+                  onclick={() => applyColorToSelected(sw.color)}
+                  style="background: {rgbaToCss(sw.color)};"
+                  class="h-6 w-6 rounded-full border transition-transform hover:scale-110 {active
+                    ? 'scale-110 border-white ring-2 ring-[var(--kaptu-accent)]'
+                    : 'border-white/25'}"
+                ></button>
+              {/each}
+            </div>
+          </div>
+
+          <!-- Stroke Width -->
+          <label class="flex flex-col gap-1.5 text-xs">
+            <div class="flex justify-between text-[11px] text-[var(--kaptu-text-secondary)]">
+              <span>Stroke Width</span>
+              <span class="kaptu-mono-nums">{strokeWidth}px</span>
+            </div>
+            <input
+              type="range"
+              min="2"
+              max="18"
+              step="1"
+              value={strokeWidth}
+              oninput={(e) => applyStrokeToSelected(Number((e.currentTarget as HTMLInputElement).value))}
+              class="accent-[var(--kaptu-accent)]"
+            />
+          </label>
+
+          <!-- Font Size & Pill Toggle -->
+          <div class="flex flex-col gap-2 border-t border-[var(--kaptu-border-subtle)] pt-3">
+            <label class="flex flex-col gap-1.5 text-xs">
+              <div class="flex justify-between text-[11px] text-[var(--kaptu-text-secondary)]">
+                <span>Text Size</span>
+                <span class="kaptu-mono-nums">{fontSize}px</span>
+              </div>
+              <input
+                type="range"
+                min="12"
+                max="48"
+                step="1"
+                bind:value={fontSize}
+                class="accent-[var(--kaptu-accent)]"
+              />
+            </label>
+            <label class="flex cursor-pointer items-center justify-between text-xs text-[var(--kaptu-text-secondary)]">
+              <span>Text pill background</span>
+              <input type="checkbox" bind:checked={textPillBg} class="accent-[var(--kaptu-accent)]" />
+            </label>
+          </div>
+
+          <!-- Step Counter & Redaction Controls -->
+          <div class="flex flex-col gap-3 border-t border-[var(--kaptu-border-subtle)] pt-3">
+            <div class="flex items-center justify-between text-xs">
+              <span class="text-[var(--kaptu-text-secondary)]">Next Step #</span>
+              <div class="flex items-center gap-1">
+                <button
+                  type="button"
+                  onclick={() => (counterNext = Math.max(1, counterNext - 1))}
+                  class="h-6 w-6 rounded border border-[var(--kaptu-border-subtle)] text-xs hover:bg-[var(--kaptu-surface-hover)]"
+                >-</button>
+                <span class="kaptu-mono-nums min-w-[28px] text-center font-medium">{counterNext}</span>
+                <button
+                  type="button"
+                  onclick={() => (counterNext += 1)}
+                  class="h-6 w-6 rounded border border-[var(--kaptu-border-subtle)] text-xs hover:bg-[var(--kaptu-surface-hover)]"
+                >+</button>
+              </div>
+            </div>
+
+            <label class="flex flex-col gap-1.5 text-xs">
+              <div class="flex justify-between text-[11px] text-[var(--kaptu-text-secondary)]">
+                <span>Mosaic Block Size</span>
+                <span class="kaptu-mono-nums">{pixelateBlockSize}px</span>
+              </div>
+              <input
+                type="range"
+                min="6"
+                max="32"
+                step="2"
+                bind:value={pixelateBlockSize}
+                class="accent-[var(--kaptu-accent)]"
+              />
+            </label>
+
+            <label class="flex flex-col gap-1.5 text-xs">
+              <div class="flex justify-between text-[11px] text-[var(--kaptu-text-secondary)]">
+                <span>Gaussian Blur Radius</span>
+                <span class="kaptu-mono-nums">{blurRadius}px</span>
+              </div>
+              <input
+                type="range"
+                min="4"
+                max="32"
+                step="1"
+                bind:value={blurRadius}
+                class="accent-[var(--kaptu-accent)]"
+              />
+            </label>
+          </div>
+
+          <!-- Selected Item Actions -->
+          {#if selectedItem}
+            <div class="mt-auto flex items-center justify-between border-t border-[var(--kaptu-border-subtle)] pt-3">
+              <span class="text-[11px] uppercase tracking-wider text-[var(--kaptu-text-muted)]">
+                Selected: {selectedItem.kind}
+              </span>
+              <button
+                type="button"
+                onclick={deleteSelected}
+                class="flex items-center gap-1 rounded-[var(--kaptu-radius-sm)] bg-[rgba(244,63,94,0.16)] px-2.5 py-1 text-xs font-medium text-[var(--kaptu-danger)] hover:bg-[rgba(244,63,94,0.24)]"
+              >
+                <Trash2 size={12} />
+                <span>Delete</span>
+              </button>
+            </div>
+          {/if}
+        {:else}
+          <!-- Background Beautifier Tab -->
+          <label class="flex cursor-pointer items-center justify-between rounded-[var(--kaptu-radius-md)] border border-[var(--kaptu-border-subtle)] bg-white/[0.03] px-3 py-2.5 text-xs font-medium">
+            <span>Enable Background</span>
+            <input
+              type="checkbox"
+              bind:checked={background.enabled}
+              onchange={() => fitZoomToStage()}
+              class="accent-[var(--kaptu-accent)]"
+            />
+          </label>
+
+          <!-- Original Curated Gradient & Solid Presets -->
+          <div class="flex flex-col gap-2">
+            <span class="text-[11px] font-medium text-[var(--kaptu-text-secondary)]">Presets</span>
+            <div class="grid grid-cols-5 gap-1.5">
+              {#each BACKGROUND_PRESETS as preset (preset.id)}
+                {@const active = background.enabled && background.preset_id === preset.id}
+                <button
+                  type="button"
+                  title={preset.name}
+                  onclick={() => {
+                    background.enabled = true;
+                    background.preset_id = preset.id;
+                    background.fill = structuredClone(preset.fill);
+                    fitZoomToStage();
+                  }}
+                  style="background: {fillToCss(preset.fill)};"
+                  class="h-9 rounded-[7px] border transition-all hover:scale-105 {active
+                    ? 'border-white ring-2 ring-[var(--kaptu-accent)]'
+                    : 'border-white/15'}"
+                ></button>
+              {/each}
+            </div>
+          </div>
+
+          <!-- Beautifier Geometry Sliders -->
+          <div class="flex flex-col gap-3 border-t border-[var(--kaptu-border-subtle)] pt-3">
+            <label class="flex flex-col gap-1">
+              <div class="flex justify-between text-[11px] text-[var(--kaptu-text-secondary)]">
+                <span>Padding</span>
+                <span class="kaptu-mono-nums">{background.padding}px</span>
+              </div>
+              <input type="range" min="0" max="160" step="4" bind:value={background.padding} class="accent-[var(--kaptu-accent)]" />
+            </label>
+
+            <label class="flex flex-col gap-1">
+              <div class="flex justify-between text-[11px] text-[var(--kaptu-text-secondary)]">
+                <span>Inset</span>
+                <span class="kaptu-mono-nums">{background.inset}px</span>
+              </div>
+              <input type="range" min="0" max="32" step="2" bind:value={background.inset} class="accent-[var(--kaptu-accent)]" />
+            </label>
+
+            <label class="flex flex-col gap-1">
+              <div class="flex justify-between text-[11px] text-[var(--kaptu-text-secondary)]">
+                <span>Corner Radius</span>
+                <span class="kaptu-mono-nums">{background.corner_radius}px</span>
+              </div>
+              <input type="range" min="0" max="36" step="2" bind:value={background.corner_radius} class="accent-[var(--kaptu-accent)]" />
+            </label>
+
+            <label class="flex flex-col gap-1">
+              <div class="flex justify-between text-[11px] text-[var(--kaptu-text-secondary)]">
+                <span>Drop Shadow</span>
+                <span class="kaptu-mono-nums">{background.shadow_blur}px</span>
+              </div>
+              <input type="range" min="0" max="64" step="2" bind:value={background.shadow_blur} class="accent-[var(--kaptu-accent)]" />
+            </label>
+
+            <label class="flex flex-col gap-1">
+              <div class="flex justify-between text-[11px] text-[var(--kaptu-text-secondary)]">
+                <span>Shadow Opacity</span>
+                <span class="kaptu-mono-nums">{Math.round(background.shadow_opacity * 100)}%</span>
+              </div>
+              <input type="range" min="0" max="0.85" step="0.05" bind:value={background.shadow_opacity} class="accent-[var(--kaptu-accent)]" />
+            </label>
+          </div>
+
+          <!-- Aspect Ratio -->
+          <div class="flex flex-col gap-1.5 border-t border-[var(--kaptu-border-subtle)] pt-3">
+            <span class="text-[11px] text-[var(--kaptu-text-secondary)]">Aspect Ratio</span>
+            <div class="grid grid-cols-5 gap-1">
+              {#each ASPECT_RATIOS as ratio (ratio.value)}
+                <button
+                  type="button"
+                  onclick={() => {
+                    background.enabled = true;
+                    background.aspect_ratio = ratio.value;
+                    fitZoomToStage();
+                  }}
+                  class="kaptu-mono-nums rounded-[6px] border py-1 text-[10.5px] transition-colors {background.aspect_ratio === ratio.value
+                    ? 'border-[var(--kaptu-border-accent)] bg-[var(--kaptu-accent-soft)] font-medium text-[var(--kaptu-accent)]'
+                    : 'border-[var(--kaptu-border-subtle)] bg-black/25 text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)]'}"
+                >
+                  {ratio.label}
+                </button>
+              {/each}
+            </div>
+          </div>
+
+          <!-- Export Format -->
+          <div class="flex flex-col gap-2 border-t border-[var(--kaptu-border-subtle)] pt-3">
+            <div class="flex items-center justify-between text-[11px] text-[var(--kaptu-text-secondary)]">
+              <span>Save Format</span>
+              <div class="flex gap-1">
+                <button
+                  type="button"
+                  onclick={() => (exportFormat = "png")}
+                  class="rounded px-2 py-0.5 text-[10.5px] {exportFormat === 'png' ? 'bg-[var(--kaptu-accent-soft)] text-[var(--kaptu-accent)]' : 'text-[var(--kaptu-text-muted)]'}"
+                >PNG</button>
+                <button
+                  type="button"
+                  onclick={() => (exportFormat = "jpeg")}
+                  class="rounded px-2 py-0.5 text-[10.5px] {exportFormat === 'jpeg' ? 'bg-[var(--kaptu-accent-soft)] text-[var(--kaptu-accent)]' : 'text-[var(--kaptu-text-muted)]'}"
+                >JPEG</button>
+              </div>
+            </div>
+            {#if exportFormat === "jpeg"}
+              <label class="flex flex-col gap-1">
+                <div class="flex justify-between text-[11px] text-[var(--kaptu-text-secondary)]">
+                  <span>JPEG Quality</span>
+                  <span class="kaptu-mono-nums">{jpegQuality}%</span>
+                </div>
+                <input type="range" min="50" max="100" step="2" bind:value={jpegQuality} class="accent-[var(--kaptu-accent)]" />
+              </label>
+            {/if}
+          </div>
+        {/if}
+      </div>
+    </aside>
+  </div>
+
+  <!-- Multi-Capture Filmstrip (when opened with multiple screenshots from 3×3 Gallery) -->
+  {#if docs.length > 1}
+    <footer
+      class="flex h-20 shrink-0 items-center gap-2 overflow-x-auto border-t border-[var(--kaptu-border-subtle)] bg-[rgba(13,14,18,0.96)] px-4"
+    >
+      {#each docs as doc, idx (doc.frameKey)}
+        <button
+          type="button"
+          onclick={() => switchDoc(idx)}
+          class="kaptu-checker relative flex h-14 w-24 shrink-0 items-center justify-center overflow-hidden rounded-[var(--kaptu-radius-sm)] border transition-all {idx === activeIndex
             ? 'border-[var(--kaptu-accent)] ring-2 ring-[rgba(56,189,248,0.4)]'
-            : 'border-[var(--kaptu-border-subtle)] opacity-70 hover:opacity-100'}"
+            : 'border-[var(--kaptu-border-subtle)] opacity-65 hover:opacity-100'}"
         >
           <img
-            src={frameUrl(key)}
+            src={frameUrl(doc.frameKey)}
             alt={`Capture ${idx + 1}`}
             class="max-h-full max-w-full object-contain"
           />
