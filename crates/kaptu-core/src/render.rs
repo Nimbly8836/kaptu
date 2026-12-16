@@ -24,31 +24,36 @@ pub fn encode_rgba_to_bmp(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8
         )));
     }
 
-    const HEADER_SIZE: u32 = 54;
-    let file_size = HEADER_SIZE.saturating_add(pixel_bytes as u32);
-    let mut out = Vec::with_capacity(file_size as usize);
+    const HEADER_SIZE: usize = 54;
+    let file_size = HEADER_SIZE + pixel_bytes;
+    let mut out = vec![0u8; file_size];
 
     // BITMAPFILEHEADER (14 bytes)
-    out.extend_from_slice(b"BM");
-    out.extend_from_slice(&file_size.to_le_bytes());
-    out.extend_from_slice(&0u32.to_le_bytes()); // reserved
-    out.extend_from_slice(&HEADER_SIZE.to_le_bytes());
+    out[0..2].copy_from_slice(b"BM");
+    out[2..6].copy_from_slice(&(file_size as u32).to_le_bytes());
+    out[10..14].copy_from_slice(&(HEADER_SIZE as u32).to_le_bytes());
 
     // BITMAPINFOHEADER (40 bytes), negative height = top-down scanlines
-    out.extend_from_slice(&40u32.to_le_bytes());
-    out.extend_from_slice(&(width as i32).to_le_bytes());
-    out.extend_from_slice(&(-(height as i32)).to_le_bytes());
-    out.extend_from_slice(&1u16.to_le_bytes()); // planes
-    out.extend_from_slice(&32u16.to_le_bytes()); // bpp (BGRA)
-    out.extend_from_slice(&0u32.to_le_bytes()); // BI_RGB (uncompressed)
-    out.extend_from_slice(&(pixel_bytes as u32).to_le_bytes());
-    out.extend_from_slice(&2835i32.to_le_bytes()); // 72 DPI X
-    out.extend_from_slice(&2835i32.to_le_bytes()); // 72 DPI Y
-    out.extend_from_slice(&0u32.to_le_bytes()); // colors used
-    out.extend_from_slice(&0u32.to_le_bytes()); // important colors
+    out[14..18].copy_from_slice(&40u32.to_le_bytes());
+    out[18..22].copy_from_slice(&(width as i32).to_le_bytes());
+    out[22..26].copy_from_slice(&(-(height as i32)).to_le_bytes());
+    out[26..28].copy_from_slice(&1u16.to_le_bytes()); // planes
+    out[28..30].copy_from_slice(&32u16.to_le_bytes()); // bpp (BGRA)
+    out[34..38].copy_from_slice(&(pixel_bytes as u32).to_le_bytes());
+    out[38..42].copy_from_slice(&2835i32.to_le_bytes()); // 72 DPI X
+    out[42..46].copy_from_slice(&2835i32.to_le_bytes()); // 72 DPI Y
 
-    for &[r, g, b, a] in rgba.as_chunks::<4>().0 {
-        out.extend_from_slice(&[b, g, r, a]);
+    let dst_pixels = &mut out[HEADER_SIZE..];
+    for (src, dst) in rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(dst_pixels.as_chunks_mut::<4>().0.iter_mut())
+    {
+        dst[0] = src[2];
+        dst[1] = src[1];
+        dst[2] = src[0];
+        dst[3] = src[3];
     }
 
     Ok(out)

@@ -1,13 +1,16 @@
 mod capture_flow;
 pub mod cli;
 mod commands;
+mod gallery;
 pub mod ipc_server;
 mod platform;
 mod protocol;
+mod quick_access;
 
-use std::sync::RwLock;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, RwLock};
 
-use kaptu_core::{Action, KaptuConfig};
+use kaptu_core::{Action, HistoryStore, KaptuConfig};
 use tauri::{Manager, WindowEvent};
 use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
@@ -15,12 +18,18 @@ use tracing_subscriber::EnvFilter;
 use crate::capture_flow::{handle_action, prewarm_overlay_window};
 use crate::cli::LaunchMode;
 use crate::commands::{
-    AppState, cancel_capture, confirm_capture, dispatch_action, get_active_session, get_config,
-    get_ui_platform_info, save_config,
+    AppState, cancel_capture, cancel_delayed_capture, capture_with_delay, close_gallery,
+    confirm_capture, copy_text, dispatch_action, gallery_copy, gallery_delete, gallery_list,
+    gallery_open_editor, gallery_open_pin, gallery_pack_zip, gallery_refresh, gallery_save,
+    gallery_stitch_collage, get_active_session, get_config, get_ui_platform_info, open_gallery,
+    overlay_ready, quick_access_copy, quick_access_dismiss, quick_access_list,
+    quick_access_open_editor, quick_access_open_pin, quick_access_save, save_config,
 };
+use crate::gallery::prewarm_gallery_window;
 use crate::ipc_server::{spawn_ipc_listener, try_send_action_to_running_instance};
 use crate::platform::{build_platform_services, ensure_display_env};
 use crate::protocol::{FrameStore, handle_kaptu_uri};
+use crate::quick_access::{QuickAccessStore, prewarm_quick_access_window};
 
 fn init_tracing() {
     let filter = EnvFilter::try_from_default_env()
@@ -74,9 +83,21 @@ pub fn run_with_launch_mode(mode: LaunchMode) {
         }
     };
 
+    let history = match HistoryStore::open_default() {
+        Ok(store) => Arc::new(store),
+        Err(err) => {
+            warn!(error = %err, "failed to open default history dir; falling back to temp dir");
+            Arc::new(
+                HistoryStore::open_at(std::env::temp_dir().join("kaptu-history"))
+                    .expect("fallback temp history directory"),
+            )
+        }
+    };
+
     let services = build_platform_services();
     let frames = FrameStore::default();
     let protocol_frames = frames.clone();
+    let protocol_history = history.clone();
 
     info!(?mode, "starting Kaptu resident host");
 
@@ -85,22 +106,30 @@ pub fn run_with_launch_mode(mode: LaunchMode) {
             config: RwLock::new(config),
             services,
             frames,
+            history,
             active_capture: RwLock::new(None),
             last_selection: RwLock::new(None),
+            quick_access: QuickAccessStore::default(),
+            countdown_cancel: Arc::new(AtomicBool::new(false)),
         })
         .register_uri_scheme_protocol("kaptu", move |_ctx, request| {
-            handle_kaptu_uri(&protocol_frames, request)
+            handle_kaptu_uri(&protocol_frames, Some(&protocol_history), request)
         })
         .on_window_event(|window, event| {
-            // Keep Kaptu resident & overlay pre-warmed when windows are closed.
             if let WindowEvent::CloseRequested { api, .. } = event {
                 let label = window.label();
-                if label == "main" || label == "overlay" || label == "quick-access" {
+                if matches!(label, "main" | "overlay" | "quick-access" | "gallery") {
                     api.prevent_close();
-                    if label == "overlay" {
-                        let _ = capture_flow::cancel_capture(window.app_handle());
-                    } else {
-                        let _ = window.hide();
+                    match label {
+                        "overlay" => {
+                            let _ = capture_flow::cancel_capture(window.app_handle());
+                        }
+                        "gallery" => {
+                            gallery::close_gallery(window.app_handle());
+                        }
+                        _ => {
+                            let _ = window.hide();
+                        }
                     }
                 }
             }
@@ -108,10 +137,9 @@ pub fn run_with_launch_mode(mode: LaunchMode) {
         .setup(move |app| {
             let app_handle = app.handle().clone();
 
-            // Pre-warm the transparent overlay window (`gtk-layer-shell` on Linux).
             prewarm_overlay_window(&app_handle);
-
-            // Start Unix socket listener for instant `kaptu capture` triggers.
+            prewarm_quick_access_window(&app_handle);
+            prewarm_gallery_window(&app_handle);
             spawn_ipc_listener(app_handle.clone());
 
             match mode {
@@ -142,8 +170,29 @@ pub fn run_with_launch_mode(mode: LaunchMode) {
             save_config,
             dispatch_action,
             get_active_session,
+            overlay_ready,
             confirm_capture,
             cancel_capture,
+            capture_with_delay,
+            cancel_delayed_capture,
+            copy_text,
+            quick_access_list,
+            quick_access_copy,
+            quick_access_save,
+            quick_access_dismiss,
+            quick_access_open_editor,
+            quick_access_open_pin,
+            open_gallery,
+            close_gallery,
+            gallery_list,
+            gallery_refresh,
+            gallery_copy,
+            gallery_save,
+            gallery_delete,
+            gallery_pack_zip,
+            gallery_stitch_collage,
+            gallery_open_editor,
+            gallery_open_pin,
         ]);
 
     if let Err(err) = builder.run(tauri::generate_context!()) {

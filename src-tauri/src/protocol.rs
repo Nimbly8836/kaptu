@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
+use kaptu_core::HistoryStore;
 use tauri::http::{Request, Response, StatusCode, header::CONTENT_TYPE};
 
 #[derive(Debug, Clone)]
@@ -55,22 +56,40 @@ impl FrameStore {
     }
 }
 
-/// Handle `kaptu://frame/{id}` requests directly from Rust memory without Base64 IPC.
-pub fn handle_kaptu_uri(store: &FrameStore, request: Request<Vec<u8>>) -> Response<Vec<u8>> {
+/// Handle `kaptu://frame/{id}` requests directly from Rust memory (active overlay/Quick Access)
+/// or on-demand from `HistoryStore` (`hist-*`) with zero Base64 IPC.
+pub fn handle_kaptu_uri(
+    store: &FrameStore,
+    history: Option<&HistoryStore>,
+    request: Request<Vec<u8>>,
+) -> Response<Vec<u8>> {
     let uri = request.uri();
     let host = uri.host().unwrap_or_default();
     let path = uri.path().trim_start_matches('/');
 
-    if host == "frame"
-        && !path.is_empty()
-        && let Some(frame) = store.get(path)
-        && let Ok(resp) = Response::builder()
-            .status(StatusCode::OK)
-            .header(CONTENT_TYPE, frame.mime)
-            .header("Cache-Control", "no-store")
-            .body(frame.bytes)
-    {
-        return resp;
+    if host == "frame" && !path.is_empty() {
+        if let Some(frame) = store.get(path)
+            && let Ok(resp) = Response::builder()
+                .status(StatusCode::OK)
+                .header(CONTENT_TYPE, frame.mime)
+                .header("Access-Control-Allow-Origin", "*")
+                .header("Cache-Control", "no-store")
+                .body(frame.bytes)
+        {
+            return resp;
+        }
+
+        if let Some(hist) = history
+            && let Ok(Some(png_bytes)) = hist.read_png_by_frame_key(path)
+            && let Ok(resp) = Response::builder()
+                .status(StatusCode::OK)
+                .header(CONTENT_TYPE, "image/png")
+                .header("Access-Control-Allow-Origin", "*")
+                .header("Cache-Control", "no-store")
+                .body(png_bytes)
+        {
+            return resp;
+        }
     }
 
     Response::builder()
@@ -94,7 +113,7 @@ mod tests {
             .uri("kaptu://frame/current")
             .body(Vec::new())
             .expect("valid test request");
-        let resp = handle_kaptu_uri(&store, req);
+        let resp = handle_kaptu_uri(&store, None, req);
         assert_eq!(resp.status(), StatusCode::OK);
         assert_eq!(resp.body(), &sample_png);
 
@@ -103,7 +122,7 @@ mod tests {
             .uri("kaptu://frame/current")
             .body(Vec::new())
             .expect("valid test request");
-        let missing_resp = handle_kaptu_uri(&store, missing_req);
+        let missing_resp = handle_kaptu_uri(&store, None, missing_req);
         assert_eq!(missing_resp.status(), StatusCode::NOT_FOUND);
     }
 }

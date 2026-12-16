@@ -42,19 +42,33 @@
         "label": "quick-access",
         "title": "Kaptu Quick Access",
         "url": "index.html?view=quick-access",
-        "width": 320,
-        "height": 220,
+        "width": 336,
+        "height": 232,
         "alwaysOnTop": true,
         "decorations": false,
         "transparent": true,
         "shadow": false,
         "resizable": false,
+        "focus": false,
+        "skipTaskbar": true,
+        "visible": false
+      },
+      {
+        "label": "gallery",
+        "title": "Kaptu Gallery",
+        "url": "index.html?view=gallery",
+        "width": 960,
+        "height": 680,
+        "alwaysOnTop": true,
+        "decorations": false,
+        "transparent": true,
+        "shadow": false,
         "skipTaskbar": true,
         "visible": false
       }
     ],
     "security": {
-      "csp": "default-src 'self' kaptu:; img-src 'self' data: blob: kaptu:; style-src 'self' 'unsafe-inline'"
+      "csp": "default-src 'self' kaptu:; img-src 'self' data: blob: kaptu:; connect-src 'self' kaptu: blob:; style-src 'self' 'unsafe-inline'"
     }
   },
   "bundle": {

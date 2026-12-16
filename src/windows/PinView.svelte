@@ -1,11 +1,42 @@
 <script lang="ts">
-  import { Pin } from "@lucide/svelte";
+  import { getCurrentWindow } from "@tauri-apps/api/window";
+  import { Pin, X } from "@lucide/svelte";
+  import { frameUrl } from "../lib/ipc";
+
+  const params = new URLSearchParams(window.location.search);
+  const frameKey = params.get("frame");
+  const isTauri = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+  async function closePin() {
+    if (!isTauri()) return;
+    await getCurrentWindow().close();
+  }
 </script>
 
 <main
   data-tauri-drag-region
-  class="kaptu-hud flex h-full w-full flex-col items-center justify-center gap-2 rounded-[var(--kaptu-radius-md)] p-4 text-xs text-[var(--kaptu-text-secondary)]"
+  class="kaptu-hud group relative flex h-full w-full items-center justify-center overflow-hidden rounded-[var(--kaptu-radius-md)]"
 >
-  <Pin size={18} class="text-[var(--kaptu-accent)]" />
-  <span>Pin to Screen Window — Milestone 4</span>
+  {#if frameKey}
+    <img
+      src={frameUrl(frameKey)}
+      alt="Pinned screenshot"
+      draggable="false"
+      class="pointer-events-none h-full w-full object-contain"
+    />
+  {:else}
+    <div class="flex flex-col items-center gap-2 p-4 text-xs text-[var(--kaptu-text-secondary)]">
+      <Pin size={18} class="text-[var(--kaptu-accent)]" />
+      <span>Pin to Screen — Milestone 4</span>
+    </div>
+  {/if}
+
+  <button
+    type="button"
+    onclick={() => void closePin()}
+    aria-label="Close pinned image"
+    class="kaptu-hud absolute top-2 right-2 flex h-6 w-6 items-center justify-center rounded-full text-[var(--kaptu-text-secondary)] opacity-0 transition-opacity group-hover:opacity-100 hover:text-[var(--kaptu-text-primary)]"
+  >
+    <X size={13} />
+  </button>
 </main>

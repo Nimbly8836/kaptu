@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Default Kaptu window capabilities",
-  "windows": ["main", "overlay", "quick-access", "editor-*", "pin-*"],
+  "windows": ["main", "overlay", "quick-access", "gallery", "editor-*", "pin-*"],
   "permissions": [
     "core:default",
     "core:window:allow-start-dragging",

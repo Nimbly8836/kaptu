@@ -1,23 +1,34 @@
-use std::sync::RwLock;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, RwLock};
 
-use kaptu_core::{Action, CaptureSession, KaptuConfig, NormalizedRect, PlatformServices};
+use kaptu_core::{
+    Action, CaptureMode, CaptureSession, HistoryRecord, HistoryStore, KaptuConfig, NormalizedRect,
+    PlatformServices, QuickAccessItem,
+};
 use serde::Serialize;
 use tauri::{AppHandle, State};
+use uuid::Uuid;
 
 use crate::capture_flow::{
     ActiveCapture, CaptureCompleteResult, cancel_capture as flow_cancel_capture,
-    confirm_capture as flow_confirm_capture, handle_action,
+    cancel_delayed_capture as flow_cancel_delayed_capture, confirm_capture as flow_confirm_capture,
+    handle_action, reveal_overlay_for_session, schedule_delayed_capture,
 };
+use crate::gallery::{self, BatchSaveResult, PackZipResult};
 use crate::platform::{ModifierStyle, modifier_style};
 use crate::protocol::FrameStore;
+use crate::quick_access::{self, QuickAccessStore};
 
 /// Shared application state managed by Tauri.
 pub struct AppState {
     pub config: RwLock<KaptuConfig>,
     pub services: PlatformServices,
     pub frames: FrameStore,
+    pub history: Arc<HistoryStore>,
     pub active_capture: RwLock<Option<ActiveCapture>>,
     pub last_selection: RwLock<Option<NormalizedRect>>,
+    pub quick_access: QuickAccessStore,
+    pub countdown_cancel: Arc<AtomicBool>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -51,13 +62,20 @@ pub fn get_config(state: State<'_, AppState>) -> Result<KaptuConfig, String> {
 }
 
 #[tauri::command]
-pub fn save_config(state: State<'_, AppState>, config: KaptuConfig) -> Result<(), String> {
+pub fn save_config(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    config: KaptuConfig,
+) -> Result<(), String> {
     config.save_default().map_err(|err| err.to_string())?;
-    let mut guard = state
-        .config
-        .write()
-        .map_err(|_| "failed to lock config for writing".to_string())?;
-    *guard = config;
+    {
+        let mut guard = state
+            .config
+            .write()
+            .map_err(|_| "failed to lock config for writing".to_string())?;
+        *guard = config;
+    }
+    quick_access::prewarm_quick_access_window(&app);
     Ok(())
 }
 
@@ -76,16 +94,153 @@ pub fn get_active_session(state: State<'_, AppState>) -> Result<Option<CaptureSe
 }
 
 #[tauri::command]
+pub fn overlay_ready(app: AppHandle, session_id: Uuid) {
+    reveal_overlay_for_session(&app, session_id);
+}
+
+#[tauri::command]
 pub fn confirm_capture(
     app: AppHandle,
     selection: NormalizedRect,
     copy: Option<bool>,
     save: Option<bool>,
+    open_editor: Option<bool>,
+    open_pin: Option<bool>,
 ) -> Result<CaptureCompleteResult, String> {
-    flow_confirm_capture(&app, selection, copy, save)
+    flow_confirm_capture(
+        &app,
+        selection,
+        copy,
+        save,
+        open_editor.unwrap_or(false),
+        open_pin.unwrap_or(false),
+    )
 }
 
 #[tauri::command]
 pub fn cancel_capture(app: AppHandle) -> Result<(), String> {
     flow_cancel_capture(&app)
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub fn capture_with_delay(
+    app: AppHandle,
+    delay_secs: u32,
+    mode: CaptureMode,
+    selection: Option<NormalizedRect>,
+    copy: Option<bool>,
+    save: Option<bool>,
+    open_editor: Option<bool>,
+    open_pin: Option<bool>,
+) -> Result<(), String> {
+    schedule_delayed_capture(
+        &app,
+        delay_secs,
+        mode,
+        selection,
+        copy,
+        save,
+        open_editor.unwrap_or(false),
+        open_pin.unwrap_or(false),
+    )
+}
+
+#[tauri::command]
+pub fn cancel_delayed_capture(app: AppHandle) {
+    flow_cancel_delayed_capture(&app);
+}
+
+#[tauri::command]
+pub fn copy_text(state: State<'_, AppState>, text: String) -> Result<(), String> {
+    state
+        .services
+        .clipboard
+        .write_text(&text)
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+pub fn quick_access_list(state: State<'_, AppState>) -> Vec<QuickAccessItem> {
+    state.quick_access.list_items()
+}
+
+#[tauri::command]
+pub fn quick_access_copy(app: AppHandle, id: Uuid) -> Result<(), String> {
+    quick_access::copy_item(&app, id)
+}
+
+#[tauri::command]
+pub fn quick_access_save(app: AppHandle, id: Uuid) -> Result<String, String> {
+    quick_access::save_item(&app, id)
+}
+
+#[tauri::command]
+pub fn quick_access_dismiss(app: AppHandle, id: Uuid) -> Result<(), String> {
+    quick_access::dismiss_item(&app, id)
+}
+
+#[tauri::command]
+pub fn quick_access_open_editor(app: AppHandle, id: Uuid) -> Result<(), String> {
+    quick_access::open_editor_for_item(&app, id)
+}
+
+#[tauri::command]
+pub fn quick_access_open_pin(app: AppHandle, id: Uuid) -> Result<(), String> {
+    quick_access::open_pin_for_item(&app, id)
+}
+
+#[tauri::command]
+pub fn open_gallery(app: AppHandle) -> Result<Vec<HistoryRecord>, String> {
+    gallery::open_gallery(&app)
+}
+
+#[tauri::command]
+pub fn close_gallery(app: AppHandle) {
+    gallery::close_gallery(&app);
+}
+
+#[tauri::command]
+pub fn gallery_list(state: State<'_, AppState>) -> Vec<HistoryRecord> {
+    state.history.list()
+}
+
+#[tauri::command]
+pub fn gallery_refresh(app: AppHandle) -> Result<Vec<HistoryRecord>, String> {
+    gallery::refresh_gallery(&app)
+}
+
+#[tauri::command]
+pub fn gallery_copy(app: AppHandle, id: Uuid) -> Result<(), String> {
+    gallery::copy_record(&app, id)
+}
+
+#[tauri::command]
+pub fn gallery_save(app: AppHandle, ids: Vec<Uuid>) -> Result<BatchSaveResult, String> {
+    gallery::save_records(&app, &ids)
+}
+
+#[tauri::command]
+pub fn gallery_delete(app: AppHandle, ids: Vec<Uuid>) -> Result<Vec<HistoryRecord>, String> {
+    gallery::delete_records(&app, &ids)
+}
+
+#[tauri::command]
+pub fn gallery_pack_zip(app: AppHandle, ids: Vec<Uuid>) -> Result<PackZipResult, String> {
+    gallery::pack_records_to_zip(&app, &ids)
+}
+
+#[tauri::command]
+pub fn gallery_stitch_collage(app: AppHandle, ids: Vec<Uuid>) -> Result<HistoryRecord, String> {
+    gallery::stitch_records_to_collage(&app, &ids)
+}
+
+#[tauri::command]
+pub fn gallery_open_editor(app: AppHandle, ids: Vec<Uuid>) -> Result<(), String> {
+    gallery::open_editor_for_records(&app, &ids)
+}
+
+#[tauri::command]
+pub fn gallery_open_pin(app: AppHandle, id: Uuid) -> Result<(), String> {
+    gallery::open_pin_for_record(&app, id)
 }

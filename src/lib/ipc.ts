@@ -2,11 +2,16 @@ import { invoke } from "@tauri-apps/api/core";
 import type {
   Action,
   ActionDispatchResponse,
+  BatchSaveResult,
   CaptureCompleteResult,
+  CaptureMode,
   CaptureSession,
+  HistoryRecord,
   KaptuConfig,
   ModifierStyle,
   NormalizedRect,
+  PackZipResult,
+  QuickAccessItem,
   UiPlatformInfo,
 } from "./types";
 
@@ -107,9 +112,16 @@ export async function getActiveSession(): Promise<CaptureSession | null> {
   return invoke<CaptureSession | null>("get_active_session");
 }
 
+export async function overlayReady(sessionId: string): Promise<void> {
+  if (!isTauriRuntime()) {
+    return;
+  }
+  await invoke("overlay_ready", { sessionId });
+}
+
 export async function confirmCapture(
   selection: NormalizedRect,
-  options?: { copy?: boolean; save?: boolean },
+  options?: { copy?: boolean; save?: boolean; openEditor?: boolean; openPin?: boolean },
 ): Promise<CaptureCompleteResult> {
   if (!isTauriRuntime()) {
     return {
@@ -117,12 +129,15 @@ export async function confirmCapture(
       height: Math.round(selection.height),
       copied: options?.copy ?? true,
       saved_path: null,
+      quick_access_item: null,
     };
   }
   return invoke<CaptureCompleteResult>("confirm_capture", {
     selection,
     copy: options?.copy ?? null,
     save: options?.save ?? null,
+    openEditor: options?.openEditor ?? false,
+    openPin: options?.openPin ?? false,
   });
 }
 
@@ -131,6 +146,132 @@ export async function cancelCapture(): Promise<void> {
     return;
   }
   await invoke("cancel_capture");
+}
+
+export async function captureWithDelay(
+  delaySecs: number,
+  mode: CaptureMode,
+  options?: {
+    selection?: NormalizedRect | null;
+    copy?: boolean;
+    save?: boolean;
+    openEditor?: boolean;
+    openPin?: boolean;
+  },
+): Promise<void> {
+  if (!isTauriRuntime()) {
+    return;
+  }
+  await invoke("capture_with_delay", {
+    delaySecs,
+    mode,
+    selection: options?.selection ?? null,
+    copy: options?.copy ?? null,
+    save: options?.save ?? null,
+    openEditor: options?.openEditor ?? false,
+    openPin: options?.openPin ?? false,
+  });
+}
+
+export async function cancelDelayedCapture(): Promise<void> {
+  if (!isTauriRuntime()) {
+    return;
+  }
+  await invoke("cancel_delayed_capture");
+}
+
+export async function copyText(text: string): Promise<void> {
+  if (!isTauriRuntime()) {
+    await navigator.clipboard?.writeText(text);
+    return;
+  }
+  await invoke("copy_text", { text });
+}
+
+export async function quickAccessList(): Promise<QuickAccessItem[]> {
+  if (!isTauriRuntime()) {
+    return [];
+  }
+  return invoke<QuickAccessItem[]>("quick_access_list");
+}
+
+export async function quickAccessCopy(id: string): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("quick_access_copy", { id });
+}
+
+export async function quickAccessSave(id: string): Promise<string> {
+  if (!isTauriRuntime()) return "";
+  return invoke<string>("quick_access_save", { id });
+}
+
+export async function quickAccessDismiss(id: string): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("quick_access_dismiss", { id });
+}
+
+export async function quickAccessOpenEditor(id: string): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("quick_access_open_editor", { id });
+}
+
+export async function quickAccessOpenPin(id: string): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("quick_access_open_pin", { id });
+}
+
+export async function openGallery(): Promise<HistoryRecord[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<HistoryRecord[]>("open_gallery");
+}
+
+export async function closeGallery(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("close_gallery");
+}
+
+export async function galleryList(): Promise<HistoryRecord[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<HistoryRecord[]>("gallery_list");
+}
+
+export async function galleryRefresh(): Promise<HistoryRecord[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<HistoryRecord[]>("gallery_refresh");
+}
+
+export async function galleryCopy(id: string): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("gallery_copy", { id });
+}
+
+export async function gallerySave(ids: string[]): Promise<BatchSaveResult> {
+  if (!isTauriRuntime()) return { paths: [] };
+  return invoke<BatchSaveResult>("gallery_save", { ids });
+}
+
+export async function galleryDelete(ids: string[]): Promise<HistoryRecord[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<HistoryRecord[]>("gallery_delete", { ids });
+}
+
+export async function galleryPackZip(ids: string[]): Promise<PackZipResult> {
+  if (!isTauriRuntime()) return { path: "", count: 0, size_bytes: 0 };
+  return invoke<PackZipResult>("gallery_pack_zip", { ids });
+}
+
+export async function galleryStitchCollage(ids: string[]): Promise<HistoryRecord> {
+  return invoke<HistoryRecord>("gallery_stitch_collage", { ids });
+}
+
+export async function galleryOpenEditor(ids: string[]): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("gallery_open_editor", { ids });
+}
+
+export async function galleryOpenPin(id: string): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("gallery_open_pin", { id });
 }
 
 /** Zero-Base64 frame URL served directly from Rust memory via `kaptu://`. */

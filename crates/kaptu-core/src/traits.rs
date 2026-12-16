@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::Result;
+use crate::config::ScreenCorner;
 use crate::geometry::{CapturedFrame, DisplayFrameMeta, WindowInfo};
 
 /// Opaque native handle descriptor passed from the Tauri host to [`OverlaySurface`].
@@ -34,12 +35,22 @@ pub trait WindowLocator: Send + Sync {
     fn list_visible_windows(&self) -> Result<Vec<WindowInfo>>;
 }
 
-/// Trait 3/5: Configure and control full-screen overlay placement (`gtk-layer-shell` on Linux,
-/// transparent always-on-top frameless window on macOS/Windows).
+/// Trait 3/5: Configure and control full-screen overlay and floating corner panels
+/// (`gtk-layer-shell` on Linux, transparent always-on-top frameless windows on macOS/Windows).
 pub trait OverlaySurface: Send + Sync {
     fn configure_overlay(&self, handle: &OverlayHandle) -> Result<()>;
     fn show_overlay(&self, handle: &OverlayHandle, display: &DisplayFrameMeta) -> Result<()>;
     fn hide_overlay(&self, handle: &OverlayHandle) -> Result<()>;
+
+    /// Configure a non-focus-stealing floating corner surface (e.g. Quick Access toast).
+    fn configure_floating_panel(
+        &self,
+        _handle: &OverlayHandle,
+        _corner: ScreenCorner,
+        _margin: i32,
+    ) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// Trait 4/5: Read and write PNG image bytes and UTF-8 text via the native clipboard.

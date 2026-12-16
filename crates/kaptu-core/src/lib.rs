@@ -4,23 +4,26 @@ pub mod action;
 pub mod config;
 pub mod error;
 pub mod geometry;
+pub mod history;
+pub mod pack;
 pub mod render;
 pub mod scene;
 pub mod state;
 pub mod traits;
 
 pub use action::Action;
-pub use config::KaptuConfig;
+pub use config::{KaptuConfig, ScreenCorner};
 pub use error::{KaptuError, Result};
 pub use geometry::{
     CapturedFrame, DisplayFrameMeta, LogicalPoint, LogicalSize, NormalizedRect, PhysicalRect,
     WindowInfo,
 };
+pub use history::{HistoryRecord, HistoryStore};
 pub use scene::{
     AnnotationItem, AnnotationScene, AnnotationTool, AspectRatioPreset, BackgroundFill,
     BackgroundSpec, ExportFormat, ExportSpec, RgbaColor,
 };
-pub use state::{CaptureMode, CaptureSession, HistoryEntry, PlatformServices};
+pub use state::{CaptureMode, CaptureSession, HistoryEntry, PlatformServices, QuickAccessItem};
 pub use traits::{
     CaptureBackend, ClipboardBackend, OcrBackend, OcrResult, OverlayHandle, OverlaySurface,
     WindowLocator,

@@ -1,10 +1,12 @@
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use kaptu_core::render::{encode_rgba_to_bmp, encode_rgba_to_png};
 use kaptu_core::{
     Action, CaptureMode, CaptureSession, CapturedFrame, DisplayFrameMeta, NormalizedRect,
-    WindowInfo,
+    QuickAccessItem, WindowInfo,
 };
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
@@ -12,12 +14,15 @@ use tracing::{info, warn};
 use uuid::Uuid;
 
 use crate::commands::{ActionDispatchResponse, AppState};
+use crate::gallery;
 use crate::platform::{install_overlay_escape_handler, overlay_handle_for_window};
+use crate::quick_access;
 
 /// Active frozen capture session kept in memory only while the overlay is open.
 pub struct ActiveCapture {
     pub session: CaptureSession,
     pub frame: CapturedFrame,
+    pub revealed: AtomicBool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -26,6 +31,7 @@ pub struct CaptureCompleteResult {
     pub height: u32,
     pub copied: bool,
     pub saved_path: Option<String>,
+    pub quick_access_item: Option<QuickAccessItem>,
 }
 
 /// Select the target display for a capture trigger (focused window's display -> primary -> first).
@@ -79,12 +85,45 @@ pub fn hide_overlay_window(app: &AppHandle) {
     });
 }
 
-/// Freeze the target display, store PNG bytes in `FrameStore` (`kaptu://frame/{id}`),
-/// and reveal the pre-warmed overlay surface.
+/// Reveal the overlay once the frontend has painted the frozen frame onto Canvas 2D
+/// (eliminating the brief transparent/scrim flicker on trigger).
+pub fn reveal_overlay_for_session(app: &AppHandle, session_id: Uuid) {
+    let state = app.state::<AppState>();
+    let display_meta = {
+        let Ok(guard) = state.active_capture.read() else {
+            return;
+        };
+        let Some(active) = guard.as_ref() else {
+            return;
+        };
+        if active.session.session_id != session_id {
+            return;
+        }
+        if active.revealed.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        active.session.display.clone()
+    };
+
+    let app_handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(window) = app_handle.get_webview_window("overlay") {
+            let state = app_handle.state::<AppState>();
+            let handle = overlay_handle_for_window(&window);
+            if let Err(err) = state.services.overlay.show_overlay(&handle, &display_meta) {
+                warn!(error = %err, "show_overlay failed");
+            }
+            let _ = window.show();
+            let _ = window.set_focus();
+        }
+    });
+}
+
+/// Freeze the target display, store uncompressed BMP bytes in `FrameStore` (`kaptu://frame/{id}`),
+/// notify the hidden overlay WebView to paint first, then reveal cleanly with zero flicker.
 pub fn start_capture(app: &AppHandle, mode: CaptureMode) -> Result<CaptureSession, String> {
     let state = app.state::<AppState>();
 
-    // Query window geometry for hover auto-snapping (non-fatal if compositor unavailable).
     let all_windows = match state.services.windows.list_visible_windows() {
         Ok(w) => w,
         Err(err) => {
@@ -131,7 +170,6 @@ pub fn start_capture(app: &AppHandle, mode: CaptureMode) -> Result<CaptureSessio
         last_selection,
     };
 
-    // Release any stale frame before installing the new session frame.
     if let Ok(mut active_guard) = state.active_capture.write() {
         if let Some(prev) = active_guard.take() {
             state.frames.remove(&prev.session.session_id.to_string());
@@ -140,46 +178,247 @@ pub fn start_capture(app: &AppHandle, mode: CaptureMode) -> Result<CaptureSessio
         *active_guard = Some(ActiveCapture {
             session: session.clone(),
             frame,
+            revealed: AtomicBool::new(false),
         });
     }
 
+    // Emit to the hidden pre-warmed overlay FIRST; frontend paints the frozen frame
+    // and immediately invokes `overlay_ready(session_id)` to reveal with zero flash.
     let app_handle = app.clone();
-    let display_meta = session.display.clone();
     let session_for_event = session.clone();
-
     app.run_on_main_thread(move || {
         if let Some(window) = app_handle.get_webview_window("overlay") {
-            let state = app_handle.state::<AppState>();
-            let handle = overlay_handle_for_window(&window);
-            if let Err(err) = state.services.overlay.show_overlay(&handle, &display_meta) {
-                warn!(error = %err, "show_overlay failed");
-            }
-            let _ = window.show();
-            let _ = window.set_focus();
             let _ = window.emit("kaptu://session-started", &session_for_event);
         }
     })
     .map_err(|err| err.to_string())?;
+
+    // Safety fallback: reveal even if the WebView was still cold-booting on first launch.
+    let fallback_app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(450));
+        reveal_overlay_for_session(&fallback_app, session_id);
+    });
 
     info!(
         %session_id,
         display = %session.display.id,
         windows = session.windows.len(),
         ?mode,
-        "started frozen capture overlay session"
+        "prepared frozen capture overlay session"
     );
 
     Ok(session)
 }
 
-/// Crop the active frozen frame, copy PNG to clipboard and/or save to disk, and free frame memory.
+/// Hide the current overlay, show a live non-focus-stealing countdown (`delay_secs..=1`),
+/// then either capture `selection` freshly or freeze a new overlay frame.
+#[allow(clippy::too_many_arguments)]
+pub fn schedule_delayed_capture(
+    app: &AppHandle,
+    delay_secs: u32,
+    mode: CaptureMode,
+    selection: Option<NormalizedRect>,
+    copy_override: Option<bool>,
+    save_override: Option<bool>,
+    open_editor: bool,
+    open_pin: bool,
+) -> Result<(), String> {
+    cancel_capture(app)?;
+
+    let state = app.state::<AppState>();
+    state.countdown_cancel.store(false, Ordering::SeqCst);
+    let cancel_flag = state.countdown_cancel.clone();
+    let app_handle = app.clone();
+
+    std::thread::spawn(move || {
+        for remaining in (1..=delay_secs).rev() {
+            if cancel_flag.load(Ordering::SeqCst) {
+                quick_access::set_countdown(&app_handle, None);
+                return;
+            }
+            quick_access::set_countdown(&app_handle, Some(remaining));
+            for _ in 0..10 {
+                std::thread::sleep(Duration::from_millis(100));
+                if cancel_flag.load(Ordering::SeqCst) {
+                    quick_access::set_countdown(&app_handle, None);
+                    return;
+                }
+            }
+        }
+
+        // Clear countdown badge and give compositor 100ms to unmap it before screencopy.
+        quick_access::set_countdown(&app_handle, None);
+        std::thread::sleep(Duration::from_millis(100));
+
+        if cancel_flag.load(Ordering::SeqCst) {
+            return;
+        }
+
+        if let Some(rect) = selection {
+            match capture_region_now(
+                &app_handle,
+                rect,
+                copy_override,
+                save_override,
+                open_editor,
+                open_pin,
+            ) {
+                Ok(res) => info!(
+                    width = res.width,
+                    height = res.height,
+                    copied = res.copied,
+                    "delayed region capture completed"
+                ),
+                Err(err) => warn!(error = %err, "delayed region capture failed"),
+            }
+        } else {
+            match capture_fullscreen_now(&app_handle) {
+                Ok(res) => info!(
+                    width = res.width,
+                    height = res.height,
+                    copied = res.copied,
+                    ?mode,
+                    "delayed fullscreen capture completed"
+                ),
+                Err(err) => warn!(error = %err, delay_secs, "delayed fullscreen capture failed"),
+            }
+        }
+    });
+    Ok(())
+}
+
+/// Abort an in-flight delayed capture countdown.
+pub fn cancel_delayed_capture(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    state.countdown_cancel.store(true, Ordering::SeqCst);
+    quick_access::set_countdown(app, None);
+}
+
+/// Capture a fresh frame from the display containing `selection`, crop it, and finish delivery.
+fn capture_region_now(
+    app: &AppHandle,
+    selection: NormalizedRect,
+    copy_override: Option<bool>,
+    save_override: Option<bool>,
+    open_editor: bool,
+    open_pin: bool,
+) -> Result<CaptureCompleteResult, String> {
+    let state = app.state::<AppState>();
+    let displays = state
+        .services
+        .capture
+        .list_displays()
+        .map_err(|err| err.to_string())?;
+    let target = displays
+        .iter()
+        .find(|d| selection.intersect(d.logical_rect()).is_some())
+        .or_else(|| displays.iter().find(|d| d.is_primary))
+        .or_else(|| displays.first())
+        .cloned()
+        .ok_or_else(|| "no active display found".to_string())?;
+
+    let frame = state
+        .services
+        .capture
+        .capture_display(&target.id)
+        .map_err(|err| err.to_string())?;
+
+    if let Ok(mut last) = state.last_selection.write() {
+        *last = Some(selection);
+    }
+
+    let config = state
+        .config
+        .read()
+        .map_err(|_| "failed to lock config".to_string())?
+        .clone();
+
+    let (phys_rect, cropped_rgba) = frame
+        .crop_logical(selection)
+        .map_err(|err| err.to_string())?;
+    let png_bytes = encode_rgba_to_png(phys_rect.width, phys_rect.height, &cropped_rgba)
+        .map_err(|err| err.to_string())?;
+
+    let should_copy = copy_override.unwrap_or(config.general.auto_copy);
+    let should_save = save_override.unwrap_or(config.general.auto_save);
+
+    let mut copied = false;
+    if should_copy {
+        state
+            .services
+            .clipboard
+            .write_png(&png_bytes)
+            .map_err(|err| err.to_string())?;
+        copied = true;
+    }
+
+    let mut saved_path: Option<String> = None;
+    if should_save {
+        let out_path: PathBuf = config.next_output_path("png");
+        if let Some(parent) = out_path.parent() {
+            fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+        }
+        fs::write(&out_path, &png_bytes).map_err(|err| err.to_string())?;
+        saved_path = Some(out_path.to_string_lossy().into_owned());
+    }
+
+    if config.history.enabled {
+        if let Err(err) = state.history.push_png(
+            phys_rect.width,
+            phys_rect.height,
+            CaptureMode::Area,
+            &png_bytes,
+            copied,
+            saved_path.clone(),
+            config.history.max_entries,
+        ) {
+            warn!(error = %err, "failed to persist delayed capture into history");
+        } else {
+            gallery::emit_gallery_update(app);
+        }
+    }
+
+    let should_push_qa = config.general.show_quick_access || open_editor || open_pin;
+    let quick_access_item = if should_push_qa {
+        let item = quick_access::push_capture(
+            app,
+            phys_rect.width,
+            phys_rect.height,
+            png_bytes,
+            copied,
+            saved_path.clone(),
+        );
+        if open_editor {
+            let _ = quick_access::open_editor_for_item(app, item.id);
+        }
+        if open_pin {
+            let _ = quick_access::open_pin_for_item(app, item.id);
+        }
+        Some(item)
+    } else {
+        None
+    };
+
+    Ok(CaptureCompleteResult {
+        width: phys_rect.width,
+        height: phys_rect.height,
+        copied,
+        saved_path,
+        quick_access_item,
+    })
+}
+
+/// Crop the active frozen frame, copy/save PNG, optionally show Quick Access / Editor / Pin,
+/// and immediately release the full-screen frame buffer from RAM.
 pub fn confirm_capture(
     app: &AppHandle,
     selection: NormalizedRect,
     copy_override: Option<bool>,
     save_override: Option<bool>,
+    open_editor: bool,
+    open_pin: bool,
 ) -> Result<CaptureCompleteResult, String> {
-    // Hide immediately so the desktop feels instantaneous.
     hide_overlay_window(app);
 
     let state = app.state::<AppState>();
@@ -191,7 +430,6 @@ pub fn confirm_capture(
         .take()
         .ok_or_else(|| "no active capture session".to_string())?;
 
-    // Evict full-screen PNG from FrameStore immediately to keep resident RAM low.
     state.frames.remove(&active.session.session_id.to_string());
 
     if let Ok(mut last) = state.last_selection.write() {
@@ -234,6 +472,43 @@ pub fn confirm_capture(
         saved_path = Some(out_path.to_string_lossy().into_owned());
     }
 
+    if config.history.enabled {
+        if let Err(err) = state.history.push_png(
+            phys_rect.width,
+            phys_rect.height,
+            active.session.mode,
+            &png_bytes,
+            copied,
+            saved_path.clone(),
+            config.history.max_entries,
+        ) {
+            warn!(error = %err, "failed to persist capture into history");
+        } else {
+            gallery::emit_gallery_update(app);
+        }
+    }
+
+    let should_push_qa = config.general.show_quick_access || open_editor || open_pin;
+    let quick_access_item = if should_push_qa {
+        let item = quick_access::push_capture(
+            app,
+            phys_rect.width,
+            phys_rect.height,
+            png_bytes,
+            copied,
+            saved_path.clone(),
+        );
+        if open_editor {
+            let _ = quick_access::open_editor_for_item(app, item.id);
+        }
+        if open_pin {
+            let _ = quick_access::open_pin_for_item(app, item.id);
+        }
+        Some(item)
+    } else {
+        None
+    };
+
     info!(
         width = phys_rect.width,
         height = phys_rect.height,
@@ -247,6 +522,7 @@ pub fn confirm_capture(
         height: phys_rect.height,
         copied,
         saved_path,
+        quick_access_item,
     })
 }
 
@@ -304,11 +580,41 @@ pub fn capture_fullscreen_now(app: &AppHandle) -> Result<CaptureCompleteResult, 
         saved_path = Some(out_path.to_string_lossy().into_owned());
     }
 
+    if config.history.enabled {
+        if let Err(err) = state.history.push_png(
+            frame.meta.physical_width,
+            frame.meta.physical_height,
+            CaptureMode::Fullscreen,
+            &png_bytes,
+            copied,
+            saved_path.clone(),
+            config.history.max_entries,
+        ) {
+            warn!(error = %err, "failed to persist fullscreen capture into history");
+        } else {
+            gallery::emit_gallery_update(app);
+        }
+    }
+
+    let quick_access_item = if config.general.show_quick_access {
+        Some(quick_access::push_capture(
+            app,
+            frame.meta.physical_width,
+            frame.meta.physical_height,
+            png_bytes,
+            copied,
+            saved_path.clone(),
+        ))
+    } else {
+        None
+    };
+
     Ok(CaptureCompleteResult {
         width: frame.meta.physical_width,
         height: frame.meta.physical_height,
         copied,
         saved_path,
+        quick_access_item,
     })
 }
 
@@ -378,7 +684,7 @@ pub fn handle_action(app: &AppHandle, action: Action) -> Result<ActionDispatchRe
             let last = state.last_selection.read().ok().and_then(|guard| *guard);
             if let Some(rect) = last {
                 let _ = start_capture(app, CaptureMode::Area)?;
-                let res = confirm_capture(app, rect, None, None)?;
+                let res = confirm_capture(app, rect, None, None, false, false)?;
                 Ok(ActionDispatchResponse {
                     accepted: true,
                     action,
@@ -411,10 +717,18 @@ pub fn handle_action(app: &AppHandle, action: Action) -> Result<ActionDispatchRe
                 message: "Settings window focused".to_string(),
             })
         }
-        Action::PinClipboard | Action::OpenHistory => Ok(ActionDispatchResponse {
+        Action::OpenHistory => {
+            let records = gallery::open_gallery(app)?;
+            Ok(ActionDispatchResponse {
+                accepted: true,
+                action,
+                message: format!("Capture Gallery opened ({} items)", records.len()),
+            })
+        }
+        Action::PinClipboard => Ok(ActionDispatchResponse {
             accepted: true,
             action,
-            message: "Action accepted (Pin & History windows wired in Milestone 4)".to_string(),
+            message: "Action accepted (Pin Clipboard wired in Milestone 4)".to_string(),
         }),
     }
 }

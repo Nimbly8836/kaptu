@@ -1,4 +1,6 @@
-use kaptu_core::{DisplayFrameMeta, KaptuError, OverlayHandle, OverlaySurface, Result};
+use kaptu_core::{
+    DisplayFrameMeta, KaptuError, OverlayHandle, OverlaySurface, Result, ScreenCorner,
+};
 
 /// `gtk-layer-shell` (`Layer::Overlay`) full-screen overlay controller.
 ///
@@ -13,6 +15,7 @@ mod ffi {
 
     pub type GBoolean = c_int;
 
+    pub const GTK_LAYER_SHELL_LAYER_TOP: c_int = 2;
     pub const GTK_LAYER_SHELL_LAYER_OVERLAY: c_int = 3;
 
     pub const GTK_LAYER_SHELL_EDGE_LEFT: c_int = 0;
@@ -40,6 +43,7 @@ mod ffi {
         pub fn gtk_layer_set_layer(window: *mut c_void, layer: c_int);
         pub fn gtk_layer_set_monitor(window: *mut c_void, monitor: *mut c_void);
         pub fn gtk_layer_set_anchor(window: *mut c_void, edge: c_int, anchor_to_edge: GBoolean);
+        pub fn gtk_layer_set_margin(window: *mut c_void, edge: c_int, margin_size: c_int);
         pub fn gtk_layer_set_exclusive_zone(window: *mut c_void, exclusive_zone: c_int);
         pub fn gtk_layer_set_keyboard_mode(window: *mut c_void, mode: c_int);
 
@@ -163,6 +167,62 @@ impl OverlaySurface for LayerShellOverlaySurface {
                 ffi::gtk_layer_set_keyboard_mode(win, ffi::GTK_LAYER_SHELL_KEYBOARD_MODE_NONE);
             }
         }
+        Ok(())
+    }
+
+    fn configure_floating_panel(
+        &self,
+        handle: &OverlayHandle,
+        corner: ScreenCorner,
+        margin: i32,
+    ) -> Result<()> {
+        if unsafe { ffi::gtk_layer_is_supported() } == 0 {
+            return Ok(());
+        }
+
+        let win = Self::window_ptr(handle)?;
+        let anchor_left = matches!(corner, ScreenCorner::TopLeft | ScreenCorner::BottomLeft);
+        let anchor_top = matches!(corner, ScreenCorner::TopLeft | ScreenCorner::TopRight);
+
+        // SAFETY: Called on GTK main thread with valid Tauri GtkWindow*.
+        unsafe {
+            if ffi::gtk_layer_is_layer_window(win) == 0 {
+                if ffi::gtk_widget_get_realized(win) != 0 {
+                    ffi::gtk_widget_unrealize(win);
+                }
+                ffi::gtk_layer_init_for_window(win);
+            }
+
+            ffi::gtk_layer_set_namespace(win, c"kaptu-quick-access".as_ptr());
+            ffi::gtk_layer_set_layer(win, ffi::GTK_LAYER_SHELL_LAYER_TOP);
+            ffi::gtk_layer_set_exclusive_zone(win, 0);
+            ffi::gtk_layer_set_keyboard_mode(win, ffi::GTK_LAYER_SHELL_KEYBOARD_MODE_NONE);
+
+            ffi::gtk_layer_set_anchor(win, ffi::GTK_LAYER_SHELL_EDGE_LEFT, i32::from(anchor_left));
+            ffi::gtk_layer_set_anchor(
+                win,
+                ffi::GTK_LAYER_SHELL_EDGE_RIGHT,
+                i32::from(!anchor_left),
+            );
+            ffi::gtk_layer_set_anchor(win, ffi::GTK_LAYER_SHELL_EDGE_TOP, i32::from(anchor_top));
+            ffi::gtk_layer_set_anchor(
+                win,
+                ffi::GTK_LAYER_SHELL_EDGE_BOTTOM,
+                i32::from(!anchor_top),
+            );
+
+            ffi::gtk_layer_set_margin(win, ffi::GTK_LAYER_SHELL_EDGE_LEFT, margin);
+            ffi::gtk_layer_set_margin(win, ffi::GTK_LAYER_SHELL_EDGE_RIGHT, margin);
+            ffi::gtk_layer_set_margin(win, ffi::GTK_LAYER_SHELL_EDGE_TOP, margin);
+            ffi::gtk_layer_set_margin(win, ffi::GTK_LAYER_SHELL_EDGE_BOTTOM, margin);
+        }
+
+        tracing::info!(
+            window = %handle.window_label,
+            ?corner,
+            margin,
+            "configured gtk-layer-shell floating Quick Access panel"
+        );
         Ok(())
     }
 }

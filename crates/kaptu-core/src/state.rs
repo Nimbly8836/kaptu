@@ -40,6 +40,19 @@ pub struct HistoryEntry {
     pub mode: CaptureMode,
 }
 
+/// Metadata for a single card in the Quick Access floating preview stack.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QuickAccessItem {
+    pub id: Uuid,
+    pub created_at_unix_ms: i64,
+    pub width: u32,
+    pub height: u32,
+    pub copied: bool,
+    pub saved_path: Option<String>,
+    /// Key inside `FrameStore`, served via `kaptu://frame/{frame_key}`.
+    pub frame_key: String,
+}
+
 /// Container assembling the 5 OS-specific trait implementations for runtime injection.
 #[derive(Clone)]
 pub struct PlatformServices {

@@ -1,5 +1,6 @@
 <script lang="ts">
   import EditorView from "./windows/EditorView.svelte";
+  import GalleryView from "./windows/GalleryView.svelte";
   import OverlayView from "./windows/OverlayView.svelte";
   import PinView from "./windows/PinView.svelte";
   import QuickAccessView from "./windows/QuickAccessView.svelte";
@@ -13,6 +14,8 @@
   <OverlayView />
 {:else if view === "quick-access"}
   <QuickAccessView />
+{:else if view === "gallery"}
+  <GalleryView />
 {:else if view === "editor"}
   <EditorView />
 {:else if view === "pin"}

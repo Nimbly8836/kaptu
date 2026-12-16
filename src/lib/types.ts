@@ -72,11 +72,44 @@ export interface CaptureSession {
   last_selection: NormalizedRect | null;
 }
 
+export interface QuickAccessItem {
+  id: string;
+  created_at_unix_ms: number;
+  width: number;
+  height: number;
+  copied: boolean;
+  saved_path: string | null;
+  frame_key: string;
+}
+
+export interface HistoryRecord {
+  id: string;
+  created_at_unix_ms: number;
+  width: number;
+  height: number;
+  mode: CaptureMode;
+  copied: boolean;
+  saved_path: string | null;
+  filename: string;
+  frame_key: string;
+}
+
+export interface PackZipResult {
+  path: string;
+  count: number;
+  size_bytes: number;
+}
+
+export interface BatchSaveResult {
+  paths: string[];
+}
+
 export interface CaptureCompleteResult {
   width: number;
   height: number;
   copied: boolean;
   saved_path: string | null;
+  quick_access_item: QuickAccessItem | null;
 }
 
 export interface RgbaColor {

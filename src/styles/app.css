@@ -17,18 +17,73 @@ body,
 }
 
 .kaptu-surface {
-  background: var(--kaptu-surface-base);
+  background:
+    radial-gradient(120% 55% at 50% 0%, rgba(56, 189, 248, 0.07), transparent 60%),
+    var(--kaptu-surface-base);
   border: 1px solid var(--kaptu-border-subtle);
-  box-shadow: var(--kaptu-shadow-window);
+  box-shadow: var(--kaptu-inner-sheen), var(--kaptu-shadow-window);
 }
 
 .kaptu-hud {
   background: var(--kaptu-surface-floating);
-  border: 1px solid var(--kaptu-border-subtle);
-  box-shadow: var(--kaptu-shadow-hud);
+  border: 1px solid var(--kaptu-border-strong);
+  box-shadow: var(--kaptu-inner-sheen), var(--kaptu-shadow-hud);
 }
 
 .kaptu-mono-nums {
   font-family: var(--kaptu-font-mono);
   font-variant-numeric: tabular-nums;
+}
+
+/* Tactile keycap pill for inline shortcut hints */
+.kaptu-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-bottom-width: 2px;
+  font-family: var(--kaptu-font-mono);
+  font-size: 9.5px;
+  line-height: 1;
+  color: var(--kaptu-text-secondary);
+}
+
+/* Subtle dark matte checkerboard behind screenshot thumbnails */
+.kaptu-checker {
+  background-color: #101218;
+  background-image:
+    linear-gradient(45deg, rgba(255, 255, 255, 0.03) 25%, transparent 25%),
+    linear-gradient(-45deg, rgba(255, 255, 255, 0.03) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, rgba(255, 255, 255, 0.03) 75%),
+    linear-gradient(-45deg, transparent 75%, rgba(255, 255, 255, 0.03) 75%);
+  background-size: 16px 16px;
+  background-position:
+    0 0,
+    0 8px,
+    8px -8px,
+    -8px 0;
+}
+
+/* Minimal translucent scrollbars */
+*::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 9999px;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.24);
 }
