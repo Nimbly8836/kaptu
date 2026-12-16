@@ -1,0 +1,51 @@
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::geometry::{DisplayFrameMeta, NormalizedRect, WindowInfo};
+use crate::traits::{CaptureBackend, ClipboardBackend, OcrBackend, OverlaySurface, WindowLocator};
+
+/// Active capture interaction mode shown in the All-in-One overlay HUD.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptureMode {
+    #[default]
+    AllInOne,
+    Area,
+    Window,
+    Fullscreen,
+    Ocr,
+}
+
+/// Snapshot of an active overlay capture session exposed to the frontend.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CaptureSession {
+    pub session_id: Uuid,
+    pub mode: CaptureMode,
+    pub display: DisplayFrameMeta,
+    pub windows: Vec<WindowInfo>,
+    pub last_selection: Option<NormalizedRect>,
+}
+
+/// Persisted lightweight local history entry for Quick Access & History browser.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HistoryEntry {
+    pub id: Uuid,
+    pub created_at_unix_ms: i64,
+    pub width: u32,
+    pub height: u32,
+    pub image_path: PathBuf,
+    pub mode: CaptureMode,
+}
+
+/// Container assembling the 5 OS-specific trait implementations for runtime injection.
+#[derive(Clone)]
+pub struct PlatformServices {
+    pub capture: Arc<dyn CaptureBackend>,
+    pub windows: Arc<dyn WindowLocator>,
+    pub overlay: Arc<dyn OverlaySurface>,
+    pub clipboard: Arc<dyn ClipboardBackend>,
+    pub ocr: Arc<dyn OcrBackend>,
+}

@@ -1,0 +1,56 @@
+use serde::{Deserialize, Serialize};
+
+use crate::Result;
+use crate::geometry::{CapturedFrame, DisplayFrameMeta, WindowInfo};
+
+/// Opaque native handle descriptor passed from the Tauri host to [`OverlaySurface`].
+///
+/// Keeping this opaque preserves zero GUI/OS crate leakage into `kaptu-core`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OverlayHandle {
+    pub window_label: String,
+    /// Optional raw platform pointer (e.g., `GtkApplicationWindow*`, `NSWindow*`, `HWND`)
+    /// encoded as `usize` for safe cross-boundary transport inside the same process.
+    pub native_ptr: Option<usize>,
+}
+
+/// Result of an OCR recognition call.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OcrResult {
+    pub text: String,
+    pub language: Option<String>,
+    pub confidence: Option<f32>,
+}
+
+/// Trait 1/5: Capture raw RGBA screen frames and normalized display geometry.
+pub trait CaptureBackend: Send + Sync {
+    fn list_displays(&self) -> Result<Vec<DisplayFrameMeta>>;
+    fn capture_display(&self, display_id: &str) -> Result<CapturedFrame>;
+    fn capture_all(&self) -> Result<Vec<CapturedFrame>>;
+}
+
+/// Trait 2/5: Enumerate visible windows in normalized logical coordinates for hover snapping.
+pub trait WindowLocator: Send + Sync {
+    fn list_visible_windows(&self) -> Result<Vec<WindowInfo>>;
+}
+
+/// Trait 3/5: Configure and control full-screen overlay placement (`gtk-layer-shell` on Linux,
+/// transparent always-on-top frameless window on macOS/Windows).
+pub trait OverlaySurface: Send + Sync {
+    fn configure_overlay(&self, handle: &OverlayHandle) -> Result<()>;
+    fn show_overlay(&self, handle: &OverlayHandle, display: &DisplayFrameMeta) -> Result<()>;
+    fn hide_overlay(&self, handle: &OverlayHandle) -> Result<()>;
+}
+
+/// Trait 4/5: Read and write PNG image bytes and UTF-8 text via the native clipboard.
+pub trait ClipboardBackend: Send + Sync {
+    fn write_png(&self, png_bytes: &[u8]) -> Result<()>;
+    fn write_text(&self, text: &str) -> Result<()>;
+    fn read_png(&self) -> Result<Option<Vec<u8>>>;
+    fn read_text(&self) -> Result<Option<String>>;
+}
+
+/// Trait 5/5: Extract text from a cropped RGBA8 pixel buffer.
+pub trait OcrBackend: Send + Sync {
+    fn recognize_rgba(&self, width: u32, height: u32, rgba: &[u8]) -> Result<OcrResult>;
+}

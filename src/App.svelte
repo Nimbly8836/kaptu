@@ -1,0 +1,22 @@
+<script lang="ts">
+  import EditorView from "./windows/EditorView.svelte";
+  import OverlayView from "./windows/OverlayView.svelte";
+  import PinView from "./windows/PinView.svelte";
+  import QuickAccessView from "./windows/QuickAccessView.svelte";
+  import SettingsView from "./windows/SettingsView.svelte";
+
+  const params = new URLSearchParams(window.location.search);
+  const view = params.get("view") ?? "settings";
+</script>
+
+{#if view === "overlay"}
+  <OverlayView />
+{:else if view === "quick-access"}
+  <QuickAccessView />
+{:else if view === "editor"}
+  <EditorView />
+{:else if view === "pin"}
+  <PinView />
+{:else}
+  <SettingsView />
+{/if}

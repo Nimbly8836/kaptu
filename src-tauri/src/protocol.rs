@@ -1,0 +1,109 @@
+use std::collections::HashMap;
+use std::sync::{Arc, RwLock};
+
+use tauri::http::{Request, Response, StatusCode, header::CONTENT_TYPE};
+
+#[derive(Debug, Clone)]
+struct StoredFrame {
+    mime: &'static str,
+    bytes: Vec<u8>,
+}
+
+/// In-memory frame store served via the zero-Base64 `kaptu://` custom protocol.
+#[derive(Debug, Default, Clone)]
+pub struct FrameStore {
+    frames: Arc<RwLock<HashMap<String, StoredFrame>>>,
+}
+
+impl FrameStore {
+    pub fn insert_bmp(&self, key: impl Into<String>, bmp_bytes: Vec<u8>) {
+        if let Ok(mut guard) = self.frames.write() {
+            guard.insert(
+                key.into(),
+                StoredFrame {
+                    mime: "image/bmp",
+                    bytes: bmp_bytes,
+                },
+            );
+        }
+    }
+
+    #[allow(dead_code)] // Used by Quick Access / Editor thumbnails in Milestone 2+.
+    pub fn insert_png(&self, key: impl Into<String>, png_bytes: Vec<u8>) {
+        if let Ok(mut guard) = self.frames.write() {
+            guard.insert(
+                key.into(),
+                StoredFrame {
+                    mime: "image/png",
+                    bytes: png_bytes,
+                },
+            );
+        }
+    }
+
+    pub fn remove(&self, key: &str) {
+        if let Ok(mut guard) = self.frames.write() {
+            guard.remove(key);
+        }
+    }
+
+    fn get(&self, key: &str) -> Option<StoredFrame> {
+        self.frames
+            .read()
+            .ok()
+            .and_then(|guard| guard.get(key).cloned())
+    }
+}
+
+/// Handle `kaptu://frame/{id}` requests directly from Rust memory without Base64 IPC.
+pub fn handle_kaptu_uri(store: &FrameStore, request: Request<Vec<u8>>) -> Response<Vec<u8>> {
+    let uri = request.uri();
+    let host = uri.host().unwrap_or_default();
+    let path = uri.path().trim_start_matches('/');
+
+    if host == "frame"
+        && !path.is_empty()
+        && let Some(frame) = store.get(path)
+        && let Ok(resp) = Response::builder()
+            .status(StatusCode::OK)
+            .header(CONTENT_TYPE, frame.mime)
+            .header("Cache-Control", "no-store")
+            .body(frame.bytes)
+    {
+        return resp;
+    }
+
+    Response::builder()
+        .status(StatusCode::NOT_FOUND)
+        .header(CONTENT_TYPE, "text/plain; charset=utf-8")
+        .body(b"kaptu frame not found".to_vec())
+        .unwrap_or_else(|_| Response::new(Vec::new()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frame_store_serves_and_evicts_png_over_custom_protocol() {
+        let store = FrameStore::default();
+        let sample_png = b"\x89PNG\r\n\x1a\nfake".to_vec();
+        store.insert_png("current", sample_png.clone());
+
+        let req = Request::builder()
+            .uri("kaptu://frame/current")
+            .body(Vec::new())
+            .expect("valid test request");
+        let resp = handle_kaptu_uri(&store, req);
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(resp.body(), &sample_png);
+
+        store.remove("current");
+        let missing_req = Request::builder()
+            .uri("kaptu://frame/current")
+            .body(Vec::new())
+            .expect("valid test request");
+        let missing_resp = handle_kaptu_uri(&store, missing_req);
+        assert_eq!(missing_resp.status(), StatusCode::NOT_FOUND);
+    }
+}

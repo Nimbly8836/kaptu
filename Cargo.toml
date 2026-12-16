@@ -1,0 +1,55 @@
+[workspace]
+resolver = "2"
+members = [
+  "crates/kaptu-core",
+  "crates/kaptu-linux",
+  "crates/kaptu-macos",
+  "crates/kaptu-windows",
+  "src-tauri",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+authors = ["Kaptu Contributors"]
+repository = "https://github.com/kaptu/kaptu"
+
+[workspace.dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+dirs = "6"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+libwayshot = { version = "0.10", default-features = false, features = ["png"] }
+pkg-config = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = [] }
+tauri-build = { version = "2", features = [] }
+thiserror = "2"
+tiny-skia = "0.11"
+toml = "0.8"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+wl-clipboard-rs = "0.9"
+
+kaptu-core = { path = "crates/kaptu-core" }
+kaptu-linux = { path = "crates/kaptu-linux" }
+kaptu-macos = { path = "crates/kaptu-macos" }
+kaptu-windows = { path = "crates/kaptu-windows" }
+
+# Keep image/pixel-copy crates fast even in debug builds (critical on 4K HiDPI displays).
+[profile.dev.package.libwayshot]
+opt-level = 3
+
+[profile.dev.package.image]
+opt-level = 3
+
+[profile.dev.package.png]
+opt-level = 3
+
+[profile.dev.package.flate2]
+opt-level = 3
+
+[profile.dev.package.tiny-skia]
+opt-level = 3

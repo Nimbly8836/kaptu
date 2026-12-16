@@ -1,0 +1,259 @@
+/**
+ * Exact TypeScript mirrors of `kaptu-core` Rust DTOs.
+ * Always update Rust contracts in `crates/kaptu-core` first, then mirror here.
+ */
+
+export type Action =
+  | { type: "capture_all_in_one" }
+  | { type: "capture_area" }
+  | { type: "capture_window" }
+  | { type: "capture_fullscreen" }
+  | { type: "capture_ocr" }
+  | { type: "repeat_last_capture" }
+  | { type: "pin_clipboard" }
+  | { type: "open_history" }
+  | { type: "open_settings" };
+
+export type CaptureMode = "all_in_one" | "area" | "window" | "fullscreen" | "ocr";
+
+export type ModifierStyle = "meta" | "ctrl";
+
+export interface UiPlatformInfo {
+  modifier_style: ModifierStyle;
+  config_path: string;
+}
+
+export interface ActionDispatchResponse {
+  accepted: boolean;
+  action: Action;
+  message: string;
+}
+
+export interface LogicalPoint {
+  x: number;
+  y: number;
+}
+
+export interface NormalizedRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface DisplayFrameMeta {
+  id: string;
+  name: string;
+  logical_x: number;
+  logical_y: number;
+  logical_width: number;
+  logical_height: number;
+  physical_width: number;
+  physical_height: number;
+  scale_factor: number;
+  is_primary: boolean;
+}
+
+export interface WindowInfo {
+  id: string;
+  title: string;
+  app_id: string;
+  rect: NormalizedRect;
+  display_id: string | null;
+  z_order: number;
+  is_focused: boolean;
+}
+
+export interface CaptureSession {
+  session_id: string;
+  mode: CaptureMode;
+  display: DisplayFrameMeta;
+  windows: WindowInfo[];
+  last_selection: NormalizedRect | null;
+}
+
+export interface CaptureCompleteResult {
+  width: number;
+  height: number;
+  copied: boolean;
+  saved_path: string | null;
+}
+
+export interface RgbaColor {
+  r: number;
+  g: number;
+  b: number;
+  a: number;
+}
+
+export type AnnotationTool =
+  | "select"
+  | "arrow"
+  | "line"
+  | "rectangle"
+  | "ellipse"
+  | "counter"
+  | "text"
+  | "highlighter"
+  | "freehand"
+  | "pixelate"
+  | "blur"
+  | "crop";
+
+export type AnnotationItem =
+  | {
+      kind: "arrow";
+      id: string;
+      start: LogicalPoint;
+      end: LogicalPoint;
+      color: RgbaColor;
+      stroke_width: number;
+    }
+  | {
+      kind: "line";
+      id: string;
+      start: LogicalPoint;
+      end: LogicalPoint;
+      color: RgbaColor;
+      stroke_width: number;
+    }
+  | {
+      kind: "rectangle";
+      id: string;
+      rect: NormalizedRect;
+      stroke_color: RgbaColor;
+      fill_color: RgbaColor | null;
+      stroke_width: number;
+      corner_radius: number;
+    }
+  | {
+      kind: "ellipse";
+      id: string;
+      rect: NormalizedRect;
+      stroke_color: RgbaColor;
+      fill_color: RgbaColor | null;
+      stroke_width: number;
+    }
+  | {
+      kind: "counter";
+      id: string;
+      center: LogicalPoint;
+      number: number;
+      color: RgbaColor;
+      radius: number;
+    }
+  | {
+      kind: "text";
+      id: string;
+      position: LogicalPoint;
+      text: string;
+      color: RgbaColor;
+      background_color: RgbaColor | null;
+      font_size: number;
+    }
+  | {
+      kind: "highlighter";
+      id: string;
+      points: LogicalPoint[];
+      color: RgbaColor;
+      stroke_width: number;
+    }
+  | {
+      kind: "freehand";
+      id: string;
+      points: LogicalPoint[];
+      color: RgbaColor;
+      stroke_width: number;
+    }
+  | {
+      kind: "pixelate";
+      id: string;
+      rect: NormalizedRect;
+      block_size: number;
+    }
+  | {
+      kind: "blur";
+      id: string;
+      rect: NormalizedRect;
+      radius: number;
+    };
+
+export interface AnnotationScene {
+  source_width: number;
+  source_height: number;
+  crop: NormalizedRect | null;
+  items: AnnotationItem[];
+}
+
+export type AspectRatioPreset =
+  | "auto"
+  | "ratio16x9"
+  | "ratio4x3"
+  | "ratio1x1"
+  | "ratio3x2";
+
+export interface GradientStop {
+  offset: number;
+  color: RgbaColor;
+}
+
+export type BackgroundFill =
+  | { type: "transparent" }
+  | { type: "solid"; color: RgbaColor }
+  | { type: "linear_gradient"; angle_deg: number; stops: GradientStop[] };
+
+export interface BackgroundSpec {
+  enabled: boolean;
+  preset_id: string;
+  fill: BackgroundFill;
+  padding: number;
+  inset: number;
+  corner_radius: number;
+  shadow_blur: number;
+  shadow_opacity: number;
+  aspect_ratio: AspectRatioPreset;
+}
+
+export type ScreenCorner = "top_left" | "top_right" | "bottom_left" | "bottom_right";
+
+export interface GeneralConfig {
+  save_dir: string;
+  filename_template: string;
+  auto_copy: boolean;
+  auto_save: boolean;
+  show_quick_access: boolean;
+  quick_access_corner: ScreenCorner;
+  quick_access_auto_dismiss_secs: number;
+  capture_delay_secs: number;
+}
+
+export interface AnnotationDefaults {
+  color: RgbaColor;
+  stroke_width: number;
+  font_size: number;
+  counter_start: number;
+  blur_radius: number;
+  pixelate_block_size: number;
+}
+
+export interface HistoryConfig {
+  enabled: boolean;
+  max_entries: number;
+}
+
+export interface ShortcutConfig {
+  capture_all_in_one: string;
+  capture_area: string;
+  capture_window: string;
+  capture_fullscreen: string;
+  capture_ocr: string;
+  pin_clipboard: string;
+}
+
+export interface KaptuConfig {
+  general: GeneralConfig;
+  annotation: AnnotationDefaults;
+  background: BackgroundSpec;
+  history: HistoryConfig;
+  shortcuts: ShortcutConfig;
+}

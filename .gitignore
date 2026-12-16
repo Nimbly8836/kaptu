@@ -1,0 +1,26 @@
+# Rust / Cargo
+/target
+**/target
+Cargo.lock
+
+# Frontend / Node / Bun
+node_modules/
+dist/
+.vite/
+*.tsbuildinfo
+
+# Tauri
+src-tauri/gen/
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.idea/
+.vscode/*
+!.vscode/extensions.json
+
+# Local runtime / test captures
+*.log
+tmp/

@@ -1,0 +1,34 @@
+@import "tailwindcss";
+@import "./tokens.css";
+
+html,
+body,
+#app {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--kaptu-text-primary);
+  font-family: var(--kaptu-font-sans);
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+  overflow: hidden;
+}
+
+.kaptu-surface {
+  background: var(--kaptu-surface-base);
+  border: 1px solid var(--kaptu-border-subtle);
+  box-shadow: var(--kaptu-shadow-window);
+}
+
+.kaptu-hud {
+  background: var(--kaptu-surface-floating);
+  border: 1px solid var(--kaptu-border-subtle);
+  box-shadow: var(--kaptu-shadow-hud);
+}
+
+.kaptu-mono-nums {
+  font-family: var(--kaptu-font-mono);
+  font-variant-numeric: tabular-nums;
+}

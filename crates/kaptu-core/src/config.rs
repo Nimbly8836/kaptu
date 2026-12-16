@@ -1,0 +1,240 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::scene::{BackgroundSpec, RgbaColor};
+use crate::{KaptuError, Result};
+
+/// Corner where the Quick Access floating preview stack appears.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ScreenCorner {
+    TopLeft,
+    TopRight,
+    #[default]
+    BottomLeft,
+    BottomRight,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GeneralConfig {
+    pub save_dir: PathBuf,
+    pub filename_template: String,
+    pub auto_copy: bool,
+    pub auto_save: bool,
+    pub show_quick_access: bool,
+    pub quick_access_corner: ScreenCorner,
+    /// `0` disables automatic dismissal.
+    pub quick_access_auto_dismiss_secs: u32,
+    pub capture_delay_secs: u32,
+}
+
+impl Default for GeneralConfig {
+    fn default() -> Self {
+        let save_dir = dirs::picture_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("Kaptu");
+        Self {
+            save_dir,
+            filename_template: "Kaptu_%Y-%m-%d_%H-%M-%S".to_string(),
+            auto_copy: true,
+            auto_save: false,
+            show_quick_access: true,
+            quick_access_corner: ScreenCorner::BottomLeft,
+            quick_access_auto_dismiss_secs: 0,
+            capture_delay_secs: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AnnotationDefaults {
+    pub color: RgbaColor,
+    pub stroke_width: f32,
+    pub font_size: f32,
+    pub counter_start: u32,
+    pub blur_radius: f32,
+    pub pixelate_block_size: u32,
+}
+
+impl Default for AnnotationDefaults {
+    fn default() -> Self {
+        Self {
+            color: RgbaColor::rgb(244, 63, 94),
+            stroke_width: 3.0,
+            font_size: 16.0,
+            counter_start: 1,
+            blur_radius: 12.0,
+            pixelate_block_size: 12,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HistoryConfig {
+    pub enabled: bool,
+    pub max_entries: usize,
+}
+
+impl Default for HistoryConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_entries: 50,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ShortcutConfig {
+    pub capture_all_in_one: String,
+    pub capture_area: String,
+    pub capture_window: String,
+    pub capture_fullscreen: String,
+    pub capture_ocr: String,
+    pub pin_clipboard: String,
+}
+
+impl Default for ShortcutConfig {
+    fn default() -> Self {
+        Self {
+            capture_all_in_one: "Mod+Shift+5".to_string(),
+            capture_area: "Mod+Shift+4".to_string(),
+            capture_window: "Mod+Shift+W".to_string(),
+            capture_fullscreen: "Mod+Shift+3".to_string(),
+            capture_ocr: "Mod+Shift+2".to_string(),
+            pin_clipboard: "Mod+Shift+P".to_string(),
+        }
+    }
+}
+
+/// Declarative, dotfiles-friendly `config.toml` shared identically across all OSes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct KaptuConfig {
+    pub general: GeneralConfig,
+    pub annotation: AnnotationDefaults,
+    pub background: BackgroundSpec,
+    pub history: HistoryConfig,
+    pub shortcuts: ShortcutConfig,
+}
+
+impl KaptuConfig {
+    /// Resolve the canonical `config.toml` path (`KAPTU_CONFIG` overrides the OS default).
+    pub fn default_path() -> PathBuf {
+        if let Ok(explicit) = std::env::var("KAPTU_CONFIG") {
+            let trimmed = explicit.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed);
+            }
+        }
+        dirs::config_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("kaptu")
+            .join("config.toml")
+    }
+
+    /// Load `KaptuConfig` from `path`, returning defaults if the file does not exist yet.
+    pub fn load_from(path: &Path) -> Result<Self> {
+        if !path.exists() {
+            return Ok(Self::default());
+        }
+        let raw = fs::read_to_string(path)?;
+        toml::from_str(&raw).map_err(|err| KaptuError::Config {
+            path: path.to_path_buf(),
+            message: err.to_string(),
+        })
+    }
+
+    /// Load from [`KaptuConfig::default_path`].
+    pub fn load_default() -> Result<Self> {
+        Self::load_from(&Self::default_path())
+    }
+
+    /// Persist `KaptuConfig` to `path` as pretty-formatted TOML, creating parent dirs if needed.
+    pub fn save_to(&self, path: &Path) -> Result<()> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let serialized = toml::to_string_pretty(self).map_err(|err| KaptuError::Config {
+            path: path.to_path_buf(),
+            message: err.to_string(),
+        })?;
+        fs::write(path, serialized)?;
+        Ok(())
+    }
+
+    /// Save to [`KaptuConfig::default_path`].
+    pub fn save_default(&self) -> Result<()> {
+        self.save_to(&Self::default_path())
+    }
+
+    /// Resolve a collision-free output image path in `general.save_dir`.
+    pub fn next_output_path(&self, ext: &str) -> PathBuf {
+        let now = chrono::Local::now();
+        let stem = now.format(&self.general.filename_template).to_string();
+        let clean_ext = ext.trim_start_matches('.');
+        let base = self.general.save_dir.join(format!("{stem}.{clean_ext}"));
+        if !base.exists() {
+            return base;
+        }
+        for idx in 1u32..10_000 {
+            let candidate = self
+                .general
+                .save_dir
+                .join(format!("{stem}_{idx}.{clean_ext}"));
+            if !candidate.exists() {
+                return candidate;
+            }
+        }
+        self.general
+            .save_dir
+            .join(format!("{stem}_{}.{clean_ext}", uuid::Uuid::new_v4()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_config_round_trips_toml() {
+        let cfg = KaptuConfig::default();
+        let serialized = toml::to_string_pretty(&cfg).unwrap();
+        let decoded: KaptuConfig = toml::from_str(&serialized).unwrap();
+        assert_eq!(decoded, cfg);
+    }
+
+    #[test]
+    fn partial_toml_falls_back_to_defaults() {
+        let partial = r#"
+[general]
+auto_save = true
+capture_delay_secs = 3
+"#;
+        let decoded: KaptuConfig = toml::from_str(partial).unwrap();
+        assert!(decoded.general.auto_save);
+        assert_eq!(decoded.general.capture_delay_secs, 3);
+        assert!(decoded.general.auto_copy);
+        assert_eq!(decoded.history.max_entries, 50);
+    }
+
+    #[test]
+    fn save_and_load_from_temp_file() {
+        let path = std::env::temp_dir().join(format!("kaptu-config-{}.toml", uuid::Uuid::new_v4()));
+        let mut cfg = KaptuConfig::default();
+        cfg.general.auto_save = true;
+        cfg.history.max_entries = 120;
+
+        cfg.save_to(&path).unwrap();
+        let loaded = KaptuConfig::load_from(&path).unwrap();
+        let _ = fs::remove_file(&path);
+
+        assert_eq!(loaded, cfg);
+    }
+}

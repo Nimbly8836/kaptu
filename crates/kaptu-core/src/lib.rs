@@ -1,0 +1,27 @@
+//! OS-agnostic core contracts, state, configuration, and rendering primitives for Kaptu.
+
+pub mod action;
+pub mod config;
+pub mod error;
+pub mod geometry;
+pub mod render;
+pub mod scene;
+pub mod state;
+pub mod traits;
+
+pub use action::Action;
+pub use config::KaptuConfig;
+pub use error::{KaptuError, Result};
+pub use geometry::{
+    CapturedFrame, DisplayFrameMeta, LogicalPoint, LogicalSize, NormalizedRect, PhysicalRect,
+    WindowInfo,
+};
+pub use scene::{
+    AnnotationItem, AnnotationScene, AnnotationTool, AspectRatioPreset, BackgroundFill,
+    BackgroundSpec, ExportFormat, ExportSpec, RgbaColor,
+};
+pub use state::{CaptureMode, CaptureSession, HistoryEntry, PlatformServices};
+pub use traits::{
+    CaptureBackend, ClipboardBackend, OcrBackend, OcrResult, OverlayHandle, OverlaySurface,
+    WindowLocator,
+};

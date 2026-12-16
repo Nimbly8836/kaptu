@@ -1,0 +1,39 @@
+:root {
+  /* Self-drawn dark surface palette — zero OS vibrancy dependency */
+  --kaptu-surface-base: rgba(22, 22, 24, 0.92);
+  --kaptu-surface-elevated: rgba(30, 30, 34, 0.94);
+  --kaptu-surface-floating: rgba(20, 20, 23, 0.9);
+  --kaptu-surface-hover: rgba(255, 255, 255, 0.08);
+  --kaptu-surface-active: rgba(255, 255, 255, 0.14);
+
+  /* Crisp 1px luminous border tokens */
+  --kaptu-border-subtle: rgba(255, 255, 255, 0.1);
+  --kaptu-border-strong: rgba(255, 255, 255, 0.18);
+  --kaptu-border-accent: rgba(56, 189, 248, 0.65);
+
+  /* Typography colors */
+  --kaptu-text-primary: #f4f4f7;
+  --kaptu-text-secondary: #a1a1ad;
+  --kaptu-text-muted: #71717d;
+
+  /* Brand accent */
+  --kaptu-accent: #38bdf8;
+  --kaptu-accent-soft: rgba(56, 189, 248, 0.16);
+  --kaptu-danger: #f43f5e;
+  --kaptu-success: #34d399;
+
+  /* Radii */
+  --kaptu-radius-sm: 6px;
+  --kaptu-radius-md: 10px;
+  --kaptu-radius-lg: 14px;
+  --kaptu-radius-pill: 9999px;
+
+  /* Elevation shadows */
+  --kaptu-shadow-hud: 0 12px 32px rgba(0, 0, 0, 0.48), 0 2px 8px rgba(0, 0, 0, 0.32);
+  --kaptu-shadow-window: 0 20px 56px rgba(0, 0, 0, 0.56);
+
+  /* Typography */
+  --kaptu-font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans CJK SC",
+    "PingFang SC", sans-serif;
+  --kaptu-font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
