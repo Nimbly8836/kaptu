@@ -1,6 +1,6 @@
-use kaptu_core::{
-    DisplayFrameMeta, KaptuError, OverlayHandle, OverlaySurface, Result, ScreenCorner,
-};
+#[cfg(target_os = "linux")]
+use kaptu_core::ScreenCorner;
+use kaptu_core::{DisplayFrameMeta, KaptuError, OverlayHandle, OverlaySurface, Result};
 
 /// `gtk-layer-shell` (`Layer::Overlay`) full-screen overlay controller.
 ///

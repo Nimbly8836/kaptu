@@ -3,7 +3,8 @@ use std::path::PathBuf;
 use kaptu_core::Action;
 use tauri::AppHandle;
 
-/// Canonical single-instance IPC socket path (`$XDG_RUNTIME_DIR/kaptu.sock`).
+/// Canonical single-instance IPC socket path (`$XDG_RUNTIME_DIR/kaptu.sock`,
+/// falling back to `/tmp/kaptu.sock` on macOS so paths stay well below `SUN_LEN`).
 pub fn socket_path() -> PathBuf {
     if let Ok(explicit) = std::env::var("KAPTU_SOCKET") {
         let trimmed = explicit.trim();
@@ -12,8 +13,10 @@ pub fn socket_path() -> PathBuf {
         }
     }
     let dir = std::env::var("XDG_RUNTIME_DIR")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
         .map(PathBuf::from)
-        .unwrap_or_else(|_| std::env::temp_dir());
+        .unwrap_or_else(|| PathBuf::from("/tmp"));
     dir.join("kaptu.sock")
 }
 
@@ -140,9 +143,14 @@ mod tests {
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixListener;
 
+    fn short_test_socket(prefix: &str) -> PathBuf {
+        let short = &uuid::Uuid::new_v4().simple().to_string()[..8];
+        PathBuf::from("/tmp").join(format!("{prefix}-{short}.sock"))
+    }
+
     #[test]
     fn client_round_trips_action_over_unix_socket() {
-        let path = std::env::temp_dir().join(format!("kaptu-ipc-{}.sock", uuid::Uuid::new_v4()));
+        let path = short_test_socket("kaptu-ipc");
         let listener = UnixListener::bind(&path).expect("bind test socket");
 
         let server = std::thread::spawn(move || {
@@ -163,8 +171,7 @@ mod tests {
 
     #[test]
     fn missing_socket_returns_false_cleanly() {
-        let path =
-            std::env::temp_dir().join(format!("kaptu-missing-{}.sock", uuid::Uuid::new_v4()));
+        let path = short_test_socket("kaptu-no");
         let sent = try_send_action_to_path(&path, Action::CaptureAllInOne).expect("send");
         assert!(!sent);
     }
