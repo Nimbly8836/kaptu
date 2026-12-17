@@ -42,7 +42,8 @@ pub fn position_corner_window(
     corner: ScreenCorner,
     width: f64,
     height: f64,
-    margin: f64,
+    margin_x: f64,
+    margin_y: f64,
 ) {
     #[cfg(not(target_os = "linux"))]
     {
@@ -66,15 +67,15 @@ pub fn position_corner_window(
         let area_h = f64::from(work.size.height) / scale;
 
         let x = match corner {
-            ScreenCorner::TopLeft | ScreenCorner::BottomLeft => area_x + margin,
+            ScreenCorner::TopLeft | ScreenCorner::BottomLeft => area_x + margin_x,
             ScreenCorner::TopRight | ScreenCorner::BottomRight => {
-                (area_x + area_w - width - margin).max(area_x + margin)
+                (area_x + area_w - width - margin_x).max(area_x + margin_x)
             }
         };
         let y = match corner {
-            ScreenCorner::TopLeft | ScreenCorner::TopRight => area_y + margin,
+            ScreenCorner::TopLeft | ScreenCorner::TopRight => area_y + margin_y,
             ScreenCorner::BottomLeft | ScreenCorner::BottomRight => {
-                (area_y + area_h - height - margin).max(area_y + margin)
+                (area_y + area_h - height - margin_y).max(area_y + margin_y)
             }
         };
 
@@ -82,7 +83,7 @@ pub fn position_corner_window(
     }
     #[cfg(target_os = "linux")]
     {
-        let _ = (window, corner, width, height, margin);
+        let _ = (window, corner, width, height, margin_x, margin_y);
     }
 }
 

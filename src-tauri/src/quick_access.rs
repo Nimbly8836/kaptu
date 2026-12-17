@@ -13,7 +13,32 @@ use crate::scroll_flow::ScrollProgress;
 
 const QUICK_ACCESS_WIDTH: f64 = 248.0;
 const QUICK_ACCESS_CARD_HEIGHT: f64 = 156.0;
-const QUICK_ACCESS_MARGIN_PX: i32 = 16;
+
+#[derive(Debug, Clone, Copy)]
+struct QuickAccessPlacement {
+    corner: kaptu_core::ScreenCorner,
+    margin_x: i32,
+    margin_y: i32,
+    always_on_top: bool,
+}
+
+fn placement_from_state(state: &AppState) -> QuickAccessPlacement {
+    state
+        .config
+        .read()
+        .map(|cfg| QuickAccessPlacement {
+            corner: cfg.general.quick_access_corner,
+            margin_x: cfg.general.quick_access_margin_x.clamp(0, 400),
+            margin_y: cfg.general.quick_access_margin_y.clamp(0, 400),
+            always_on_top: cfg.general.quick_access_always_on_top,
+        })
+        .unwrap_or(QuickAccessPlacement {
+            corner: kaptu_core::ScreenCorner::BottomLeft,
+            margin_x: 36,
+            margin_y: 52,
+            always_on_top: true,
+        })
+}
 
 pub struct QuickAccessEntry {
     pub item: QuickAccessItem,
@@ -91,33 +116,31 @@ impl QuickAccessStore {
     }
 }
 
-/// Configure the pre-warmed `quick-access` window as a fixed corner notification card.
+/// Configure the pre-warmed `quick-access` window as a corner-anchored floating panel.
 pub fn prewarm_quick_access_window(app: &AppHandle) {
     let Some(window) = app.get_webview_window("quick-access") else {
         warn!("quick-access window not found in Tauri config");
         return;
     };
     let state = app.state::<AppState>();
-    let corner = state
-        .config
-        .read()
-        .map(|cfg| cfg.general.quick_access_corner)
-        .unwrap_or_default();
+    let place = placement_from_state(&state);
     let handle = overlay_handle_for_window(&window);
-    if let Err(err) =
-        state
-            .services
-            .overlay
-            .configure_floating_panel(&handle, corner, QUICK_ACCESS_MARGIN_PX)
-    {
+    if let Err(err) = state.services.overlay.configure_floating_panel(
+        &handle,
+        place.corner,
+        place.margin_x,
+        place.margin_y,
+    ) {
         warn!(error = %err, "quick-access floating panel configuration warning");
     }
+    let _ = window.set_always_on_top(place.always_on_top);
     position_corner_window(
         &window,
-        corner,
+        place.corner,
         QUICK_ACCESS_WIDTH,
         QUICK_ACCESS_CARD_HEIGHT,
-        f64::from(QUICK_ACCESS_MARGIN_PX),
+        f64::from(place.margin_x),
+        f64::from(place.margin_y),
     );
 }
 
@@ -125,11 +148,7 @@ pub fn prewarm_quick_access_window(app: &AppHandle) {
 pub fn set_countdown(app: &AppHandle, remaining: Option<u32>) {
     let state = app.state::<AppState>();
     let has_card = state.quick_access.has_item();
-    let corner = state
-        .config
-        .read()
-        .map(|cfg| cfg.general.quick_access_corner)
-        .unwrap_or_default();
+    let place = placement_from_state(&state);
     let app_handle = app.clone();
 
     let _ = app.run_on_main_thread(move || {
@@ -137,6 +156,7 @@ pub fn set_countdown(app: &AppHandle, remaining: Option<u32>) {
             return;
         };
         let _ = window.emit("kaptu://countdown", remaining);
+        let _ = window.set_always_on_top(place.always_on_top);
 
         if remaining.is_some() {
             let height = if has_card {
@@ -147,10 +167,11 @@ pub fn set_countdown(app: &AppHandle, remaining: Option<u32>) {
             let _ = window.set_size(Size::Logical(LogicalSize::new(QUICK_ACCESS_WIDTH, height)));
             position_corner_window(
                 &window,
-                corner,
+                place.corner,
                 QUICK_ACCESS_WIDTH,
                 height,
-                f64::from(QUICK_ACCESS_MARGIN_PX),
+                f64::from(place.margin_x),
+                f64::from(place.margin_y),
             );
             let _ = window.show();
         } else if !has_card {
@@ -162,10 +183,11 @@ pub fn set_countdown(app: &AppHandle, remaining: Option<u32>) {
             )));
             position_corner_window(
                 &window,
-                corner,
+                place.corner,
                 QUICK_ACCESS_WIDTH,
                 QUICK_ACCESS_CARD_HEIGHT,
-                f64::from(QUICK_ACCESS_MARGIN_PX),
+                f64::from(place.margin_x),
+                f64::from(place.margin_y),
             );
         }
     });
@@ -175,11 +197,7 @@ pub fn set_countdown(app: &AppHandle, remaining: Option<u32>) {
 pub fn set_scroll_progress(app: &AppHandle, progress: Option<ScrollProgress>) {
     let state = app.state::<AppState>();
     let has_card = state.quick_access.has_item();
-    let corner = state
-        .config
-        .read()
-        .map(|cfg| cfg.general.quick_access_corner)
-        .unwrap_or_default();
+    let place = placement_from_state(&state);
     let app_handle = app.clone();
 
     let _ = app.run_on_main_thread(move || {
@@ -187,6 +205,7 @@ pub fn set_scroll_progress(app: &AppHandle, progress: Option<ScrollProgress>) {
             return;
         };
         let _ = window.emit("kaptu://scroll-progress", &progress);
+        let _ = window.set_always_on_top(place.always_on_top);
 
         if progress.is_some() {
             let width = 280.0;
@@ -198,10 +217,11 @@ pub fn set_scroll_progress(app: &AppHandle, progress: Option<ScrollProgress>) {
             let _ = window.set_size(Size::Logical(LogicalSize::new(width, height)));
             position_corner_window(
                 &window,
-                corner,
+                place.corner,
                 width,
                 height,
-                f64::from(QUICK_ACCESS_MARGIN_PX),
+                f64::from(place.margin_x),
+                f64::from(place.margin_y),
             );
             let _ = window.show();
         } else if !has_card {
@@ -213,10 +233,11 @@ pub fn set_scroll_progress(app: &AppHandle, progress: Option<ScrollProgress>) {
             )));
             position_corner_window(
                 &window,
-                corner,
+                place.corner,
                 QUICK_ACCESS_WIDTH,
                 QUICK_ACCESS_CARD_HEIGHT,
-                f64::from(QUICK_ACCESS_MARGIN_PX),
+                f64::from(place.margin_x),
+                f64::from(place.margin_y),
             );
         }
     });
@@ -226,11 +247,7 @@ pub fn set_scroll_progress(app: &AppHandle, progress: Option<ScrollProgress>) {
 pub fn set_recording_progress(app: &AppHandle, progress: Option<RecordingProgress>) {
     let state = app.state::<AppState>();
     let has_card = state.quick_access.has_item();
-    let corner = state
-        .config
-        .read()
-        .map(|cfg| cfg.general.quick_access_corner)
-        .unwrap_or_default();
+    let place = placement_from_state(&state);
     let app_handle = app.clone();
 
     let _ = app.run_on_main_thread(move || {
@@ -238,6 +255,7 @@ pub fn set_recording_progress(app: &AppHandle, progress: Option<RecordingProgres
             return;
         };
         let _ = window.emit("kaptu://recording-progress", &progress);
+        let _ = window.set_always_on_top(place.always_on_top);
 
         if progress.is_some() {
             let width = 296.0;
@@ -249,10 +267,11 @@ pub fn set_recording_progress(app: &AppHandle, progress: Option<RecordingProgres
             let _ = window.set_size(Size::Logical(LogicalSize::new(width, height)));
             position_corner_window(
                 &window,
-                corner,
+                place.corner,
                 width,
                 height,
-                f64::from(QUICK_ACCESS_MARGIN_PX),
+                f64::from(place.margin_x),
+                f64::from(place.margin_y),
             );
             let _ = window.show();
         } else if !has_card {
@@ -264,10 +283,11 @@ pub fn set_recording_progress(app: &AppHandle, progress: Option<RecordingProgres
             )));
             position_corner_window(
                 &window,
-                corner,
+                place.corner,
                 QUICK_ACCESS_WIDTH,
                 QUICK_ACCESS_CARD_HEIGHT,
-                f64::from(QUICK_ACCESS_MARGIN_PX),
+                f64::from(place.margin_x),
+                f64::from(place.margin_y),
             );
         }
     });
@@ -277,11 +297,7 @@ fn sync_quick_access_window(app: &AppHandle) {
     let state = app.state::<AppState>();
     let items = state.quick_access.list_items();
     let has_card = !items.is_empty();
-    let corner = state
-        .config
-        .read()
-        .map(|cfg| cfg.general.quick_access_corner)
-        .unwrap_or_default();
+    let place = placement_from_state(&state);
     let app_handle = app.clone();
 
     let _ = app.run_on_main_thread(move || {
@@ -295,16 +311,18 @@ fn sync_quick_access_window(app: &AppHandle) {
             return;
         }
 
+        let _ = window.set_always_on_top(place.always_on_top);
         let _ = window.set_size(Size::Logical(LogicalSize::new(
             QUICK_ACCESS_WIDTH,
             QUICK_ACCESS_CARD_HEIGHT,
         )));
         position_corner_window(
             &window,
-            corner,
+            place.corner,
             QUICK_ACCESS_WIDTH,
             QUICK_ACCESS_CARD_HEIGHT,
-            f64::from(QUICK_ACCESS_MARGIN_PX),
+            f64::from(place.margin_x),
+            f64::from(place.margin_y),
         );
         let _ = window.show();
     });

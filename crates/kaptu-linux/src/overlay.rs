@@ -174,7 +174,8 @@ impl OverlaySurface for LayerShellOverlaySurface {
         &self,
         handle: &OverlayHandle,
         corner: ScreenCorner,
-        margin: i32,
+        margin_x: i32,
+        margin_y: i32,
     ) -> Result<()> {
         if unsafe { ffi::gtk_layer_is_supported() } == 0 {
             return Ok(());
@@ -211,16 +212,17 @@ impl OverlaySurface for LayerShellOverlaySurface {
                 i32::from(!anchor_top),
             );
 
-            ffi::gtk_layer_set_margin(win, ffi::GTK_LAYER_SHELL_EDGE_LEFT, margin);
-            ffi::gtk_layer_set_margin(win, ffi::GTK_LAYER_SHELL_EDGE_RIGHT, margin);
-            ffi::gtk_layer_set_margin(win, ffi::GTK_LAYER_SHELL_EDGE_TOP, margin);
-            ffi::gtk_layer_set_margin(win, ffi::GTK_LAYER_SHELL_EDGE_BOTTOM, margin);
+            ffi::gtk_layer_set_margin(win, ffi::GTK_LAYER_SHELL_EDGE_LEFT, margin_x);
+            ffi::gtk_layer_set_margin(win, ffi::GTK_LAYER_SHELL_EDGE_RIGHT, margin_x);
+            ffi::gtk_layer_set_margin(win, ffi::GTK_LAYER_SHELL_EDGE_TOP, margin_y);
+            ffi::gtk_layer_set_margin(win, ffi::GTK_LAYER_SHELL_EDGE_BOTTOM, margin_y);
         }
 
         tracing::info!(
             window = %handle.window_label,
             ?corner,
-            margin,
+            margin_x,
+            margin_y,
             "configured gtk-layer-shell floating Quick Access panel"
         );
         Ok(())

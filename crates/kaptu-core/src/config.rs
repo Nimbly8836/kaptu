@@ -27,6 +27,12 @@ pub struct GeneralConfig {
     pub freeze_screen: bool,
     pub show_quick_access: bool,
     pub quick_access_corner: ScreenCorner,
+    /// Horizontal offset from the anchored screen edge in logical pixels.
+    pub quick_access_margin_x: i32,
+    /// Vertical offset from the anchored screen edge in logical pixels.
+    pub quick_access_margin_y: i32,
+    /// Keep the Quick Access card pinned always-on-top of other windows.
+    pub quick_access_always_on_top: bool,
     /// `0` disables automatic dismissal.
     pub quick_access_auto_dismiss_secs: u32,
     pub capture_delay_secs: u32,
@@ -45,6 +51,9 @@ impl Default for GeneralConfig {
             freeze_screen: false,
             show_quick_access: true,
             quick_access_corner: ScreenCorner::BottomLeft,
+            quick_access_margin_x: 36,
+            quick_access_margin_y: 52,
+            quick_access_always_on_top: true,
             quick_access_auto_dismiss_secs: 0,
             capture_delay_secs: 0,
         }

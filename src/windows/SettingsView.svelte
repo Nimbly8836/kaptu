@@ -352,6 +352,48 @@ exec-once = kaptu daemon`;
             </div>
           </div>
 
+          <!-- Quick Access Pin & Edge Offsets -->
+          <div class="grid grid-cols-3 items-center gap-3 border-t border-[var(--kaptu-border-subtle)] pt-3">
+            <label class="flex flex-col gap-1">
+              <div class="flex justify-between text-[11px] text-[var(--kaptu-text-muted)]">
+                <span>Edge Offset X</span>
+                <span class="kaptu-mono-nums text-[var(--kaptu-text-secondary)]">{config.general.quick_access_margin_x}px</span>
+              </div>
+              <input
+                type="range"
+                min="0"
+                max="240"
+                step="4"
+                bind:value={config.general.quick_access_margin_x}
+                class="accent-[var(--kaptu-accent)]"
+              />
+            </label>
+
+            <label class="flex flex-col gap-1">
+              <div class="flex justify-between text-[11px] text-[var(--kaptu-text-muted)]">
+                <span>Edge Offset Y</span>
+                <span class="kaptu-mono-nums text-[var(--kaptu-text-secondary)]">{config.general.quick_access_margin_y}px</span>
+              </div>
+              <input
+                type="range"
+                min="0"
+                max="240"
+                step="4"
+                bind:value={config.general.quick_access_margin_y}
+                class="accent-[var(--kaptu-accent)]"
+              />
+            </label>
+
+            <label class="flex cursor-pointer items-center gap-2 pt-3 text-xs text-[var(--kaptu-text-secondary)]">
+              <input
+                type="checkbox"
+                bind:checked={config.general.quick_access_always_on_top}
+                class="accent-[var(--kaptu-accent)]"
+              />
+              <span>Pin card on top</span>
+            </label>
+          </div>
+
           <div class="flex items-center justify-between border-t border-[var(--kaptu-border-subtle)] pt-3">
             <span class="text-xs text-[var(--kaptu-text-muted)]">
               Beautifier defaults:

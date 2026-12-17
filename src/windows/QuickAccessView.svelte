@@ -278,7 +278,7 @@
     <article
       in:fly={{ y: 12, duration: 160 }}
       out:fade={{ duration: 120 }}
-      class="kaptu-checker group relative flex h-full min-h-[140px] w-full flex-1 items-center justify-center overflow-hidden rounded-[12px] border border-[var(--kaptu-border-strong)] shadow-xl"
+      class="group relative flex h-full min-h-[140px] w-full flex-1 items-center justify-center overflow-hidden rounded-[12px] border border-[var(--kaptu-border-strong)] bg-[#101218] shadow-xl"
     >
       <!-- Click image to open 3×3 Capture Gallery -->
       <button
@@ -330,14 +330,15 @@
             }}
             title="Copy PNG"
             aria-label="Copy PNG"
-            class="flex h-6 items-center gap-1 rounded-[7px] bg-[var(--kaptu-accent)] px-2 text-[11px] font-semibold text-slate-950 transition-opacity hover:opacity-90 active:scale-95"
+            class="flex h-6 w-6 items-center justify-center rounded-[7px] transition-colors hover:bg-[var(--kaptu-surface-hover)] active:scale-95 {copiedId === item.id
+              ? 'text-[var(--kaptu-success)]'
+              : 'text-[var(--kaptu-text-primary)]'}"
           >
             {#if copiedId === item.id}
-              <Check size={11} />
+              <Check size={12} />
             {:else}
-              <Copy size={11} />
+              <Copy size={12} />
             {/if}
-            <span>{copiedId === item.id ? "OK" : "Copy"}</span>
           </button>
 
           <button

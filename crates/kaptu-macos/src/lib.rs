@@ -326,7 +326,8 @@ impl OverlaySurface for MacOsOverlaySurface {
         &self,
         handle: &OverlayHandle,
         _corner: ScreenCorner,
-        _margin: i32,
+        _margin_x: i32,
+        _margin_y: i32,
     ) -> Result<()> {
         let win = Self::ns_window(handle)?;
         win.setLevel(objc2_app_kit::NSStatusWindowLevel);

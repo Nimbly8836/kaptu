@@ -341,6 +341,9 @@ export interface GeneralConfig {
   freeze_screen: boolean;
   show_quick_access: boolean;
   quick_access_corner: ScreenCorner;
+  quick_access_margin_x: number;
+  quick_access_margin_y: number;
+  quick_access_always_on_top: boolean;
   quick_access_auto_dismiss_secs: number;
   capture_delay_secs: number;
 }
