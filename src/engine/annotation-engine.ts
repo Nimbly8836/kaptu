@@ -202,6 +202,10 @@ export function hitTestItemHandle(
 
   if (item.kind === "text") {
     const b = getItemBounds(item);
+    if (Math.hypot(point.x - b.x, point.y - b.y) <= tolerance) return "nw";
+    if (Math.hypot(point.x - (b.x + b.width), point.y - b.y) <= tolerance) return "ne";
+    if (Math.hypot(point.x - (b.x + b.width), point.y - (b.y + b.height)) <= tolerance) return "se";
+    if (Math.hypot(point.x - b.x, point.y - (b.y + b.height)) <= tolerance) return "sw";
     return point.x >= b.x &&
       point.x <= b.x + b.width &&
       point.y >= b.y &&
@@ -299,6 +303,24 @@ export function resizeAnnotationItem(
         height: Math.max(4, Math.abs(bottom - top)),
       },
     };
+  }
+
+  if (origin.kind === "text") {
+    const b = getItemBounds(origin);
+    const dy = handle.includes("n") ? startPoint.y - currentPoint.y : currentPoint.y - startPoint.y;
+    const dx = handle.includes("w") ? startPoint.x - currentPoint.x : currentPoint.x - startPoint.x;
+    const scaleDelta =
+      Math.abs(dy) >= Math.abs(dx) ? dy / Math.max(20, b.height) : dx / Math.max(40, b.width);
+    const nextFont = Math.max(10, Math.min(120, Math.round(origin.font_size * (1 + scaleDelta))));
+    const nextPos = {
+      x: handle.includes("w")
+        ? origin.position.x - (nextFont - origin.font_size) * 0.5
+        : origin.position.x,
+      y: handle.includes("n")
+        ? origin.position.y - (nextFont - origin.font_size) * 1.2
+        : origin.position.y,
+    };
+    return { ...origin, position: nextPos, font_size: nextFont };
   }
 
   return origin;
@@ -866,7 +888,8 @@ export class AnnotationCanvasEngine {
         item.kind === "rectangle" ||
         item.kind === "ellipse" ||
         item.kind === "pixelate" ||
-        item.kind === "blur"
+        item.kind === "blur" ||
+        item.kind === "text"
       ) {
         drawHandle(b.x + ox, b.y + oy);
         drawHandle(b.x + b.width + ox, b.y + oy);

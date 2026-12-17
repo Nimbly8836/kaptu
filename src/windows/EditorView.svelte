@@ -152,6 +152,8 @@
   let pendingTextValue = $state("");
   let editingTextId = $state<string | null>(null);
   let textInputEl: HTMLInputElement | undefined = $state();
+  let resizingInlineText = false;
+  let inlineResizeStart = { y: 0, fontSize: 28 };
   let userAdjustedStyle = false;
 
   // Drag tracking
@@ -422,6 +424,54 @@
       return item;
     });
     commitScene({ ...scene, items: nextItems });
+  }
+
+  function applyFontSizeToSelected(size: number) {
+    userAdjustedStyle = true;
+    fontSize = size;
+    if (!selectedId) return;
+    const nextItems = scene.items.map((item) =>
+      item.id === selectedId && item.kind === "text" ? { ...item, font_size: size } : item,
+    );
+    commitScene({ ...scene, items: nextItems });
+  }
+
+  function applyTextPillToSelected(enabled: boolean) {
+    textPillBg = enabled;
+    if (!selectedId) return;
+    const nextItems = scene.items.map((item) =>
+      item.id === selectedId && item.kind === "text"
+        ? { ...item, background_color: enabled ? { r: 16, g: 18, b: 24, a: 220 } : null }
+        : item,
+    );
+    commitScene({ ...scene, items: nextItems });
+  }
+
+  function startInlineTextResize(event: PointerEvent) {
+    event.preventDefault();
+    event.stopPropagation();
+    resizingInlineText = true;
+    inlineResizeStart = { y: event.clientY, fontSize };
+    (event.currentTarget as HTMLElement)?.setPointerCapture(event.pointerId);
+  }
+
+  function moveInlineTextResize(event: PointerEvent) {
+    if (!resizingInlineText) return;
+    event.stopPropagation();
+    const dy = (event.clientY - inlineResizeStart.y) / Math.max(0.25, zoom);
+    userAdjustedStyle = true;
+    fontSize = Math.max(12, Math.min(120, Math.round(inlineResizeStart.fontSize + dy * 0.7)));
+  }
+
+  function endInlineTextResize(event: PointerEvent) {
+    if (!resizingInlineText) return;
+    event.stopPropagation();
+    resizingInlineText = false;
+    const target = event.currentTarget as HTMLElement | null;
+    if (target?.hasPointerCapture(event.pointerId)) {
+      target.releasePointerCapture(event.pointerId);
+    }
+    textInputEl?.focus();
   }
 
   function deleteSelected() {
@@ -1050,22 +1100,39 @@
             class="block rounded-[4px] shadow-2xl {tool === 'select' ? 'cursor-default' : tool === 'text' ? 'cursor-text' : 'cursor-crosshair'}"
           ></canvas>
 
-          <!-- Direct On-Image Inline Text Input -->
+          <!-- Direct On-Image Resizable Inline Text Box -->
           {#if pendingTextPoint}
             {@const tx = (pendingTextPoint.x - cropX + layout.imgX) * zoom}
             {@const ty = (pendingTextPoint.y - cropY + layout.imgY) * zoom}
             {@const scaledFont = Math.max(11, fontSize * zoom)}
-            <input
-              bind:this={textInputEl}
-              bind:value={pendingTextValue}
-              type="text"
-              placeholder="Type…"
-              size={Math.max(4, pendingTextValue.length + 1)}
-              onpointerdown={(e) => e.stopPropagation()}
-              onblur={() => commitPendingText()}
-              style="left: {Math.round(tx - (textPillBg ? 9 * zoom : 2))}px; top: {Math.round(ty - (textPillBg ? 5 * zoom : 2))}px; font-size: {scaledFont.toFixed(1)}px; line-height: 1.2; color: {rgbaToCss(activeColor)}; background: {textPillBg ? 'rgba(16, 18, 24, 0.88)' : 'rgba(16, 18, 24, 0.25)'}; padding: {Math.max(2, Math.round(5 * zoom))}px {Math.max(4, Math.round(9 * zoom))}px;"
-              class="absolute z-20 min-w-[60px] rounded-[7px] border border-[var(--kaptu-border-accent)] font-semibold outline-none shadow-lg"
-            />
+            <div
+              style="left: {Math.round(tx - (textPillBg ? 9 * zoom : 2))}px; top: {Math.round(ty - (textPillBg ? 5 * zoom : 2))}px;"
+              class="absolute z-20 inline-flex items-center"
+            >
+              <input
+                bind:this={textInputEl}
+                bind:value={pendingTextValue}
+                type="text"
+                placeholder="Type…"
+                size={Math.max(4, pendingTextValue.length + 1)}
+                onpointerdown={(e) => e.stopPropagation()}
+                onblur={() => {
+                  if (!resizingInlineText) commitPendingText();
+                }}
+                style="font-size: {scaledFont.toFixed(1)}px; line-height: 1.2; color: {rgbaToCss(activeColor)}; background: {textPillBg ? 'rgba(16, 18, 24, 0.88)' : 'rgba(16, 18, 24, 0.25)'}; padding: {Math.max(2, Math.round(5 * zoom))}px {Math.max(4, Math.round(9 * zoom))}px;"
+                class="min-w-[60px] rounded-[7px] border border-[var(--kaptu-border-accent)] font-semibold outline-none shadow-lg"
+              />
+              <!-- Bottom-right drag handle to resize text size directly on the image -->
+              <button
+                type="button"
+                aria-label="Drag to resize text"
+                title="Drag to resize text"
+                onpointerdown={startInlineTextResize}
+                onpointermove={moveInlineTextResize}
+                onpointerup={endInlineTextResize}
+                class="absolute -right-1.5 -bottom-1.5 h-3.5 w-3.5 cursor-nwse-resize rounded-full border-2 border-[var(--kaptu-accent)] bg-white shadow"
+              ></button>
+            </div>
           {/if}
         </div>
       {:else}
@@ -1225,19 +1292,21 @@
               <input
                 type="range"
                 min="12"
-                max="72"
+                max="120"
                 step="1"
                 value={fontSize}
-                oninput={(e) => {
-                  userAdjustedStyle = true;
-                  fontSize = Number((e.currentTarget as HTMLInputElement).value);
-                }}
+                oninput={(e) => applyFontSizeToSelected(Number((e.currentTarget as HTMLInputElement).value))}
                 class="accent-[var(--kaptu-accent)]"
               />
             </label>
             <label class="flex cursor-pointer items-center justify-between text-xs text-[var(--kaptu-text-secondary)]">
               <span>Text pill background</span>
-              <input type="checkbox" bind:checked={textPillBg} class="accent-[var(--kaptu-accent)]" />
+              <input
+                type="checkbox"
+                checked={textPillBg}
+                onchange={(e) => applyTextPillToSelected((e.currentTarget as HTMLInputElement).checked)}
+                class="accent-[var(--kaptu-accent)]"
+              />
             </label>
           </div>
 

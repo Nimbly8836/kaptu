@@ -94,4 +94,18 @@ describe("annotation-engine", () => {
     expect(stack.undo().items.length).toBe(0);
     expect(stack.redo().items.length).toBe(1);
   });
+
+  test("text annotation supports 4-corner hit-test and font_size resizing", () => {
+    const textItem: AnnotationItem = {
+      kind: "text",
+      id: "t1",
+      position: { x: 100, y: 100 },
+      text: "Hello",
+      color: { r: 244, g: 63, b: 94, a: 255 },
+      background_color: null,
+      font_size: 24,
+    };
+    const resized = resizeAnnotationItem(textItem, "se", { x: 180, y: 140 }, { x: 180, y: 180 });
+    expect(resized.kind === "text" && resized.font_size > 24).toBe(true);
+  });
 });

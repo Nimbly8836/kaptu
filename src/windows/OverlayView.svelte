@@ -3,7 +3,7 @@
   import { listen } from "@tauri-apps/api/event";
   import {
     AppWindow,
-    Copy,
+    Check,
     Download,
     Monitor,
     Pencil,
@@ -819,12 +819,12 @@
         <button
           type="button"
           disabled={busy}
-          onclick={() => selection && finalizeSelection(selection, { copy: true })}
-          title="Copy to clipboard (Enter)"
-          class="flex items-center gap-1.5 rounded-[8px] bg-[var(--kaptu-accent)] px-2.5 py-1.5 text-xs font-semibold text-slate-950 shadow-[var(--kaptu-accent-glow)] transition-all hover:opacity-90 active:scale-[0.97]"
+          onclick={() => selection && finalizeSelection(selection)}
+          title={delaySecs > 0 ? `Capture in ${delaySecs}s (Enter)` : "Confirm capture (Enter)"}
+          aria-label="Confirm capture"
+          class="flex h-7 w-7 items-center justify-center rounded-[7px] text-[var(--kaptu-text-primary)] transition-colors hover:bg-[var(--kaptu-surface-hover)] active:scale-95"
         >
-          <Copy size={13} />
-          <span>{delaySecs > 0 ? `Copy ${delaySecs}s` : "Copy"}</span>
+          <Check size={15} />
         </button>
 
         <button
