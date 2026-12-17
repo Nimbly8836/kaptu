@@ -968,7 +968,7 @@
           zoom = Math.max(0.15, Math.min(4, Math.round(zoom * factor * 100) / 100));
         }
       }}
-      class="kaptu-checker relative flex flex-1 items-center justify-center overflow-auto p-6"
+      class="relative flex flex-1 items-center justify-center overflow-auto bg-[#0d0f14] p-6"
     >
       {#if activeFrameKey}
         <canvas
@@ -1390,7 +1390,7 @@
         <button
           type="button"
           onclick={() => switchDoc(idx)}
-          class="kaptu-checker relative flex h-14 w-24 shrink-0 items-center justify-center overflow-hidden rounded-[var(--kaptu-radius-sm)] border transition-all {idx === activeIndex
+          class="relative flex h-14 w-24 shrink-0 items-center justify-center overflow-hidden rounded-[var(--kaptu-radius-sm)] border bg-[#141720] transition-all {idx === activeIndex
             ? 'border-[var(--kaptu-accent)] ring-2 ring-[rgba(56,189,248,0.4)]'
             : 'border-[var(--kaptu-border-subtle)] opacity-65 hover:opacity-100'}"
         >

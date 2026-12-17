@@ -538,43 +538,64 @@ fn draw_vector_item(pixmap: &mut Pixmap, item: &AnnotationItem, ox: f32, oy: f32
             let dx = ex - sx;
             let dy = ey - sy;
             let len = (dx * dx + dy * dy).sqrt();
-            if len < 1.0 {
+            if len < 2.0 {
                 return;
             }
             let ux = dx / len;
             let uy = dy / len;
-            let head_len = (stroke_width * 4.2).clamp(12.0, 42.0).min(len * 0.65);
-            let head_w = head_len * 0.62;
-            let shaft_end_x = ex - ux * (head_len * 0.72);
-            let shaft_end_y = ey - uy * (head_len * 0.72);
-
-            let paint = solid_paint(*color);
-
-            let mut pb = PathBuilder::new();
-            pb.move_to(sx, sy);
-            pb.line_to(shaft_end_x, shaft_end_y);
-            if let Some(shaft) = pb.finish() {
-                let stroke = Stroke {
-                    width: (*stroke_width).max(1.5),
-                    line_cap: LineCap::Round,
-                    ..Stroke::default()
-                };
-                pixmap.stroke_path(&shaft, &paint, &stroke, Transform::identity(), None);
-            }
-
             let px = -uy;
             let py = ux;
-            let base_x = ex - ux * head_len;
-            let base_y = ey - uy * head_len;
-            let mut head_pb = PathBuilder::new();
-            head_pb.move_to(ex, ey);
-            head_pb.line_to(base_x + px * (head_w * 0.5), base_y + py * (head_w * 0.5));
-            head_pb.line_to(base_x - px * (head_w * 0.5), base_y - py * (head_w * 0.5));
-            head_pb.close();
-            if let Some(head) = head_pb.finish() {
+
+            // Tapered arrow with swept concave wings & rounded tail matching Canvas 2D 1-to-1.
+            let head_len = (stroke_width * 5.2).clamp(16.0, 48.0).min(len * 0.56);
+            let wing_half = head_len * 0.44;
+            let neck_half = (stroke_width * 0.68).max(2.2).min(wing_half * 0.42);
+            let tail_half = (neck_half * 0.36).max(1.1);
+            let neck_dist = head_len * 0.78;
+
+            let wing_base_x = ex - ux * head_len;
+            let wing_base_y = ey - uy * head_len;
+            let neck_x = ex - ux * neck_dist;
+            let neck_y = ey - uy * neck_dist;
+
+            let build_arrow = |shift_y: f32| -> Option<Path> {
+                let mut pb = PathBuilder::new();
+                pb.move_to(ex, ey + shift_y);
+                pb.line_to(
+                    wing_base_x + px * wing_half,
+                    wing_base_y + py * wing_half + shift_y,
+                );
+                pb.line_to(neck_x + px * neck_half, neck_y + py * neck_half + shift_y);
+                pb.line_to(sx + px * tail_half, sy + py * tail_half + shift_y);
+                pb.quad_to(
+                    sx - ux * tail_half * 1.1,
+                    sy - uy * tail_half * 1.1 + shift_y,
+                    sx - px * tail_half,
+                    sy - py * tail_half + shift_y,
+                );
+                pb.line_to(neck_x - px * neck_half, neck_y - py * neck_half + shift_y);
+                pb.line_to(
+                    wing_base_x - px * wing_half,
+                    wing_base_y - py * wing_half + shift_y,
+                );
+                pb.close();
+                pb.finish()
+            };
+
+            if let Some(shadow_path) = build_arrow(2.0) {
                 pixmap.fill_path(
-                    &head,
-                    &paint,
+                    &shadow_path,
+                    &solid_paint(RgbaColor::new(0, 0, 0, 72)),
+                    FillRule::Winding,
+                    Transform::identity(),
+                    None,
+                );
+            }
+
+            if let Some(arrow_path) = build_arrow(0.0) {
+                pixmap.fill_path(
+                    &arrow_path,
+                    &solid_paint(*color),
                     FillRule::Winding,
                     Transform::identity(),
                     None,

@@ -469,20 +469,37 @@ export class AnnotationCanvasEngine {
       this.drawVectorItem(ctx, item, offsetX, offsetY);
     }
 
-    // 2c. Crop draft overlay if actively cropping
+    // 2c. Clean crop guide frame (no dark dimming mask while editing)
     if (cropDraft && cropDraft.width > 0 && cropDraft.height > 0) {
       const cx = cropDraft.x + offsetX;
       const cy = cropDraft.y + offsetY;
+      const right = cx + cropDraft.width;
+      const bottom = cy + cropDraft.height;
+      const arm = Math.min(14, Math.max(6, Math.min(cropDraft.width, cropDraft.height) * 0.25));
       ctx.save();
-      ctx.fillStyle = "rgba(8, 10, 16, 0.52)";
-      ctx.beginPath();
-      ctx.rect(layout.imgX, layout.imgY, imgW, imgH);
-      ctx.rect(cx, cy, cropDraft.width, cropDraft.height);
-      ctx.fill("evenodd");
-      ctx.strokeStyle = "#38bdf8";
-      ctx.lineWidth = 2;
-      ctx.setLineDash([6, 4]);
+      ctx.strokeStyle = "rgba(56, 189, 248, 0.9)";
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([5, 4]);
       ctx.strokeRect(cx + 0.5, cy + 0.5, cropDraft.width - 1, cropDraft.height - 1);
+      ctx.setLineDash([]);
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = 2.5;
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      ctx.beginPath();
+      ctx.moveTo(cx, cy + arm);
+      ctx.lineTo(cx, cy);
+      ctx.lineTo(cx + arm, cy);
+      ctx.moveTo(right - arm, cy);
+      ctx.lineTo(right, cy);
+      ctx.lineTo(right, cy + arm);
+      ctx.moveTo(right, bottom - arm);
+      ctx.lineTo(right, bottom);
+      ctx.lineTo(right - arm, bottom);
+      ctx.moveTo(cx + arm, bottom);
+      ctx.lineTo(cx, bottom);
+      ctx.lineTo(cx, bottom - arm);
+      ctx.stroke();
       ctx.restore();
     }
 
@@ -656,30 +673,43 @@ export class AnnotationCanvasEngine {
         const dx = ex - sx;
         const dy = ey - sy;
         const len = Math.hypot(dx, dy);
-        if (len < 1) break;
+        if (len < 2) break;
+
         const ux = dx / len;
         const uy = dy / len;
-        const headLen = Math.min(len * 0.65, Math.max(12, Math.min(42, item.stroke_width * 4.2)));
-        const headW = headLen * 0.62;
-        const color = rgbaToCss(item.color);
-
-        ctx.strokeStyle = color;
-        ctx.lineWidth = Math.max(1.5, item.stroke_width);
-        ctx.lineCap = "round";
-        ctx.beginPath();
-        ctx.moveTo(sx, sy);
-        ctx.lineTo(ex - ux * headLen * 0.72, ey - uy * headLen * 0.72);
-        ctx.stroke();
-
         const px = -uy;
         const py = ux;
-        const bx = ex - ux * headLen;
-        const by = ey - uy * headLen;
-        ctx.fillStyle = color;
+
+        // CleanShot-inspired tapered arrow with swept concave wings & rounded tail
+        const headLen = Math.min(len * 0.56, Math.max(16, Math.min(48, item.stroke_width * 5.2)));
+        const wingHalf = headLen * 0.44;
+        const neckHalf = Math.min(wingHalf * 0.42, Math.max(2.2, item.stroke_width * 0.68));
+        const tailHalf = Math.max(1.1, neckHalf * 0.36);
+        const neckDist = headLen * 0.78;
+
+        const wingBaseX = ex - ux * headLen;
+        const wingBaseY = ey - uy * headLen;
+        const neckX = ex - ux * neckDist;
+        const neckY = ey - uy * neckDist;
+
+        ctx.shadowColor = "rgba(0, 0, 0, 0.32)";
+        ctx.shadowBlur = 5;
+        ctx.shadowOffsetY = 1.5;
+        ctx.fillStyle = rgbaToCss(item.color);
+
         ctx.beginPath();
         ctx.moveTo(ex, ey);
-        ctx.lineTo(bx + px * headW * 0.5, by + py * headW * 0.5);
-        ctx.lineTo(bx - px * headW * 0.5, by - py * headW * 0.5);
+        ctx.lineTo(wingBaseX + px * wingHalf, wingBaseY + py * wingHalf);
+        ctx.lineTo(neckX + px * neckHalf, neckY + py * neckHalf);
+        ctx.lineTo(sx + px * tailHalf, sy + py * tailHalf);
+        ctx.quadraticCurveTo(
+          sx - ux * tailHalf * 1.1,
+          sy - uy * tailHalf * 1.1,
+          sx - px * tailHalf,
+          sy - py * tailHalf,
+        );
+        ctx.lineTo(neckX - px * neckHalf, neckY - py * neckHalf);
+        ctx.lineTo(wingBaseX - px * wingHalf, wingBaseY - py * wingHalf);
         ctx.closePath();
         ctx.fill();
         break;

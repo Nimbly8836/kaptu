@@ -423,8 +423,12 @@
     if (selection && event.key.startsWith("Arrow")) {
       event.preventDefault();
       const step = event.shiftKey ? 10 : 1;
-      const dx = event.key === "ArrowLeft" ? -step : event.key === "ArrowRight" ? step : 0;
-      const dy = event.key === "ArrowUp" ? -step : event.key === "ArrowDown" ? step : 0;
+      let dx = 0;
+      let dy = 0;
+      if (event.key === "ArrowLeft") dx = -step;
+      else if (event.key === "ArrowRight") dx = step;
+      else if (event.key === "ArrowUp") dy = -step;
+      else if (event.key === "ArrowDown") dy = step;
       const updated = nudgeSelection(selection, dx, dy, event.altKey, viewportBounds());
       selection = updated;
       engine.setSelection(updated);
