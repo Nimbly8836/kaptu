@@ -166,7 +166,7 @@
     }
 
     let activeObjectUrl: string | null = null;
-    const loadImage = (src: string, useCors: boolean) => {
+    const loadImage = (src: string, useCors: boolean, allowPlainFallback: boolean) => {
       const img = new Image();
       if (useCors) {
         img.crossOrigin = "anonymous";
@@ -188,7 +188,11 @@
           URL.revokeObjectURL(activeObjectUrl);
           activeObjectUrl = null;
         }
-        void overlayReady(next.session_id);
+        if (allowPlainFallback) {
+          loadImage(url, false, false);
+        } else {
+          void overlayReady(next.session_id);
+        }
       };
       img.src = src;
     };
@@ -201,10 +205,10 @@
       })
       .then((blob) => {
         activeObjectUrl = URL.createObjectURL(blob);
-        loadImage(activeObjectUrl, false);
+        loadImage(activeObjectUrl, false, true);
       })
       .catch(() => {
-        loadImage(url, true);
+        loadImage(url, true, true);
       });
   }
 

@@ -305,6 +305,7 @@ pub fn open_editor_for_records(app: &AppHandle, ids: &[Uuid]) -> Result<(), Stri
         .min_inner_size(760.0, 520.0)
         .decorations(false)
         .transparent(true)
+        .shadow(false)
         .build()
         .map_err(|err| err.to_string())?;
     Ok(())
@@ -338,6 +339,7 @@ pub fn open_pin_for_record(app: &AppHandle, id: Uuid) -> Result<(), String> {
         .always_on_top(true)
         .decorations(false)
         .transparent(true)
+        .shadow(false)
         .skip_taskbar(true)
         .build()
         .map_err(|err| err.to_string())?;

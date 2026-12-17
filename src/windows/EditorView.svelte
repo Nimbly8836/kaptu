@@ -144,6 +144,7 @@
 
   // Viewport zoom & interaction state
   let zoom = $state(1);
+  let canvasSize = $state({ width: 0, height: 0 });
   let draftItem = $state<AnnotationItem | null>(null);
   let cropDraft = $state<NormalizedRect | null>(null);
   let pendingTextPoint = $state<LogicalPoint | null>(null);
@@ -180,6 +181,12 @@
 
   function redraw() {
     engine.render(scene, background, selectedId, draftItem, cropDraft);
+    const layout = engine.getLayout();
+    if (layout.canvasW > 1 && layout.canvasH > 1) {
+      if (canvasSize.width !== layout.canvasW || canvasSize.height !== layout.canvasH) {
+        canvasSize = { width: layout.canvasW, height: layout.canvasH };
+      }
+    }
   }
 
   function syncFromActiveDoc() {
@@ -240,7 +247,7 @@
     const url = frameUrl(key);
     let objUrl: string | null = null;
 
-    const finishLoad = (src: string, useCors: boolean) => {
+    const finishLoad = (src: string, useCors: boolean, allowPlainFallback: boolean) => {
       const img = new Image();
       if (useCors) img.crossOrigin = "anonymous";
       img.onload = () => {
@@ -256,7 +263,18 @@
           scene = structuredClone(doc.history.current);
         }
         redraw();
-        fitZoomToStage();
+        requestAnimationFrame(() => fitZoomToStage());
+      };
+      img.onerror = () => {
+        if (objUrl) {
+          URL.revokeObjectURL(objUrl);
+          objUrl = null;
+        }
+        if (allowPlainFallback) {
+          // WKWebView (macOS) rejects crossOrigin="anonymous" on custom schemes;
+          // plain <img> always loads cleanly.
+          finishLoad(url, false, false);
+        }
       };
       img.src = src;
     };
@@ -268,20 +286,21 @@
       })
       .then((blob) => {
         objUrl = URL.createObjectURL(blob);
-        finishLoad(objUrl, false);
+        finishLoad(objUrl, false, true);
       })
       .catch(() => {
-        finishLoad(url, true);
+        finishLoad(url, true, true);
       });
   }
 
   function fitZoomToStage() {
     if (!stageEl) return;
     const layout = engine.getLayout();
+    if (layout.canvasW <= 1 || layout.canvasH <= 1) return;
     const availW = Math.max(100, stageEl.clientWidth - 48);
     const availH = Math.max(100, stageEl.clientHeight - 48);
-    const fit = Math.min(availW / Math.max(1, layout.canvasW), availH / Math.max(1, layout.canvasH), 1);
-    zoom = Math.max(0.15, Math.round(fit * 100) / 100);
+    const fit = Math.min(availW / layout.canvasW, availH / layout.canvasH, 1);
+    zoom = Math.max(0.1, Math.round(fit * 100) / 100);
   }
 
   function switchDoc(nextIndex: number) {
@@ -956,7 +975,7 @@
           onpointerdown={handlePointerDown}
           onpointermove={handlePointerMove}
           onpointerup={handlePointerUp}
-          style="width: {Math.round(engine.getLayout().canvasW * zoom)}px; height: {Math.round(engine.getLayout().canvasH * zoom)}px;"
+          style="width: {canvasSize.width > 0 ? Math.max(1, Math.round(canvasSize.width * zoom)) : 0}px; height: {canvasSize.height > 0 ? Math.max(1, Math.round(canvasSize.height * zoom)) : 0}px;"
           class="rounded-[4px] shadow-2xl {tool === 'select' ? 'cursor-default' : 'cursor-crosshair'}"
         ></canvas>
       {:else}

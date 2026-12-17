@@ -135,6 +135,7 @@ pub fn export_pin(
         .always_on_top(true)
         .decorations(false)
         .transparent(true)
+        .shadow(false)
         .skip_taskbar(true)
         .build()
         .map_err(|err| err.to_string())?;

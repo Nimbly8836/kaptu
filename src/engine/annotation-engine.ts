@@ -570,7 +570,23 @@ export class AnnotationCanvasEngine {
     if (rw <= 0 || rh <= 0) return;
 
     const block = Math.max(2, Math.round(blockSize));
-    const data = this.sourceCtx.getImageData(x0, y0, rw, rh).data;
+    let data: Uint8ClampedArray | null = null;
+    try {
+      data = this.sourceCtx.getImageData(x0, y0, rw, rh).data;
+    } catch {
+      // Fallback visual mosaic when a WebView restricts getImageData on custom schemes;
+      // Rust export renders pixel-exact mosaic authoritatively.
+      for (let by = 0; by < rh; by += block) {
+        const bh = Math.min(block, rh - by);
+        for (let bx = 0; bx < rw; bx += block) {
+          const bw = Math.min(block, rw - bx);
+          const odd = ((Math.floor(bx / block) + Math.floor(by / block)) & 1) === 0;
+          ctx.fillStyle = odd ? "rgba(32, 36, 46, 0.92)" : "rgba(52, 58, 72, 0.92)";
+          ctx.fillRect(x0 + bx + ox, y0 + by + oy, bw, bh);
+        }
+      }
+      return;
+    }
 
     for (let by = 0; by < rh; by += block) {
       const bh = Math.min(block, rh - by);

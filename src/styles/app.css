@@ -20,8 +20,8 @@ body,
   background:
     radial-gradient(120% 55% at 50% 0%, rgba(56, 189, 248, 0.07), transparent 60%),
     var(--kaptu-surface-base);
-  border: 1px solid var(--kaptu-border-subtle);
-  box-shadow: var(--kaptu-inner-sheen), var(--kaptu-shadow-window);
+  border: 1px solid var(--kaptu-border-strong);
+  box-shadow: var(--kaptu-inner-sheen);
 }
 
 .kaptu-hud {
