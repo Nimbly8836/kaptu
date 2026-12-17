@@ -313,6 +313,16 @@ pub fn stop_recording(app: AppHandle) -> Result<RecordingCompleteResult, String>
 }
 
 #[tauri::command]
+pub fn toggle_recording_pause(app: AppHandle) -> Result<bool, String> {
+    record_flow::toggle_recording_pause(&app)
+}
+
+#[tauri::command]
+pub fn get_recording_progress(state: State<'_, AppState>) -> Option<RecordingProgress> {
+    record_flow::current_recording_progress(&state)
+}
+
+#[tauri::command]
 pub fn toggle_recording_hud(
     app: AppHandle,
     show_keystrokes: Option<bool>,

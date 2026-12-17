@@ -27,12 +27,17 @@ pub struct RecordingSpec {
     pub fps: u32,
     pub show_keystrokes: bool,
     pub show_mouse_clicks: bool,
+    #[serde(default)]
+    pub record_microphone: bool,
+    #[serde(default)]
+    pub record_system_audio: bool,
 }
 
-/// Live status payload streamed to the floating corner control bar while recording.
+/// Live status payload streamed to the floating draggable recording bar.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RecordingProgress {
     pub active: bool,
+    pub paused: bool,
     pub elapsed_ms: u64,
     pub width: u32,
     pub height: u32,

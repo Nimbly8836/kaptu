@@ -7,6 +7,8 @@
     Check,
     Download,
     Keyboard,
+    Mic,
+    MicOff,
     Monitor,
     MousePointerClick,
     Pencil,
@@ -18,6 +20,8 @@
     Snowflake,
     Timer,
     Video,
+    Volume2,
+    VolumeX,
     X,
   } from "@lucide/svelte";
   import { CanvasEngine } from "../engine/canvas-engine";
@@ -67,6 +71,8 @@
   let recordFormat = $state<RecordingFormat>("mp4");
   let recordShowKeys = $state(true);
   let recordShowClicks = $state(true);
+  let recordMic = $state(false);
+  let recordSystemAudio = $state(false);
   let toastText = $state<string | null>(null);
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
   let busy = $state(false);
@@ -343,6 +349,8 @@
         fps: recordFormat === "gif" ? 12 : 30,
         show_keystrokes: recordShowKeys,
         show_mouse_clicks: recordShowClicks,
+        record_microphone: recordMic,
+        record_system_audio: recordSystemAudio,
       });
       selection = null;
       activeHandle = null;
@@ -729,6 +737,115 @@
       <span class="kaptu-mono-nums text-[11px] text-[var(--kaptu-text-secondary)]">
         {Math.round(hoveredWindow.rect.width)} × {Math.round(hoveredWindow.rect.height)}
       </span>
+    </div>
+  {/if}
+
+  <!-- CleanShot X-style Centered Recording Setup Card (inside the selected recording region) -->
+  {#if mode === "record" && hasSelection && selection && !activeHandle}
+    {@const cx = Math.max(150, Math.min(viewportBounds().width - 150, selection.x + selection.width * 0.5))}
+    {@const cy = Math.max(115, Math.min(viewportBounds().height - 150, selection.y + selection.height * 0.5))}
+    <div
+      role="dialog"
+      aria-label="Recording options"
+      tabindex="-1"
+      onpointerdown={(e) => e.stopPropagation()}
+      onpointerenter={() => engine.setShowLoupe(false)}
+      style="left: {Math.round(cx)}px; top: {Math.round(cy)}px;"
+      class="kaptu-hud fixed z-20 flex w-[276px] -translate-x-1/2 -translate-y-1/2 flex-col gap-3 rounded-[15px] p-3.5 shadow-2xl"
+    >
+      <!-- Header + MP4 / GIF Format Switch -->
+      <div class="flex items-center justify-between">
+        <div class="flex items-center gap-2">
+          <span class="h-2 w-2 rounded-full bg-rose-500 shadow-[0_0_8px_rgba(244,63,94,0.8)]"></span>
+          <span class="text-xs font-semibold text-[var(--kaptu-text-primary)]">Record Screen</span>
+        </div>
+        <div class="flex items-center gap-0.5 rounded-[7px] border border-white/10 bg-black/40 p-0.5">
+          <button
+            type="button"
+            onclick={() => (recordFormat = "mp4")}
+            class="kaptu-mono-nums rounded-[5px] px-2 py-0.5 text-[10.5px] font-semibold transition-colors {recordFormat === 'mp4'
+              ? 'bg-white/15 text-[var(--kaptu-text-primary)]'
+              : 'text-[var(--kaptu-text-muted)] hover:text-[var(--kaptu-text-secondary)]'}"
+          >
+            MP4
+          </button>
+          <button
+            type="button"
+            onclick={() => (recordFormat = "gif")}
+            class="kaptu-mono-nums rounded-[5px] px-2 py-0.5 text-[10.5px] font-semibold transition-colors {recordFormat === 'gif'
+              ? 'bg-white/15 text-[var(--kaptu-text-primary)]'
+              : 'text-[var(--kaptu-text-muted)] hover:text-[var(--kaptu-text-secondary)]'}"
+          >
+            GIF
+          </button>
+        </div>
+      </div>
+
+      <!-- 2×2 Toggle Grid: Audio (Mic / System) & Input HUD (Keystrokes / Mouse Clicks) -->
+      <div class="grid grid-cols-2 gap-1.5">
+        <button
+          type="button"
+          onclick={() => (recordMic = !recordMic)}
+          class="flex items-center gap-2 rounded-[9px] border px-2.5 py-2 text-left text-[11px] font-medium transition-colors {recordMic
+            ? 'border-[var(--kaptu-border-accent)] bg-[var(--kaptu-accent-soft)] text-[var(--kaptu-accent)]'
+            : 'border-white/10 bg-white/[0.03] text-[var(--kaptu-text-secondary)] hover:bg-white/[0.07]'}"
+        >
+          {#if recordMic}
+            <Mic size={14} />
+          {:else}
+            <MicOff size={14} />
+          {/if}
+          <span>Microphone</span>
+        </button>
+
+        <button
+          type="button"
+          onclick={() => (recordSystemAudio = !recordSystemAudio)}
+          class="flex items-center gap-2 rounded-[9px] border px-2.5 py-2 text-left text-[11px] font-medium transition-colors {recordSystemAudio
+            ? 'border-[var(--kaptu-border-accent)] bg-[var(--kaptu-accent-soft)] text-[var(--kaptu-accent)]'
+            : 'border-white/10 bg-white/[0.03] text-[var(--kaptu-text-secondary)] hover:bg-white/[0.07]'}"
+        >
+          {#if recordSystemAudio}
+            <Volume2 size={14} />
+          {:else}
+            <VolumeX size={14} />
+          {/if}
+          <span>System Audio</span>
+        </button>
+
+        <button
+          type="button"
+          onclick={() => (recordShowKeys = !recordShowKeys)}
+          class="flex items-center gap-2 rounded-[9px] border px-2.5 py-2 text-left text-[11px] font-medium transition-colors {recordShowKeys
+            ? 'border-[var(--kaptu-border-accent)] bg-[var(--kaptu-accent-soft)] text-[var(--kaptu-accent)]'
+            : 'border-white/10 bg-white/[0.03] text-[var(--kaptu-text-secondary)] hover:bg-white/[0.07]'}"
+        >
+          <Keyboard size={14} />
+          <span>Keystrokes</span>
+        </button>
+
+        <button
+          type="button"
+          onclick={() => (recordShowClicks = !recordShowClicks)}
+          class="flex items-center gap-2 rounded-[9px] border px-2.5 py-2 text-left text-[11px] font-medium transition-colors {recordShowClicks
+            ? 'border-[var(--kaptu-border-accent)] bg-[var(--kaptu-accent-soft)] text-[var(--kaptu-accent)]'
+            : 'border-white/10 bg-white/[0.03] text-[var(--kaptu-text-secondary)] hover:bg-white/[0.07]'}"
+        >
+          <MousePointerClick size={14} />
+          <span>Mouse Clicks</span>
+        </button>
+      </div>
+
+      <!-- Primary Start Recording Action -->
+      <button
+        type="button"
+        disabled={busy}
+        onclick={() => selection && beginRecordingOnSelection(selection)}
+        class="flex h-9 w-full items-center justify-center gap-2 rounded-[9px] bg-rose-500 text-xs font-semibold text-white shadow-[0_6px_18px_rgba(244,63,94,0.35)] transition-all hover:bg-rose-400 active:scale-[0.98] disabled:opacity-50"
+      >
+        <span class="h-2.5 w-2.5 rounded-full bg-white"></span>
+        <span>Record {recordFormat.toUpperCase()}</span>
+      </button>
     </div>
   {/if}
 

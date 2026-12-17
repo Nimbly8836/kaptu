@@ -2,7 +2,7 @@ use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -11,11 +11,13 @@ use image::RgbaImage;
 use image::imageops::{self, FilterType};
 use kaptu_core::{
     DisplayFrameMeta, GifStreamWriter, InputEvent, InputMonitorGuard, NormalizedRect,
-    RecordingCompleteResult, RecordingFormat, RecordingProgress, RecordingSpec,
+    RecordingCompleteResult, RecordingFormat, RecordingProgress, RecordingSpec, ScreenCorner,
     compute_scaled_dimensions,
 };
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
+#[cfg(not(target_os = "linux"))]
+use tauri::{LogicalPosition, Position};
 use tracing::{info, warn};
 
 use crate::capture_flow::cancel_capture;
@@ -23,7 +25,9 @@ use crate::commands::AppState;
 use crate::platform::overlay_handle_for_window;
 #[cfg(not(target_os = "linux"))]
 use crate::platform::span_window_to_display;
-use crate::quick_access;
+
+const RECORD_BAR_WIDTH: f64 = 368.0;
+const RECORD_BAR_HEIGHT: f64 = 58.0;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct InputHudConfigPayload {
@@ -31,6 +35,10 @@ pub struct InputHudConfigPayload {
     pub show_mouse_clicks: bool,
     pub display_x: f64,
     pub display_y: f64,
+    /// Optional hollow dashed border rendered inside the full-screen `input-hud` layer
+    /// (avoids spawning separate windows that tiling WMs like yabai or Hyprland would tile!).
+    pub border_rect: Option<NormalizedRect>,
+    pub border_color: String,
 }
 
 enum RecorderBackendHandle {
@@ -44,16 +52,20 @@ enum RecorderBackendHandle {
 }
 
 pub struct ActiveRecording {
-    pub started_at: Instant,
     pub output_path: PathBuf,
     pub format: RecordingFormat,
     pub width: u32,
     pub height: u32,
     pub encoder_name: String,
+    pub paused: Arc<AtomicBool>,
+    pub elapsed_ms: Arc<AtomicU64>,
     pub show_keystrokes: Arc<AtomicBool>,
     pub show_mouse_clicks: Arc<AtomicBool>,
     pub stop_timer: Arc<AtomicBool>,
+    pub display: DisplayFrameMeta,
+    pub selection: NormalizedRect,
     pub input_guard: Option<Box<dyn InputMonitorGuard>>,
+    pub hint: Option<String>,
     backend: Mutex<Option<RecorderBackendHandle>>,
 }
 
@@ -75,11 +87,15 @@ fn find_executable(candidates: &[&str]) -> Option<PathBuf> {
     None
 }
 
-fn show_input_hud_window(
+/// Show the single full-screen click-through `input-hud` layer (yabai & Hyprland safe!)
+/// rendering the hollow dashed capture/recording border, keystroke pills, and click ripples.
+pub fn show_hud_layer(
     app: &AppHandle,
     display: &DisplayFrameMeta,
     show_keystrokes: bool,
     show_mouse_clicks: bool,
+    border_rect: Option<NormalizedRect>,
+    border_color: &str,
 ) {
     let app_handle = app.clone();
     #[cfg(not(target_os = "linux"))]
@@ -89,6 +105,8 @@ fn show_input_hud_window(
         show_mouse_clicks,
         display_x: display.logical_x,
         display_y: display.logical_y,
+        border_rect,
+        border_color: border_color.to_string(),
     };
 
     let _ = app.run_on_main_thread(move || {
@@ -117,11 +135,11 @@ fn show_input_hud_window(
             let handle = overlay_handle_for_window(&window);
             #[cfg(target_os = "linux")]
             {
-                // Layer::Overlay with KEYBOARD_MODE_NONE so it floats above everything without stealing focus.
                 let _ = state.services.overlay.configure_overlay(&handle);
             }
             #[cfg(not(target_os = "linux"))]
             {
+                // On macOS, NSScreenSaverWindowLevel + Stationary|IgnoresCycle keeps yabai from tiling it!
                 let _ = state.services.overlay.show_overlay(&handle, &display_meta);
                 span_window_to_display(&window, &display_meta);
             }
@@ -132,37 +150,68 @@ fn show_input_hud_window(
     });
 }
 
-fn hide_input_hud_window(app: &AppHandle) {
+/// Hide the unified click-through `input-hud` layer cleanly.
+pub fn hide_hud_layer(app: &AppHandle) {
     let app_handle = app.clone();
     let _ = app.run_on_main_thread(move || {
         if let Some(win) = app_handle.get_webview_window("input-hud") {
+            let state = app_handle.state::<AppState>();
+            let handle = overlay_handle_for_window(&win);
+            let _ = state.services.overlay.hide_overlay(&handle);
             let _ = win.hide();
         }
     });
 }
 
-fn show_record_border(app: &AppHandle, selection: NormalizedRect) {
-    #[cfg(not(target_os = "linux"))]
-    {
-        use tauri::{LogicalPosition, LogicalSize, Position, Size};
+/// Compute a smart initial position for the freely draggable `record-bar`
+/// strictly OUTSIDE `selection` (below -> above -> top-center) so it doesn't cover the recording.
+fn compute_record_bar_position(
+    display: &DisplayFrameMeta,
+    selection: NormalizedRect,
+) -> (f64, f64) {
+    let margin = 18.0;
+    let center_x = selection.x + selection.width * 0.5 - RECORD_BAR_WIDTH * 0.5;
+    let min_x = display.logical_x + margin;
+    let max_x = (display.logical_x + display.logical_width - RECORD_BAR_WIDTH - margin).max(min_x);
+    let x = center_x.clamp(min_x, max_x);
 
-        let app_handle = app.clone();
-        let pad = 4.0;
-        let x = (selection.x - pad).max(0.0);
-        let y = (selection.y - pad).max(0.0);
-        let w = selection.width + pad * 2.0;
-        let h = selection.height + pad * 2.0;
+    let below_y = selection.y + selection.height + 16.0;
+    let max_y = display.logical_y + display.logical_height - RECORD_BAR_HEIGHT - 24.0;
+    let above_y = selection.y - RECORD_BAR_HEIGHT - 16.0;
+    let min_y = display.logical_y + 38.0;
 
-        let _ = app.run_on_main_thread(move || {
-            if let Some(existing) = app_handle.get_webview_window("scroll-frame") {
-                let _ = existing.close();
-            }
-            if let Ok(win) = WebviewWindowBuilder::new(
+    let y = if below_y <= max_y {
+        below_y
+    } else if above_y >= min_y {
+        above_y
+    } else {
+        min_y
+    };
+
+    (x, y)
+}
+
+fn show_record_bar_window(
+    app: &AppHandle,
+    display: &DisplayFrameMeta,
+    selection: NormalizedRect,
+    progress: &RecordingProgress,
+) {
+    let app_handle = app.clone();
+    let (bar_x, bar_y) = compute_record_bar_position(display, selection);
+    let progress_payload = progress.clone();
+
+    let _ = app.run_on_main_thread(move || {
+        let win = if let Some(existing) = app_handle.get_webview_window("record-bar") {
+            Some(existing)
+        } else {
+            WebviewWindowBuilder::new(
                 &app_handle,
-                "scroll-frame",
-                WebviewUrl::App("index.html?view=scroll-frame".into()),
+                "record-bar",
+                WebviewUrl::App("index.html?view=record-bar".into()),
             )
-            .title("Kaptu Record Frame")
+            .title("Kaptu Recording")
+            .inner_size(RECORD_BAR_WIDTH, RECORD_BAR_HEIGHT)
             .decorations(false)
             .transparent(true)
             .shadow(false)
@@ -171,37 +220,72 @@ fn show_record_border(app: &AppHandle, selection: NormalizedRect) {
             .focused(false)
             .skip_taskbar(true)
             .build()
+            .ok()
+        };
+
+        if let Some(window) = win {
+            let state = app_handle.state::<AppState>();
+            let handle = overlay_handle_for_window(&window);
+            // On macOS, NSStatusWindowLevel + Stationary prevents yabai from tiling the floating pill;
+            // on Linux, Layer::Top anchors it neatly without Hyprland tiling.
+            let _ = state.services.overlay.configure_floating_panel(
+                &handle,
+                ScreenCorner::TopRight,
+                24,
+                24,
+            );
+            #[cfg(not(target_os = "linux"))]
             {
-                let _ = win.set_ignore_cursor_events(true);
-                let _ = win.set_position(Position::Logical(LogicalPosition::new(x, y)));
-                let _ = win.set_size(Size::Logical(LogicalSize::new(w, h)));
-                let _ = win.show();
+                let _ = window.set_position(Position::Logical(LogicalPosition::new(bar_x, bar_y)));
             }
-        });
-    }
-
-    #[cfg(target_os = "linux")]
-    {
-        let _ = (app, selection);
-    }
-}
-
-fn close_record_border(app: &AppHandle) {
-    let app_handle = app.clone();
-    let _ = app.run_on_main_thread(move || {
-        if let Some(win) = app_handle.get_webview_window("scroll-frame") {
-            let _ = win.close();
+            #[cfg(target_os = "linux")]
+            {
+                let _ = (bar_x, bar_y);
+            }
+            let _ = window.emit("kaptu://recording-progress", &progress_payload);
+            let _ = window.show();
         }
     });
 }
 
-/// Start an interactive Screen Recording (MP4 or GIF) with optional Keystroke & Mouse Click HUD.
+fn emit_record_bar_progress(app: &AppHandle, progress: Option<&RecordingProgress>) {
+    let app_handle = app.clone();
+    let payload = progress.cloned();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(window) = app_handle.get_webview_window("record-bar") {
+            let _ = window.emit("kaptu://recording-progress", &payload);
+            if payload.is_none() {
+                let _ = window.hide();
+            }
+        }
+    });
+}
+
+/// Read current recording progress (called by `RecordBarView` on mount).
+pub fn current_recording_progress(state: &AppState) -> Option<RecordingProgress> {
+    let guard = state.active_recording.read().ok()?;
+    let active = guard.as_ref()?;
+    Some(RecordingProgress {
+        active: true,
+        paused: active.paused.load(Ordering::Relaxed),
+        elapsed_ms: active.elapsed_ms.load(Ordering::Relaxed),
+        width: active.width,
+        height: active.height,
+        format: active.format,
+        show_keystrokes: active.show_keystrokes.load(Ordering::Relaxed),
+        show_mouse_clicks: active.show_mouse_clicks.load(Ordering::Relaxed),
+        encoder: active.encoder_name.clone(),
+        hint: active.hint.clone(),
+    })
+}
+
+/// Start an interactive Screen Recording (MP4 or GIF) with optional Audio, Pause/Resume,
+/// Keystroke & Mouse Click HUD, and a freely draggable floating control pill.
 pub fn start_recording(app: &AppHandle, spec: RecordingSpec) -> Result<RecordingProgress, String> {
     if spec.selection.width < 16.0 || spec.selection.height < 16.0 {
         return Err("recording region is too small".to_string());
     }
 
-    // Stop any previous recording cleanly first.
     if app
         .state::<AppState>()
         .active_recording
@@ -212,7 +296,7 @@ pub fn start_recording(app: &AppHandle, spec: RecordingSpec) -> Result<Recording
     }
 
     cancel_capture(app)?;
-    std::thread::sleep(Duration::from_millis(90));
+    std::thread::sleep(Duration::from_millis(110));
 
     let state = app.state::<AppState>();
     let displays = state
@@ -237,18 +321,32 @@ pub fn start_recording(app: &AppHandle, spec: RecordingSpec) -> Result<Recording
 
     let show_keys = Arc::new(AtomicBool::new(spec.show_keystrokes));
     let show_clicks = Arc::new(AtomicBool::new(spec.show_mouse_clicks));
+    let paused = Arc::new(AtomicBool::new(false));
+    let elapsed_ms = Arc::new(AtomicU64::new(0));
     let mut hud_hint: Option<String> = None;
 
-    // Start global passive InputMonitor if either keystrokes or mouse clicks are enabled.
+    // Single yabai/Hyprland-safe click-through overlay renders the dashed border + keystrokes + clicks.
+    show_hud_layer(
+        app,
+        &target,
+        spec.show_keystrokes,
+        spec.show_mouse_clicks,
+        Some(spec.selection),
+        "#f43f5e",
+    );
+
     let input_guard = if spec.show_keystrokes || spec.show_mouse_clicks {
-        show_input_hud_window(app, &target, spec.show_keystrokes, spec.show_mouse_clicks);
         let app_ev = app.clone();
         let keys_flag = show_keys.clone();
         let clicks_flag = show_clicks.clone();
+        let paused_flag = paused.clone();
         match state
             .services
             .input
             .start(Arc::new(move |event: InputEvent| {
+                if paused_flag.load(Ordering::Relaxed) {
+                    return;
+                }
                 let allow = match &event {
                     InputEvent::KeyDown { .. } => keys_flag.load(Ordering::Relaxed),
                     InputEvent::MouseClick { .. } => clicks_flag.load(Ordering::Relaxed),
@@ -268,8 +366,6 @@ pub fn start_recording(app: &AppHandle, spec: RecordingSpec) -> Result<Recording
         None
     };
 
-    show_record_border(app, spec.selection);
-
     let phys_rect = spec
         .selection
         .to_physical_in_display(&target)
@@ -284,13 +380,14 @@ pub fn start_recording(app: &AppHandle, spec: RecordingSpec) -> Result<Recording
             phys_rect.height,
             &spec,
             &config,
+            paused.clone(),
         )?;
 
     let stop_timer = Arc::new(AtomicBool::new(false));
-    let started_at = Instant::now();
 
     let initial_progress = RecordingProgress {
         active: true,
+        paused: false,
         elapsed_ms: 0,
         width: out_w,
         height: out_h,
@@ -303,35 +400,49 @@ pub fn start_recording(app: &AppHandle, spec: RecordingSpec) -> Result<Recording
 
     if let Ok(mut guard) = state.active_recording.write() {
         *guard = Some(ActiveRecording {
-            started_at,
             output_path,
             format: actual_format,
             width: out_w,
             height: out_h,
             encoder_name: encoder_name.clone(),
+            paused: paused.clone(),
+            elapsed_ms: elapsed_ms.clone(),
             show_keystrokes: show_keys.clone(),
             show_mouse_clicks: show_clicks.clone(),
             stop_timer: stop_timer.clone(),
+            display: target.clone(),
+            selection: spec.selection,
             input_guard,
+            hint: hud_hint.clone(),
             backend: Mutex::new(Some(backend_handle)),
         });
     }
 
-    quick_access::set_recording_progress(app, Some(initial_progress.clone()));
+    show_record_bar_window(app, &target, spec.selection, &initial_progress);
 
-    // Timer thread updating elapsed MM:SS in Quick Access every 250ms.
+    // Timer thread tracks active (unpaused) elapsed milliseconds cleanly.
     let app_timer = app.clone();
     std::thread::Builder::new()
         .name("kaptu-record-timer".to_string())
         .spawn(move || {
+            let mut last_tick = Instant::now();
             while !stop_timer.load(Ordering::SeqCst) {
-                std::thread::sleep(Duration::from_millis(250));
+                std::thread::sleep(Duration::from_millis(200));
                 if stop_timer.load(Ordering::SeqCst) {
                     break;
                 }
+                let now = Instant::now();
+                let is_paused = paused.load(Ordering::Relaxed);
+                if !is_paused {
+                    let delta = now.duration_since(last_tick).as_millis() as u64;
+                    elapsed_ms.fetch_add(delta, Ordering::Relaxed);
+                }
+                last_tick = now;
+
                 let progress = RecordingProgress {
                     active: true,
-                    elapsed_ms: started_at.elapsed().as_millis() as u64,
+                    paused: is_paused,
+                    elapsed_ms: elapsed_ms.load(Ordering::Relaxed),
                     width: out_w,
                     height: out_h,
                     format: actual_format,
@@ -340,7 +451,7 @@ pub fn start_recording(app: &AppHandle, spec: RecordingSpec) -> Result<Recording
                     encoder: encoder_name.clone(),
                     hint: hud_hint.clone(),
                 };
-                quick_access::set_recording_progress(&app_timer, Some(progress));
+                emit_record_bar_progress(&app_timer, Some(&progress));
             }
         })
         .ok();
@@ -349,6 +460,8 @@ pub fn start_recording(app: &AppHandle, spec: RecordingSpec) -> Result<Recording
         width = out_w,
         height = out_h,
         ?actual_format,
+        mic = spec.record_microphone,
+        system_audio = spec.record_system_audio,
         "started screen recording"
     );
     Ok(initial_progress)
@@ -363,6 +476,7 @@ fn spawn_recorder_backend(
     phys_h: u32,
     spec: &RecordingSpec,
     config: &kaptu_core::KaptuConfig,
+    paused: Arc<AtomicBool>,
 ) -> Result<
     (
         RecordingFormat,
@@ -387,46 +501,54 @@ fn spawn_recorder_backend(
             );
             let out_path = config.next_output_path("mp4");
 
-            if let Some(bin) = find_executable(&["wl-screenrec"])
-                && let Ok(child) = Command::new(bin)
-                    .args(["-g", &geom, "-f"])
-                    .arg(&out_path)
+            if let Some(bin) = find_executable(&["wl-screenrec"]) {
+                let mut cmd = Command::new(bin);
+                cmd.args(["-g", &geom, "-f"]).arg(&out_path);
+                if spec.record_microphone || spec.record_system_audio {
+                    cmd.arg("--audio");
+                }
+                if let Ok(child) = cmd
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
                     .spawn()
-            {
-                return Ok((
-                    RecordingFormat::Mp4,
-                    out_path,
-                    phys_w,
-                    phys_h,
-                    "wl-screenrec (GPU)".to_string(),
-                    RecorderBackendHandle::ExternalProcess { child },
-                ));
+                {
+                    return Ok((
+                        RecordingFormat::Mp4,
+                        out_path,
+                        phys_w,
+                        phys_h,
+                        "wl-screenrec (GPU)".to_string(),
+                        RecorderBackendHandle::ExternalProcess { child },
+                    ));
+                }
             }
 
-            if let Some(bin) = find_executable(&["wf-recorder"])
-                && let Ok(child) = Command::new(bin)
-                    .args(["-g", &geom, "-f"])
-                    .arg(&out_path)
+            if let Some(bin) = find_executable(&["wf-recorder"]) {
+                let mut cmd = Command::new(bin);
+                cmd.args(["-g", &geom, "-f"]).arg(&out_path);
+                if spec.record_microphone || spec.record_system_audio {
+                    cmd.arg("-a");
+                }
+                if let Ok(child) = cmd
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
                     .spawn()
-            {
-                return Ok((
-                    RecordingFormat::Mp4,
-                    out_path,
-                    phys_w,
-                    phys_h,
-                    "wf-recorder".to_string(),
-                    RecorderBackendHandle::ExternalProcess { child },
-                ));
+                {
+                    return Ok((
+                        RecordingFormat::Mp4,
+                        out_path,
+                        phys_w,
+                        phys_h,
+                        "wf-recorder".to_string(),
+                        RecorderBackendHandle::ExternalProcess { child },
+                    ));
+                }
             }
         }
 
-        // 2. External system `ffmpeg` CLI pipe (never statically linked — license-safe)
+        // 2. External system `ffmpeg` CLI pipe (never statically linked — license-safe, supports true Pause/Resume!)
         let ffmpeg_candidates: &[&str] = &[
             "ffmpeg",
             "/opt/homebrew/bin/ffmpeg",
@@ -442,6 +564,7 @@ fn spawn_recorder_backend(
             let app_loop = app.clone();
             let display_id = target.id.clone();
             let out_path_thread = out_path.clone();
+            let want_mic = spec.record_microphone;
 
             let join = std::thread::Builder::new()
                 .name("kaptu-ffmpeg-pipe".to_string())
@@ -454,28 +577,52 @@ fn spawn_recorder_backend(
                     #[cfg(not(target_os = "macos"))]
                     let codec_args = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "22"];
 
-                    let mut cmd = Command::new(&ffmpeg_bin);
-                    cmd.args([
-                        "-y",
-                        "-f",
-                        "rawvideo",
-                        "-pixel_format",
-                        "rgba",
-                        "-video_size",
-                        &size_arg,
-                        "-framerate",
-                        &fps_arg,
-                        "-i",
-                        "pipe:0",
-                    ])
-                    .args(codec_args)
-                    .args(["-pix_fmt", "yuv420p", "-movflags", "+faststart"])
-                    .arg(&out_path_thread)
-                    .stdin(Stdio::piped())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null());
+                    let spawn_ffmpeg = |with_mic: bool| -> Option<Child> {
+                        let mut cmd = Command::new(&ffmpeg_bin);
+                        cmd.args([
+                            "-y",
+                            "-f",
+                            "rawvideo",
+                            "-pixel_format",
+                            "rgba",
+                            "-video_size",
+                            &size_arg,
+                            "-framerate",
+                            &fps_arg,
+                            "-i",
+                            "pipe:0",
+                        ]);
+                        if with_mic {
+                            #[cfg(target_os = "macos")]
+                            cmd.args([
+                                "-f",
+                                "avfoundation",
+                                "-i",
+                                ":0",
+                                "-c:a",
+                                "aac",
+                                "-shortest",
+                            ]);
+                            #[cfg(target_os = "linux")]
+                            cmd.args(["-f", "pulse", "-i", "default", "-c:a", "aac", "-shortest"]);
+                        }
+                        cmd.args(codec_args)
+                            .args(["-pix_fmt", "yuv420p", "-movflags", "+faststart"])
+                            .arg(&out_path_thread)
+                            .stdin(Stdio::piped())
+                            .stdout(Stdio::null())
+                            .stderr(Stdio::null())
+                            .spawn()
+                            .ok()
+                    };
 
-                    let Ok(mut child) = cmd.spawn() else {
+                    let mut child = if want_mic {
+                        spawn_ffmpeg(true).or_else(|| spawn_ffmpeg(false))
+                    } else {
+                        spawn_ffmpeg(false)
+                    };
+
+                    let Some(mut child) = child.take() else {
                         warn!("failed to spawn external ffmpeg process");
                         return;
                     };
@@ -486,6 +633,10 @@ fn spawn_recorder_backend(
 
                     let frame_interval = Duration::from_millis((1000 / u64::from(fps)).max(16));
                     while !stop_loop.load(Ordering::SeqCst) {
+                        if paused.load(Ordering::Relaxed) {
+                            std::thread::sleep(Duration::from_millis(60));
+                            continue;
+                        }
                         let tick = Instant::now();
                         let state = app_loop.state::<AppState>();
                         if let Ok(frame) = state.services.capture.capture_display(&display_id)
@@ -520,7 +671,11 @@ fn spawn_recorder_backend(
                 out_path,
                 enc_w,
                 enc_h,
-                "ffmpeg (MP4)".to_string(),
+                if want_mic {
+                    "ffmpeg (MP4 + Mic)".to_string()
+                } else {
+                    "ffmpeg (MP4)".to_string()
+                },
                 RecorderBackendHandle::FrameLoop {
                     stop_flag,
                     join: Some(join),
@@ -539,8 +694,12 @@ fn spawn_recorder_backend(
                 selection.width.round().max(2.0) as u32,
                 selection.height.round().max(2.0) as u32
             );
-            if let Ok(child) = Command::new("/usr/sbin/screencapture")
-                .args(["-v", "-x", "-R", &rect_arg])
+            let mut cmd = Command::new("/usr/sbin/screencapture");
+            cmd.args(["-v", "-x", "-R", &rect_arg]);
+            if spec.record_microphone {
+                cmd.arg("-g");
+            }
+            if let Ok(child) = cmd
                 .arg(&out_path)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -559,7 +718,7 @@ fn spawn_recorder_backend(
         }
     }
 
-    // Pure-Rust MIT animated GIF encoder (works out-of-the-box on macOS, Linux, and Windows!).
+    // Pure-Rust MIT animated GIF encoder (supports seamless Pause/Resume on all 3 OSes!).
     let out_path = config.next_output_path("gif");
     let fps = spec.fps.clamp(6, 15);
     let mut writer =
@@ -576,6 +735,10 @@ fn spawn_recorder_backend(
         .spawn(move || {
             let interval = Duration::from_millis((1000 / u64::from(fps)).max(50));
             while !stop_loop.load(Ordering::SeqCst) {
+                if paused.load(Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(60));
+                    continue;
+                }
                 let tick = Instant::now();
                 let state = app_loop.state::<AppState>();
                 if let Ok(frame) = state.services.capture.capture_display(&display_id)
@@ -605,6 +768,56 @@ fn spawn_recorder_backend(
     ))
 }
 
+/// Pause or resume the active screen recording.
+pub fn toggle_recording_pause(app: &AppHandle) -> Result<bool, String> {
+    let state = app.state::<AppState>();
+    let guard = state
+        .active_recording
+        .read()
+        .map_err(|_| "failed to lock active recording".to_string())?;
+    let active = guard
+        .as_ref()
+        .ok_or_else(|| "no active screen recording".to_string())?;
+
+    let next_paused = !active.paused.load(Ordering::SeqCst);
+    active.paused.store(next_paused, Ordering::SeqCst);
+
+    #[cfg(unix)]
+    if let Ok(backend_guard) = active.backend.lock()
+        && let Some(RecorderBackendHandle::ExternalProcess { child }) = backend_guard.as_ref()
+    {
+        let sig = if next_paused { "-STOP" } else { "-CONT" };
+        let pid = child.id().to_string();
+        let _ = Command::new("kill").args([sig, &pid]).status();
+    }
+
+    let progress = RecordingProgress {
+        active: true,
+        paused: next_paused,
+        elapsed_ms: active.elapsed_ms.load(Ordering::Relaxed),
+        width: active.width,
+        height: active.height,
+        format: active.format,
+        show_keystrokes: active.show_keystrokes.load(Ordering::Relaxed),
+        show_mouse_clicks: active.show_mouse_clicks.load(Ordering::Relaxed),
+        encoder: active.encoder_name.clone(),
+        hint: active.hint.clone(),
+    };
+    emit_record_bar_progress(app, Some(&progress));
+
+    // Update border color cleanly (amber when paused, rose when actively recording).
+    show_hud_layer(
+        app,
+        &active.display,
+        active.show_keystrokes.load(Ordering::Relaxed),
+        active.show_mouse_clicks.load(Ordering::Relaxed),
+        Some(active.selection),
+        if next_paused { "#fbbf24" } else { "#f43f5e" },
+    );
+
+    Ok(next_paused)
+}
+
 /// Toggle live keystroke/mouse-click visibility while a recording is running.
 pub fn toggle_recording_hud(
     app: &AppHandle,
@@ -624,8 +837,14 @@ pub fn toggle_recording_hud(
         let payload = InputHudConfigPayload {
             show_keystrokes: active.show_keystrokes.load(Ordering::Relaxed),
             show_mouse_clicks: active.show_mouse_clicks.load(Ordering::Relaxed),
-            display_x: 0.0,
-            display_y: 0.0,
+            display_x: active.display.logical_x,
+            display_y: active.display.logical_y,
+            border_rect: Some(active.selection),
+            border_color: if active.paused.load(Ordering::Relaxed) {
+                "#fbbf24".to_string()
+            } else {
+                "#f43f5e".to_string()
+            },
         };
         if let Some(win) = app.get_webview_window("input-hud") {
             let _ = win.emit("kaptu://input-hud-config", &payload);
@@ -634,11 +853,10 @@ pub fn toggle_recording_hud(
 }
 
 /// Stop the active screen recording, finalize the MP4/MOV/GIF file cleanly,
-/// hide the Input HUD, and copy the saved path to the clipboard.
+/// hide the Input HUD & draggable record bar, and copy the saved path to clipboard.
 pub fn stop_recording(app: &AppHandle) -> Result<RecordingCompleteResult, String> {
-    close_record_border(app);
-    hide_input_hud_window(app);
-    quick_access::set_recording_progress(app, None);
+    hide_hud_layer(app);
+    emit_record_bar_progress(app, None);
 
     let state = app.state::<AppState>();
     let active = state
@@ -649,19 +867,21 @@ pub fn stop_recording(app: &AppHandle) -> Result<RecordingCompleteResult, String
         .ok_or_else(|| "no active screen recording".to_string())?;
 
     active.stop_timer.store(true, Ordering::SeqCst);
+    active.paused.store(false, Ordering::SeqCst);
     drop(active.input_guard);
 
-    let duration_ms = active.started_at.elapsed().as_millis() as u64;
+    let duration_ms = active.elapsed_ms.load(Ordering::Relaxed);
 
     if let Ok(mut backend_guard) = active.backend.lock()
         && let Some(backend) = backend_guard.take()
     {
         match backend {
             RecorderBackendHandle::ExternalProcess { mut child } => {
-                // Send SIGINT on Unix so MP4/MOV moov atoms finalize cleanly before exit.
                 #[cfg(unix)]
                 {
                     let pid = child.id().to_string();
+                    // Ensure paused external process resumes before SIGINT so MP4/MOV finalizes cleanly.
+                    let _ = Command::new("kill").args(["-CONT", &pid]).status();
                     let _ = Command::new("kill").args(["-INT", &pid]).status();
                 }
                 #[cfg(not(unix))]

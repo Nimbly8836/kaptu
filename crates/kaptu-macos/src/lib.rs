@@ -282,10 +282,13 @@ impl MacOsOverlaySurface {
 impl OverlaySurface for MacOsOverlaySurface {
     fn configure_overlay(&self, handle: &OverlayHandle) -> Result<()> {
         let win = Self::ns_window(handle)?;
-        // Above both Menu Bar (24) and Dock (20), eliminating Dock reflection/ghosting.
+        // Above both Menu Bar (24) and Dock (20), locked immovable so neither macOS
+        // Mission Control nor yabai can ever move or tile the overlay scrim.
         win.setLevel(objc2_app_kit::NSScreenSaverWindowLevel);
         win.setCollectionBehavior(Self::overlay_collection_behavior());
         win.setHasShadow(false);
+        win.setMovable(false);
+        win.setMovableByWindowBackground(false);
         Ok(())
     }
 
@@ -296,6 +299,8 @@ impl OverlaySurface for MacOsOverlaySurface {
         win.setLevel(objc2_app_kit::NSScreenSaverWindowLevel);
         win.setCollectionBehavior(Self::overlay_collection_behavior());
         win.setHasShadow(false);
+        win.setMovable(false);
+        win.setMovableByWindowBackground(false);
 
         // Convert top-left CoreGraphics display origin to bottom-left AppKit screen frame.
         let primary_h = Self::primary_screen_height();

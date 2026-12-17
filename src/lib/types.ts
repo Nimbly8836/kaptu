@@ -58,10 +58,13 @@ export interface RecordingSpec {
   fps: number;
   show_keystrokes: boolean;
   show_mouse_clicks: boolean;
+  record_microphone: boolean;
+  record_system_audio: boolean;
 }
 
 export interface RecordingProgress {
   active: boolean;
+  paused: boolean;
   elapsed_ms: number;
   width: number;
   height: number;

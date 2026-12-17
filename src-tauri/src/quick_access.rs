@@ -2,7 +2,7 @@ use std::fs;
 use std::sync::RwLock;
 
 use chrono::Utc;
-use kaptu_core::{QuickAccessItem, RecordingProgress};
+use kaptu_core::QuickAccessItem;
 use tauri::{AppHandle, Emitter, LogicalSize, Manager, Size, WebviewUrl, WebviewWindowBuilder};
 use tracing::{info, warn};
 use uuid::Uuid;
@@ -213,56 +213,6 @@ pub fn set_scroll_progress(app: &AppHandle, progress: Option<ScrollProgress>) {
                 QUICK_ACCESS_CARD_HEIGHT + 92.0
             } else {
                 92.0
-            };
-            let _ = window.set_size(Size::Logical(LogicalSize::new(width, height)));
-            position_corner_window(
-                &window,
-                place.corner,
-                width,
-                height,
-                f64::from(place.margin_x),
-                f64::from(place.margin_y),
-            );
-            let _ = window.show();
-        } else if !has_card {
-            let _ = window.hide();
-        } else {
-            let _ = window.set_size(Size::Logical(LogicalSize::new(
-                QUICK_ACCESS_WIDTH,
-                QUICK_ACCESS_CARD_HEIGHT,
-            )));
-            position_corner_window(
-                &window,
-                place.corner,
-                QUICK_ACCESS_WIDTH,
-                QUICK_ACCESS_CARD_HEIGHT,
-                f64::from(place.margin_x),
-                f64::from(place.margin_y),
-            );
-        }
-    });
-}
-
-/// Show or hide the live Screen Recording control bar inside the corner floating panel.
-pub fn set_recording_progress(app: &AppHandle, progress: Option<RecordingProgress>) {
-    let state = app.state::<AppState>();
-    let has_card = state.quick_access.has_item();
-    let place = placement_from_state(&state);
-    let app_handle = app.clone();
-
-    let _ = app.run_on_main_thread(move || {
-        let Some(window) = app_handle.get_webview_window("quick-access") else {
-            return;
-        };
-        let _ = window.emit("kaptu://recording-progress", &progress);
-        let _ = window.set_always_on_top(place.always_on_top);
-
-        if progress.is_some() {
-            let width = 296.0;
-            let height = if has_card {
-                QUICK_ACCESS_CARD_HEIGHT + 96.0
-            } else {
-                96.0
             };
             let _ = window.set_size(Size::Logical(LogicalSize::new(width, height)));
             position_corner_window(

@@ -3,7 +3,7 @@
   import { fade, fly } from "svelte/transition";
   import { listen } from "@tauri-apps/api/event";
   import { getUiPlatformInfo } from "../lib/ipc";
-  import type { InputEvent, ModifierStyle, MouseButton } from "../lib/types";
+  import type { InputEvent, ModifierStyle, MouseButton, NormalizedRect } from "../lib/types";
 
   interface KeyBubble {
     id: number;
@@ -24,12 +24,16 @@
     show_mouse_clicks: boolean;
     display_x: number;
     display_y: number;
+    border_rect: NormalizedRect | null;
+    border_color: string;
   }
 
   let modifierStyle = $state<ModifierStyle>("ctrl");
   let showKeystrokes = $state(true);
   let showMouseClicks = $state(true);
   let displayOrigin = $state({ x: 0, y: 0 });
+  let borderRect = $state<NormalizedRect | null>(null);
+  let borderColor = $state("#f43f5e");
 
   let keyBubbles = $state<KeyBubble[]>([]);
   let ripples = $state<ClickRipple[]>([]);
@@ -133,9 +137,9 @@
         unlistenConfig = await listen<HudConfig>("kaptu://input-hud-config", (event) => {
           showKeystrokes = event.payload.show_keystrokes;
           showMouseClicks = event.payload.show_mouse_clicks;
-          if (event.payload.display_x !== 0 || event.payload.display_y !== 0) {
-            displayOrigin = { x: event.payload.display_x, y: event.payload.display_y };
-          }
+          displayOrigin = { x: event.payload.display_x, y: event.payload.display_y };
+          borderRect = event.payload.border_rect;
+          borderColor = event.payload.border_color || "#f43f5e";
         });
 
         unlistenEvents = await listen<InputEvent>("kaptu://input-event", (event) => {
@@ -159,6 +163,19 @@
 </script>
 
 <main class="pointer-events-none relative h-full w-full overflow-hidden">
+  <!-- Hollow Dashed Capture/Recording Border (drawn 4px OUTSIDE selection, yabai/Hyprland safe) -->
+  {#if borderRect && borderRect.width > 0 && borderRect.height > 0}
+    {@const pad = 4}
+    {@const bx = borderRect.x - displayOrigin.x - pad}
+    {@const by = borderRect.y - displayOrigin.y - pad}
+    {@const bw = borderRect.width + pad * 2}
+    {@const bh = borderRect.height + pad * 2}
+    <div
+      style="left: {Math.round(bx)}px; top: {Math.round(by)}px; width: {Math.round(bw)}px; height: {Math.round(bh)}px; border-color: {borderColor};"
+      class="pointer-events-none fixed rounded-[6px] border-2 border-dashed shadow-[0_0_14px_rgba(0,0,0,0.45)]"
+    ></div>
+  {/if}
+
   <!-- Animated Mouse Click Ripples -->
   {#each ripples as r (r.id)}
     {@const color = rippleColor(r.button)}

@@ -11,7 +11,7 @@ use tracing::{info, warn};
 
 use crate::capture_flow::{CaptureCompleteResult, cancel_capture};
 use crate::commands::AppState;
-use crate::{gallery, quick_access};
+use crate::{gallery, quick_access, record_flow};
 
 /// Live progress snapshot emitted to the floating Quick Access control bar while scrolling.
 #[derive(Debug, Clone, Serialize)]
@@ -28,62 +28,17 @@ pub struct ActiveScroll {
     pub stitcher: Arc<Mutex<ScrollStitcher>>,
 }
 
-/// Show a click-through hollow border frame slightly outside `selection` on macOS/Windows
-/// so the user sees the exact scroll box without blocking mouse scrolling or baking the border.
-fn show_scroll_frame_window(app: &AppHandle, selection: NormalizedRect) {
-    #[cfg(not(target_os = "linux"))]
-    {
-        use tauri::{
-            LogicalPosition, LogicalSize, Position, Size, WebviewUrl, WebviewWindowBuilder,
-        };
-
-        let app_handle = app.clone();
-        let pad = 4.0;
-        let x = (selection.x - pad).max(0.0);
-        let y = (selection.y - pad).max(0.0);
-        let w = selection.width + pad * 2.0;
-        let h = selection.height + pad * 2.0;
-
-        let _ = app.run_on_main_thread(move || {
-            if let Some(existing) = app_handle.get_webview_window("scroll-frame") {
-                let _ = existing.close();
-            }
-            if let Ok(win) = WebviewWindowBuilder::new(
-                &app_handle,
-                "scroll-frame",
-                WebviewUrl::App("index.html?view=scroll-frame".into()),
-            )
-            .title("Kaptu Scroll Frame")
-            .decorations(false)
-            .transparent(true)
-            .shadow(false)
-            .always_on_top(true)
-            .resizable(false)
-            .focused(false)
-            .skip_taskbar(true)
-            .build()
-            {
-                let _ = win.set_ignore_cursor_events(true);
-                let _ = win.set_position(Position::Logical(LogicalPosition::new(x, y)));
-                let _ = win.set_size(Size::Logical(LogicalSize::new(w, h)));
-                let _ = win.show();
-            }
-        });
-    }
-
-    #[cfg(target_os = "linux")]
-    {
-        let _ = (app, selection);
-    }
+/// Show the scrolling capture dashed border inside the single yabai/Hyprland-safe `input-hud` layer.
+fn show_scroll_frame_window(
+    app: &AppHandle,
+    display: &kaptu_core::DisplayFrameMeta,
+    selection: NormalizedRect,
+) {
+    record_flow::show_hud_layer(app, display, false, false, Some(selection), "#38bdf8");
 }
 
 fn close_scroll_frame_window(app: &AppHandle) {
-    let app_handle = app.clone();
-    let _ = app.run_on_main_thread(move || {
-        if let Some(win) = app_handle.get_webview_window("scroll-frame") {
-            let _ = win.close();
-        }
-    });
+    record_flow::hide_hud_layer(app);
 }
 
 /// Begin an interactive Scrolling Capture over `selection`.
@@ -149,7 +104,7 @@ pub fn start_scrolling_capture(
         });
     }
 
-    show_scroll_frame_window(app, selection);
+    show_scroll_frame_window(app, &target, selection);
     quick_access::set_scroll_progress(app, Some(initial.clone()));
 
     let app_handle = app.clone();

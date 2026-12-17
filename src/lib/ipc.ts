@@ -351,6 +351,16 @@ export async function stopRecording(): Promise<RecordingCompleteResult> {
   return invoke<RecordingCompleteResult>("stop_recording");
 }
 
+export async function toggleRecordingPause(): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  return invoke<boolean>("toggle_recording_pause");
+}
+
+export async function getRecordingProgress(): Promise<RecordingProgress | null> {
+  if (!isTauriRuntime()) return null;
+  return invoke<RecordingProgress | null>("get_recording_progress");
+}
+
 export async function toggleRecordingHud(options: {
   showKeystrokes?: boolean;
   showMouseClicks?: boolean;

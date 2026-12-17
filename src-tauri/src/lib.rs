@@ -26,10 +26,10 @@ use crate::commands::{
     editor_export_pin, editor_export_save, finish_scrolling_capture, freeze_active_capture,
     gallery_copy, gallery_delete, gallery_list, gallery_open_editor, gallery_open_pin,
     gallery_pack_zip, gallery_refresh, gallery_save, gallery_stitch_collage, get_active_session,
-    get_config, get_ui_platform_info, open_gallery, overlay_ready, quick_access_copy,
-    quick_access_dismiss, quick_access_list, quick_access_open_editor, quick_access_open_pin,
-    quick_access_save, save_config, start_recording, start_scrolling_capture, stop_recording,
-    toggle_recording_hud,
+    get_config, get_recording_progress, get_ui_platform_info, open_gallery, overlay_ready,
+    quick_access_copy, quick_access_dismiss, quick_access_list, quick_access_open_editor,
+    quick_access_open_pin, quick_access_save, save_config, start_recording,
+    start_scrolling_capture, stop_recording, toggle_recording_hud, toggle_recording_pause,
 };
 use crate::gallery::prewarm_gallery_window;
 use crate::ipc_server::{spawn_ipc_listener, try_send_action_to_running_instance};
@@ -210,6 +210,8 @@ pub fn run_with_launch_mode(mode: LaunchMode) {
             cancel_scrolling_capture,
             start_recording,
             stop_recording,
+            toggle_recording_pause,
+            get_recording_progress,
             toggle_recording_hud,
         ]);
 
