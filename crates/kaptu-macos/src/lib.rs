@@ -308,11 +308,17 @@ impl OverlaySurface for MacOsOverlaySurface {
             NSPoint::new(display.logical_x, origin_y),
             NSSize::new(display.logical_width, display.logical_height),
         );
+        win.setAlphaValue(1.0);
         win.setFrame_display(frame, true);
         Ok(())
     }
 
-    fn hide_overlay(&self, _handle: &OverlayHandle) -> Result<()> {
+    fn hide_overlay(&self, handle: &OverlayHandle) -> Result<()> {
+        let win = Self::ns_window(handle)?;
+        // Instant zero-animation hide so WindowServer never leaves a fading overlay tint
+        // in the immediately captured screenshot.
+        win.setAlphaValue(0.0);
+        win.orderOut(None);
         Ok(())
     }
 

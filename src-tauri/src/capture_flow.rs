@@ -89,6 +89,27 @@ pub fn hide_overlay_window(app: &AppHandle) {
     });
 }
 
+/// Synchronously wait for the main thread to hide/orderOut the overlay window
+/// before grabbing live pixels so the overlay scrim is NEVER baked into the capture.
+pub fn hide_overlay_window_sync(app: &AppHandle) {
+    let (tx, rx) = std::sync::mpsc::sync_channel::<()>(1);
+    let app_handle = app.clone();
+    if app
+        .run_on_main_thread(move || {
+            if let Some(window) = app_handle.get_webview_window("overlay") {
+                let state = app_handle.state::<AppState>();
+                let handle = overlay_handle_for_window(&window);
+                let _ = state.services.overlay.hide_overlay(&handle);
+                let _ = window.hide();
+            }
+            let _ = tx.send(());
+        })
+        .is_ok()
+    {
+        let _ = rx.recv_timeout(Duration::from_millis(250));
+    }
+}
+
 /// Reveal the overlay once the frontend has painted the frozen frame onto Canvas 2D
 /// (eliminating the brief transparent/scrim flicker on trigger).
 pub fn reveal_overlay_for_session(app: &AppHandle, session_id: Uuid) {
@@ -251,9 +272,9 @@ pub fn freeze_active_capture(app: &AppHandle) -> Result<CaptureSession, String> 
         active.session.clone()
     };
 
-    // Hide briefly so the overlay scrim is not baked into the frozen snapshot.
-    hide_overlay_window(app);
-    std::thread::sleep(Duration::from_millis(75));
+    // Hide synchronously so the overlay scrim is completely unmapped before freezing.
+    hide_overlay_window_sync(app);
+    std::thread::sleep(Duration::from_millis(120));
 
     let frame = state
         .services
@@ -508,8 +529,6 @@ pub fn confirm_capture(
     open_editor: bool,
     open_pin: bool,
 ) -> Result<CaptureCompleteResult, String> {
-    hide_overlay_window(app);
-
     let state = app.state::<AppState>();
 
     let active = state
@@ -521,6 +540,13 @@ pub fn confirm_capture(
 
     state.frames.remove(&active.session.session_id.to_string());
 
+    if active.frame.is_none() {
+        // Wait synchronously for the overlay to orderOut + compositor to flush before live capture.
+        hide_overlay_window_sync(app);
+    } else {
+        hide_overlay_window(app);
+    }
+
     if let Ok(mut last) = state.last_selection.write() {
         *last = Some(selection);
     }
@@ -531,12 +557,12 @@ pub fn confirm_capture(
         .map_err(|_| "failed to lock config".to_string())?
         .clone();
 
-    // Live transparent overlay mode: wait briefly for compositor to unmap overlay scrim,
-    // then capture crisp live pixels directly from the display.
+    // Live transparent overlay mode: wait for compositor to unmap overlay scrim completely,
+    // then capture crisp true-color live pixels directly from the display.
     let frame = match active.frame {
         Some(frozen_frame) => frozen_frame,
         None => {
-            std::thread::sleep(Duration::from_millis(80));
+            std::thread::sleep(Duration::from_millis(120));
             state
                 .services
                 .capture

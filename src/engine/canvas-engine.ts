@@ -318,9 +318,9 @@ export class CanvasEngine {
     if (this.selection.hoveredRect) {
       const h = this.selection.hoveredRect;
       ctx.save();
-      ctx.fillStyle = "rgba(56, 189, 248, 0.07)";
-      ctx.fillRect(h.x, h.y, h.width, h.height);
-      ctx.strokeStyle = "rgba(255, 255, 255, 0.85)";
+      // Keep the hovered window interior 100% pure true-color (no blue tint fill);
+      // the dimmed outside scrim + crisp white border already highlights it clearly.
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.9)";
       ctx.lineWidth = 2;
       ctx.strokeRect(h.x + 1, h.y + 1, Math.max(0, h.width - 2), Math.max(0, h.height - 2));
       ctx.restore();
