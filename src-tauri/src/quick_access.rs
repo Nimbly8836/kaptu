@@ -8,7 +8,7 @@ use tracing::{info, warn};
 use uuid::Uuid;
 
 use crate::commands::AppState;
-use crate::platform::overlay_handle_for_window;
+use crate::platform::{overlay_handle_for_window, position_corner_window};
 
 const QUICK_ACCESS_WIDTH: f64 = 336.0;
 const QUICK_ACCESS_CARD_HEIGHT: f64 = 232.0;
@@ -111,12 +111,24 @@ pub fn prewarm_quick_access_window(app: &AppHandle) {
     {
         warn!(error = %err, "quick-access floating panel configuration warning");
     }
+    position_corner_window(
+        &window,
+        corner,
+        QUICK_ACCESS_WIDTH,
+        QUICK_ACCESS_CARD_HEIGHT,
+        f64::from(QUICK_ACCESS_MARGIN_PX),
+    );
 }
 
 /// Show or hide a compact non-focus-stealing countdown badge inside the corner panel.
 pub fn set_countdown(app: &AppHandle, remaining: Option<u32>) {
     let state = app.state::<AppState>();
     let has_card = state.quick_access.has_item();
+    let corner = state
+        .config
+        .read()
+        .map(|cfg| cfg.general.quick_access_corner)
+        .unwrap_or_default();
     let app_handle = app.clone();
 
     let _ = app.run_on_main_thread(move || {
@@ -132,6 +144,13 @@ pub fn set_countdown(app: &AppHandle, remaining: Option<u32>) {
                 72.0
             };
             let _ = window.set_size(Size::Logical(LogicalSize::new(QUICK_ACCESS_WIDTH, height)));
+            position_corner_window(
+                &window,
+                corner,
+                QUICK_ACCESS_WIDTH,
+                height,
+                f64::from(QUICK_ACCESS_MARGIN_PX),
+            );
             let _ = window.show();
         } else if !has_card {
             let _ = window.hide();
@@ -140,6 +159,13 @@ pub fn set_countdown(app: &AppHandle, remaining: Option<u32>) {
                 QUICK_ACCESS_WIDTH,
                 QUICK_ACCESS_CARD_HEIGHT,
             )));
+            position_corner_window(
+                &window,
+                corner,
+                QUICK_ACCESS_WIDTH,
+                QUICK_ACCESS_CARD_HEIGHT,
+                f64::from(QUICK_ACCESS_MARGIN_PX),
+            );
         }
     });
 }
@@ -148,6 +174,11 @@ fn sync_quick_access_window(app: &AppHandle) {
     let state = app.state::<AppState>();
     let items = state.quick_access.list_items();
     let has_card = !items.is_empty();
+    let corner = state
+        .config
+        .read()
+        .map(|cfg| cfg.general.quick_access_corner)
+        .unwrap_or_default();
     let app_handle = app.clone();
 
     let _ = app.run_on_main_thread(move || {
@@ -165,6 +196,13 @@ fn sync_quick_access_window(app: &AppHandle) {
             QUICK_ACCESS_WIDTH,
             QUICK_ACCESS_CARD_HEIGHT,
         )));
+        position_corner_window(
+            &window,
+            corner,
+            QUICK_ACCESS_WIDTH,
+            QUICK_ACCESS_CARD_HEIGHT,
+            f64::from(QUICK_ACCESS_MARGIN_PX),
+        );
         let _ = window.show();
     });
 }

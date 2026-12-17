@@ -20,10 +20,12 @@ use crate::platform::{
 };
 use crate::quick_access;
 
-/// Active frozen capture session kept in memory only while the overlay is open.
+/// Active capture session kept in memory only while the overlay is open.
+/// When `frame` is `None`, the overlay is live & transparent over the real desktop
+/// (CleanShot X default) and captures fresh pixels on confirm.
 pub struct ActiveCapture {
     pub session: CaptureSession,
-    pub frame: CapturedFrame,
+    pub frame: Option<CapturedFrame>,
     pub revealed: AtomicBool,
 }
 
@@ -122,10 +124,20 @@ pub fn reveal_overlay_for_session(app: &AppHandle, session_id: Uuid) {
     });
 }
 
-/// Freeze the target display, store uncompressed BMP bytes in `FrameStore` (`kaptu://frame/{id}`),
-/// notify the hidden overlay WebView to paint first, then reveal cleanly with zero flicker.
+/// Start a capture overlay session.
+///
+/// Respects `config.general.freeze_screen`:
+/// - `false` (default, CleanShot X style): opens an instant transparent overlay over the live
+///   desktop (no frozen desktop feel, zero Dock ghosting) and grabs fresh pixels upon confirm.
+/// - `true`: freezes the display into `FrameStore` (`kaptu://frame/{id}`) first, notifies the
+///   hidden overlay to paint synchronously, then reveals with zero flicker.
 pub fn start_capture(app: &AppHandle, mode: CaptureMode) -> Result<CaptureSession, String> {
     let state = app.state::<AppState>();
+    let freeze_screen = state
+        .config
+        .read()
+        .map(|cfg| cfg.general.freeze_screen)
+        .unwrap_or(false);
 
     let all_windows = match state.services.windows.list_visible_windows() {
         Ok(w) => w,
@@ -143,21 +155,27 @@ pub fn start_capture(app: &AppHandle, mode: CaptureMode) -> Result<CaptureSessio
     let target = pick_target_display(&displays, &all_windows)
         .ok_or_else(|| "no active display found for capture".to_string())?;
 
-    let frame = state
-        .services
-        .capture
-        .capture_display(&target.id)
-        .map_err(|err| err.to_string())?;
-
-    let full_bmp = encode_rgba_to_bmp(
-        frame.meta.physical_width,
-        frame.meta.physical_height,
-        &frame.rgba,
-    )
-    .map_err(|err| err.to_string())?;
-
     let session_id = Uuid::new_v4();
-    let display_bounds = frame.meta.logical_rect();
+
+    let (display_meta, captured_frame, full_bmp) = if freeze_screen {
+        let frame = state
+            .services
+            .capture
+            .capture_display(&target.id)
+            .map_err(|err| err.to_string())?;
+        let bmp = encode_rgba_to_bmp(
+            frame.meta.physical_width,
+            frame.meta.physical_height,
+            &frame.rgba,
+        )
+        .map_err(|err| err.to_string())?;
+        let meta = frame.meta.clone();
+        (meta, Some(frame), Some(bmp))
+    } else {
+        (target, None, None)
+    };
+
+    let display_bounds = display_meta.logical_rect();
     let visible_windows: Vec<WindowInfo> = all_windows
         .into_iter()
         .filter(|win| win.rect.intersect(display_bounds).is_some())
@@ -168,25 +186,26 @@ pub fn start_capture(app: &AppHandle, mode: CaptureMode) -> Result<CaptureSessio
     let session = CaptureSession {
         session_id,
         mode,
-        display: frame.meta.clone(),
+        display: display_meta,
         windows: visible_windows,
         last_selection,
+        frozen: captured_frame.is_some(),
     };
 
     if let Ok(mut active_guard) = state.active_capture.write() {
         if let Some(prev) = active_guard.take() {
             state.frames.remove(&prev.session.session_id.to_string());
         }
-        state.frames.insert_bmp(session_id.to_string(), full_bmp);
+        if let Some(bmp) = full_bmp {
+            state.frames.insert_bmp(session_id.to_string(), bmp);
+        }
         *active_guard = Some(ActiveCapture {
             session: session.clone(),
-            frame,
+            frame: captured_frame,
             revealed: AtomicBool::new(false),
         });
     }
 
-    // Emit to the hidden pre-warmed overlay FIRST; frontend paints the frozen frame
-    // and immediately invokes `overlay_ready(session_id)` to reveal with zero flash.
     let app_handle = app.clone();
     let session_for_event = session.clone();
     app.run_on_main_thread(move || {
@@ -196,10 +215,9 @@ pub fn start_capture(app: &AppHandle, mode: CaptureMode) -> Result<CaptureSessio
     })
     .map_err(|err| err.to_string())?;
 
-    // Safety fallback: reveal even if the WebView was still cold-booting on first launch.
     let fallback_app = app.clone();
     std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(450));
+        std::thread::sleep(Duration::from_millis(350));
         reveal_overlay_for_session(&fallback_app, session_id);
     });
 
@@ -207,11 +225,79 @@ pub fn start_capture(app: &AppHandle, mode: CaptureMode) -> Result<CaptureSessio
         %session_id,
         display = %session.display.id,
         windows = session.windows.len(),
+        frozen = session.frozen,
         ?mode,
-        "prepared frozen capture overlay session"
+        "prepared capture overlay session"
     );
 
     Ok(session)
+}
+
+/// Freeze the currently active live transparent capture session on demand
+/// (used by the Freeze `F` toggle or Color Picker `C`).
+pub fn freeze_active_capture(app: &AppHandle) -> Result<CaptureSession, String> {
+    let state = app.state::<AppState>();
+    let current_session = {
+        let guard = state
+            .active_capture
+            .read()
+            .map_err(|_| "failed to lock active capture".to_string())?;
+        let Some(active) = guard.as_ref() else {
+            return Err("no active capture session".to_string());
+        };
+        if active.frame.is_some() {
+            return Ok(active.session.clone());
+        }
+        active.session.clone()
+    };
+
+    // Hide briefly so the overlay scrim is not baked into the frozen snapshot.
+    hide_overlay_window(app);
+    std::thread::sleep(Duration::from_millis(75));
+
+    let frame = state
+        .services
+        .capture
+        .capture_display(&current_session.display.id)
+        .map_err(|err| err.to_string())?;
+    let bmp = encode_rgba_to_bmp(
+        frame.meta.physical_width,
+        frame.meta.physical_height,
+        &frame.rgba,
+    )
+    .map_err(|err| err.to_string())?;
+
+    let mut updated_session = current_session;
+    updated_session.display = frame.meta.clone();
+    updated_session.frozen = true;
+
+    let session_id = updated_session.session_id;
+    state.frames.insert_bmp(session_id.to_string(), bmp);
+
+    if let Ok(mut guard) = state.active_capture.write() {
+        *guard = Some(ActiveCapture {
+            session: updated_session.clone(),
+            frame: Some(frame),
+            revealed: AtomicBool::new(false),
+        });
+    }
+
+    let app_handle = app.clone();
+    let session_for_event = updated_session.clone();
+    app.run_on_main_thread(move || {
+        if let Some(window) = app_handle.get_webview_window("overlay") {
+            let _ = window.emit("kaptu://session-started", &session_for_event);
+        }
+    })
+    .map_err(|err| err.to_string())?;
+
+    let fallback_app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(350));
+        reveal_overlay_for_session(&fallback_app, session_id);
+    });
+
+    Ok(updated_session)
 }
 
 /// Hide the current overlay, show a live non-focus-stealing countdown (`delay_secs..=1`),
@@ -445,8 +531,21 @@ pub fn confirm_capture(
         .map_err(|_| "failed to lock config".to_string())?
         .clone();
 
-    let (phys_rect, cropped_rgba) = active
-        .frame
+    // Live transparent overlay mode: wait briefly for compositor to unmap overlay scrim,
+    // then capture crisp live pixels directly from the display.
+    let frame = match active.frame {
+        Some(frozen_frame) => frozen_frame,
+        None => {
+            std::thread::sleep(Duration::from_millis(80));
+            state
+                .services
+                .capture
+                .capture_display(&active.session.display.id)
+                .map_err(|err| err.to_string())?
+        }
+    };
+
+    let (phys_rect, cropped_rgba) = frame
         .crop_logical(selection)
         .map_err(|err| err.to_string())?;
     let png_bytes = encode_rgba_to_png(phys_rect.width, phys_rect.height, &cropped_rgba)

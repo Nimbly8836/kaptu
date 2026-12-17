@@ -12,7 +12,8 @@ use uuid::Uuid;
 use crate::capture_flow::{
     ActiveCapture, CaptureCompleteResult, cancel_capture as flow_cancel_capture,
     cancel_delayed_capture as flow_cancel_delayed_capture, confirm_capture as flow_confirm_capture,
-    handle_action, reveal_overlay_for_session, schedule_delayed_capture,
+    freeze_active_capture as flow_freeze_active_capture, handle_action, reveal_overlay_for_session,
+    schedule_delayed_capture,
 };
 use crate::editor::{self, EditorExportResult};
 use crate::gallery::{self, BatchSaveResult, PackZipResult};
@@ -121,6 +122,11 @@ pub fn confirm_capture(
 #[tauri::command]
 pub fn cancel_capture(app: AppHandle) -> Result<(), String> {
     flow_cancel_capture(&app)
+}
+
+#[tauri::command]
+pub fn freeze_active_capture(app: AppHandle) -> Result<CaptureSession, String> {
+    flow_freeze_active_capture(&app)
 }
 
 #[tauri::command]

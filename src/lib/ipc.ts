@@ -26,6 +26,7 @@ const FALLBACK_CONFIG: KaptuConfig = {
     filename_template: "Kaptu_%Y-%m-%d_%H-%M-%S",
     auto_copy: true,
     auto_save: false,
+    freeze_screen: false,
     show_quick_access: true,
     quick_access_corner: "bottom_left",
     quick_access_auto_dismiss_secs: 0,
@@ -148,6 +149,13 @@ export async function cancelCapture(): Promise<void> {
     return;
   }
   await invoke("cancel_capture");
+}
+
+export async function freezeActiveCapture(): Promise<CaptureSession | null> {
+  if (!isTauriRuntime()) {
+    return null;
+  }
+  return invoke<CaptureSession>("freeze_active_capture");
 }
 
 export async function captureWithDelay(

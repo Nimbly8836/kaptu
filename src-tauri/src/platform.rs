@@ -1,4 +1,4 @@
-use kaptu_core::{DisplayFrameMeta, OverlayHandle, PlatformServices};
+use kaptu_core::{DisplayFrameMeta, OverlayHandle, PlatformServices, ScreenCorner};
 use serde::Serialize;
 use tauri::WebviewWindow;
 
@@ -11,10 +11,12 @@ pub enum ModifierStyle {
     Ctrl,
 }
 
-/// Position and size a full-screen overlay/gallery window on non-layer-shell platforms (macOS/Windows).
-/// On Linux, `gtk-layer-shell` 4-edge anchoring handles sizing natively.
+/// Position and size a full-screen overlay/gallery window on Windows.
+/// On Linux `gtk-layer-shell` 4-edge anchoring handles sizing; on macOS
+/// `MacOsOverlaySurface::show_overlay` sizes directly via `NSWindow::setFrame_display`
+/// above the Menu Bar and Dock.
 pub fn span_window_to_display(window: &WebviewWindow, display: &DisplayFrameMeta) {
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "windows")]
     {
         use tauri::{LogicalPosition, LogicalSize, Position, Size};
         let _ = window.set_position(Position::Logical(LogicalPosition::new(
@@ -26,9 +28,61 @@ pub fn span_window_to_display(window: &WebviewWindow, display: &DisplayFrameMeta
             display.logical_height,
         )));
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(not(target_os = "windows"))]
     {
         let _ = (window, display);
+    }
+}
+
+/// Position a floating corner panel (Quick Access / Countdown) into the requested
+/// screen corner on non-layer-shell platforms (macOS / Windows), automatically
+/// respecting the macOS Menu Bar, Dock, and Windows Taskbar via `work_area()`.
+pub fn position_corner_window(
+    window: &WebviewWindow,
+    corner: ScreenCorner,
+    width: f64,
+    height: f64,
+    margin: f64,
+) {
+    #[cfg(not(target_os = "linux"))]
+    {
+        use tauri::{LogicalPosition, Position};
+
+        let monitor = window
+            .primary_monitor()
+            .ok()
+            .flatten()
+            .or_else(|| window.current_monitor().ok().flatten());
+
+        let Some(monitor) = monitor else {
+            return;
+        };
+
+        let scale = monitor.scale_factor().max(0.1);
+        let work = monitor.work_area();
+        let area_x = f64::from(work.position.x) / scale;
+        let area_y = f64::from(work.position.y) / scale;
+        let area_w = f64::from(work.size.width) / scale;
+        let area_h = f64::from(work.size.height) / scale;
+
+        let x = match corner {
+            ScreenCorner::TopLeft | ScreenCorner::BottomLeft => area_x + margin,
+            ScreenCorner::TopRight | ScreenCorner::BottomRight => {
+                (area_x + area_w - width - margin).max(area_x + margin)
+            }
+        };
+        let y = match corner {
+            ScreenCorner::TopLeft | ScreenCorner::TopRight => area_y + margin,
+            ScreenCorner::BottomLeft | ScreenCorner::BottomRight => {
+                (area_y + area_h - height - margin).max(area_y + margin)
+            }
+        };
+
+        let _ = window.set_position(Position::Logical(LogicalPosition::new(x, y)));
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = (window, corner, width, height, margin);
     }
 }
 
@@ -82,7 +136,16 @@ pub fn overlay_handle_for_window(window: &WebviewWindow) -> OverlayHandle {
         }
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    {
+        let native_ptr = window.ns_window().ok().map(|ptr| ptr as usize);
+        OverlayHandle {
+            window_label: label,
+            native_ptr,
+        }
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         OverlayHandle {
             window_label: label,

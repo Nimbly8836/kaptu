@@ -70,6 +70,7 @@ export interface CaptureSession {
   display: DisplayFrameMeta;
   windows: WindowInfo[];
   last_selection: NormalizedRect | null;
+  frozen: boolean;
 }
 
 export interface QuickAccessItem {
@@ -271,6 +272,7 @@ export interface GeneralConfig {
   filename_template: string;
   auto_copy: boolean;
   auto_save: boolean;
+  freeze_screen: boolean;
   show_quick_access: boolean;
   quick_access_corner: ScreenCorner;
   quick_access_auto_dismiss_secs: number;

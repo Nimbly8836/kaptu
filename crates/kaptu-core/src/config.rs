@@ -24,6 +24,7 @@ pub struct GeneralConfig {
     pub filename_template: String,
     pub auto_copy: bool,
     pub auto_save: bool,
+    pub freeze_screen: bool,
     pub show_quick_access: bool,
     pub quick_access_corner: ScreenCorner,
     /// `0` disables automatic dismissal.
@@ -41,6 +42,7 @@ impl Default for GeneralConfig {
             filename_template: "Kaptu_%Y-%m-%d_%H-%M-%S".to_string(),
             auto_copy: true,
             auto_save: false,
+            freeze_screen: false,
             show_quick_access: true,
             quick_access_corner: ScreenCorner::BottomLeft,
             quick_access_auto_dismiss_secs: 0,

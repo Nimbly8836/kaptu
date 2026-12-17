@@ -4,14 +4,15 @@
   import {
     AppWindow,
     Copy,
-    Crop,
     Download,
-    Maximize,
+    Monitor,
     Pencil,
     Pin,
     Pipette,
     RotateCcw,
+    Scan,
     ScanText,
+    Snowflake,
     Timer,
     X,
   } from "@lucide/svelte";
@@ -29,6 +30,7 @@
     confirmCapture,
     copyText,
     frameUrl,
+    freezeActiveCapture,
     getActiveSession,
     getConfig,
     overlayReady,
@@ -45,6 +47,7 @@
   const DELAY_OPTIONS = [0, 3, 5] as const;
 
   let canvasEl: HTMLCanvasElement | undefined = $state();
+  let hudEl: HTMLDivElement | undefined = $state();
   let session = $state<CaptureSession | null>(null);
   let mode = $state<OverlayMode>("all_in_one");
   let selection = $state<NormalizedRect | null>(null);
@@ -95,7 +98,15 @@
     };
   }
 
-  function enterColorPickerMode() {
+  let pendingColorModeAfterFreeze = false;
+
+  async function enterColorPickerMode() {
+    if (session && !session.frozen) {
+      pendingColorModeAfterFreeze = true;
+      showToast("Sampling screen pixels…");
+      await freezeActiveCapture();
+      return;
+    }
     mode = "color";
     selection = null;
     hoveredWindow = null;
@@ -107,9 +118,23 @@
     showToast("Color Picker — click any pixel to copy HEX");
   }
 
+  async function triggerFreezeNow() {
+    if (!session || session.frozen || busy) return;
+    busy = true;
+    try {
+      await freezeActiveCapture();
+      showToast("Screen frozen");
+    } finally {
+      busy = false;
+    }
+  }
+
   function applySession(next: CaptureSession) {
+    const enterColor = pendingColorModeAfterFreeze && next.frozen;
+    pendingColorModeAfterFreeze = false;
+
     session = next;
-    mode = next.mode;
+    mode = enterColor ? "color" : next.mode;
     selection = null;
     activeHandle = null;
     dragStartPoint = null;
@@ -120,14 +145,25 @@
     engine.selection.isInteracting = false;
     engine.setSelection(null);
     engine.setHoveredWindow(null, null);
-    // Keep screen clean before user drags or explicitly activates Color Picker.
-    engine.setShowLoupe(false);
+    engine.setShowLoupe(enterColor);
 
     void getConfig().then((cfg) => {
       if (delaySecs === 0 && cfg.general.capture_delay_secs > 0) {
         delaySecs = cfg.general.capture_delay_secs;
       }
     });
+
+    // Live transparent overlay mode (CleanShot X default): paint transparent scrim
+    // immediately over the live desktop with zero frozen-screen lag or Dock ghosting.
+    if (!next.frozen) {
+      engine.resizeToContainer();
+      engine.setFrameImage(null);
+      engine.renderNow();
+      setTimeout(() => {
+        void overlayReady(next.session_id);
+      }, 0);
+      return;
+    }
 
     let activeObjectUrl: string | null = null;
     const loadImage = (src: string, useCors: boolean) => {
@@ -142,9 +178,6 @@
           URL.revokeObjectURL(activeObjectUrl);
           activeObjectUrl = null;
         }
-        // Paint frozen frame synchronously BEFORE revealing overlay to eliminate flicker.
-        // Use setTimeout(0) instead of requestAnimationFrame because hidden WebKitGTK
-        // windows pause rAF until mapped.
         engine.renderNow();
         setTimeout(() => {
           void overlayReady(next.session_id);
@@ -211,6 +244,21 @@
     showToast("Restored last region");
   }
 
+  function updateSelectionDimension(axis: "width" | "height", rawVal: string) {
+    if (!selection) return;
+    const parsed = Number.parseInt(rawVal, 10);
+    if (!Number.isFinite(parsed) || parsed < 4) return;
+    const bounds = viewportBounds();
+    const next: NormalizedRect = { ...selection };
+    if (axis === "width") {
+      next.width = Math.min(bounds.width - next.x, parsed);
+    } else {
+      next.height = Math.min(bounds.height - next.y, parsed);
+    }
+    selection = next;
+    engine.setSelection(next);
+  }
+
   async function finalizeSelection(
     localRect: NormalizedRect,
     options?: { copy?: boolean; save?: boolean; openEditor?: boolean; openPin?: boolean },
@@ -254,7 +302,7 @@
     const idx = DELAY_OPTIONS.indexOf(delaySecs as (typeof DELAY_OPTIONS)[number]);
     delaySecs = DELAY_OPTIONS[(idx + 1) % DELAY_OPTIONS.length] ?? 0;
     if (delaySecs > 0) {
-      showToast(`Self-timer: ${delaySecs}s — select area/fullscreen or click "Start ${delaySecs}s"`);
+      showToast(`Self-timer: ${delaySecs}s — press Copy/Enter or Start ${delaySecs}s`);
     } else {
       showToast("Self-timer off");
     }
@@ -303,6 +351,17 @@
   }
 
   function handleKeyDown(event: KeyboardEvent) {
+    if (event.target instanceof HTMLInputElement) {
+      if (event.key === "Enter" && selection) {
+        event.preventDefault();
+        (event.target as HTMLInputElement).blur();
+      } else if (event.key === "Escape") {
+        event.preventDefault();
+        (event.target as HTMLInputElement).blur();
+      }
+      return;
+    }
+
     if (event.key === "Escape") {
       event.preventDefault();
       void dismissOverlay();
@@ -340,8 +399,14 @@
           void pickColorAt(cursor);
         }
       } else {
-        enterColorPickerMode();
+        void enterColorPickerMode();
       }
+      return;
+    }
+
+    if (event.key === "f" || event.key === "F") {
+      event.preventDefault();
+      void triggerFreezeNow();
       return;
     }
 
@@ -351,7 +416,6 @@
       return;
     }
 
-    // Precision 1px / 10px keyboard nudging (Alt + Arrow resizes).
     if (selection && event.key.startsWith("Arrow")) {
       event.preventDefault();
       const step = event.shiftKey ? 10 : 1;
@@ -398,13 +462,11 @@
 
     const point = { x: event.clientX, y: event.clientY };
 
-    // Explicit Color Picker mode: click copies HEX and exits cleanly.
     if (mode === "color") {
       void pickColorAt(point);
       return;
     }
 
-    // Single-click window capture when in Window mode with no active editable selection.
     if (mode === "window" && !selection) {
       const hit = hitTestWindow(point);
       if (hit) {
@@ -419,7 +481,6 @@
     hoveredWindow = null;
     engine.setHoveredWindow(null, null);
     engine.selection.isInteracting = true;
-    // Show precision magnifier ONLY while actively creating/resizing edges (not while moving).
     engine.setShowLoupe(handle !== "move");
 
     if (handle === "create") {
@@ -488,7 +549,6 @@
       canvasEl.releasePointerCapture(event.pointerId);
     }
 
-    // Tiny click without drag in All-in-One mode captures hovered window if any.
     if (
       finishedHandle === "create" &&
       selection &&
@@ -510,22 +570,35 @@
     engine.invalidate();
   }
 
-  function toolbarPosition(sel: NormalizedRect): { left: number; top: number } {
-    const bounds = viewportBounds();
-    const barW = 310;
-    const barH = 38;
-    const hudReserve = 86;
+  let hasSelection = $derived(
+    Boolean(selection && selection.width >= 4 && selection.height >= 4),
+  );
 
-    const left = Math.max(12, Math.min(bounds.width - barW - 12, sel.x + sel.width - barW));
-    let top = sel.y + sel.height + 10;
-    if (top + barH > bounds.height - hudReserve) {
-      top = sel.y - barH - 10;
+  // Follow directly beneath the active selection (clamped cleanly inside viewport;
+  // flips above or inside if selection reaches bottom edge), or centered at bottom when idle.
+  let hudStyle = $derived.by(() => {
+    const bounds = viewportBounds();
+    const measuredW = hudEl?.offsetWidth || (hasSelection ? 640 : 440);
+    const measuredH = hudEl?.offsetHeight || 58;
+    const margin = 14;
+
+    if (selection && selection.width >= 4 && selection.height >= 4) {
+      const centerX = selection.x + selection.width * 0.5;
+      const left = Math.max(margin, Math.min(bounds.width - measuredW - margin, centerX - measuredW * 0.5));
+      let top = selection.y + selection.height + 14;
+      if (top + measuredH > bounds.height - margin) {
+        top = selection.y - measuredH - 14;
+      }
+      if (top < margin) {
+        top = Math.min(bounds.height - measuredH - margin, selection.y + selection.height - measuredH - 14);
+      }
+      return `left: ${Math.round(left)}px; top: ${Math.round(top)}px;`;
     }
-    if (top < 12) {
-      top = Math.min(bounds.height - hudReserve - barH, sel.y + 12);
-    }
-    return { left, top };
-  }
+
+    const left = Math.max(margin, (bounds.width - measuredW) * 0.5);
+    const top = Math.max(margin, bounds.height - measuredH - 28);
+    return `left: ${Math.round(left)}px; top: ${Math.round(top)}px;`;
+  });
 
   let activeCursor = $derived(
     mode === "color"
@@ -545,7 +618,7 @@
   ></canvas>
 
   <!-- Subtle Idle Shortcut Hint Pill (disappears while selecting) -->
-  {#if !selection && !activeHandle && !toastText}
+  {#if !hasSelection && !activeHandle && !toastText}
     <div
       class="kaptu-hud pointer-events-none fixed top-5 left-1/2 flex -translate-x-1/2 items-center gap-3 rounded-[var(--kaptu-radius-pill)] px-4 py-1.5 text-[11px] text-[var(--kaptu-text-secondary)] opacity-85"
     >
@@ -587,172 +660,217 @@
     </div>
   {/if}
 
-  <!-- Floating Selection Action Toolbar (Copy / Save / Annotate / Pin / Clear) -->
-  {#if selection && !activeHandle && selection.width >= 4 && selection.height >= 4}
-    {@const pos = toolbarPosition(selection)}
-    <div
-      role="toolbar"
-      aria-label="Selection actions"
-      tabindex="-1"
-      onpointerenter={() => engine.setShowLoupe(false)}
-      style="left: {pos.left}px; top: {pos.top}px;"
-      class="kaptu-hud fixed flex items-center gap-1 rounded-[var(--kaptu-radius-md)] p-1"
-    >
-      <button
-        type="button"
-        disabled={busy}
-        onclick={() => selection && finalizeSelection(selection, { copy: true })}
-        class="flex items-center gap-1.5 rounded-[var(--kaptu-radius-sm)] bg-[var(--kaptu-accent)] px-2.5 py-1 text-xs font-semibold text-slate-950 shadow-[var(--kaptu-accent-glow)] transition-all hover:opacity-90 active:scale-[0.97]"
-      >
-        <Copy size={13} />
-        <span>{delaySecs > 0 ? `Copy (${delaySecs}s)` : "Copy"}</span>
-      </button>
-      <button
-        type="button"
-        disabled={busy}
-        onclick={() => selection && finalizeSelection(selection, { copy: false, save: true })}
-        class="flex items-center gap-1 rounded-[var(--kaptu-radius-sm)] px-2 py-1 text-xs text-[var(--kaptu-text-primary)] hover:bg-[var(--kaptu-surface-hover)]"
-      >
-        <Download size={13} />
-        <span>Save</span>
-      </button>
-      <button
-        type="button"
-        disabled={busy}
-        onclick={() => selection && finalizeSelection(selection, { openEditor: true })}
-        class="flex items-center gap-1 rounded-[var(--kaptu-radius-sm)] px-2 py-1 text-xs text-[var(--kaptu-text-primary)] hover:bg-[var(--kaptu-surface-hover)]"
-      >
-        <Pencil size={13} />
-        <span>Annotate</span>
-      </button>
-      <button
-        type="button"
-        disabled={busy}
-        onclick={() => selection && finalizeSelection(selection, { openPin: true })}
-        class="flex items-center gap-1 rounded-[var(--kaptu-radius-sm)] px-2 py-1 text-xs text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]"
-      >
-        <Pin size={13} />
-        <span>Pin</span>
-      </button>
-      <button
-        type="button"
-        onclick={() => {
-          selection = null;
-          engine.setSelection(null);
-        }}
-        aria-label="Clear selection"
-        class="flex h-6 w-6 items-center justify-center rounded-[var(--kaptu-radius-sm)] text-[var(--kaptu-text-muted)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]"
-      >
-        <X size={13} />
-      </button>
-    </div>
-  {/if}
-
-  <!-- Unified All-in-One Floating HUD -->
+  <!-- Selection-Anchored Dual-Pill All-in-One HUD (follows selection rectangle cleanly) -->
   <div
+    bind:this={hudEl}
     role="toolbar"
-    aria-label="Capture modes"
+    aria-label="Capture controls"
     tabindex="-1"
     onpointerenter={() => engine.setShowLoupe(false)}
     onpointerleave={() => engine.setShowLoupe(mode === "color")}
-    class="kaptu-hud fixed bottom-7 left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-[var(--kaptu-radius-pill)] p-1.5"
+    style={hudStyle}
+    class="fixed flex items-stretch gap-2 transition-opacity duration-100 {activeHandle ? 'pointer-events-none opacity-85' : ''}"
   >
-    <button
-      type="button"
-      onclick={() => {
-        mode = "area";
-        hoveredWindow = null;
-        engine.setHoveredWindow(null, null);
-        engine.setShowLoupe(false);
-      }}
-      class="flex items-center gap-1.5 rounded-[var(--kaptu-radius-pill)] px-3 py-1.5 text-xs font-medium transition-colors {mode === 'area' || mode === 'all_in_one' ? 'bg-[var(--kaptu-accent-soft)] text-[var(--kaptu-accent)]' : 'text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]'}"
-    >
-      <Crop size={14} />
-      <span>Area</span>
-    </button>
-    <button
-      type="button"
-      onclick={() => {
-        mode = "window";
-        selection = null;
-        engine.setSelection(null);
-        engine.setShowLoupe(false);
-      }}
-      class="flex items-center gap-1.5 rounded-[var(--kaptu-radius-pill)] px-3 py-1.5 text-xs font-medium transition-colors {mode === 'window' ? 'bg-[var(--kaptu-accent-soft)] text-[var(--kaptu-accent)]' : 'text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]'}"
-    >
-      <AppWindow size={14} />
-      <span>Window</span>
-    </button>
-    <button
-      type="button"
-      onclick={() => void captureFullDisplay()}
-      class="flex items-center gap-1.5 rounded-[var(--kaptu-radius-pill)] px-3 py-1.5 text-xs font-medium transition-colors {mode === 'fullscreen' ? 'bg-[var(--kaptu-accent-soft)] text-[var(--kaptu-accent)]' : 'text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]'}"
-    >
-      <Maximize size={14} />
-      <span>Fullscreen</span>
-    </button>
-    <button
-      type="button"
-      onclick={() => {
-        mode = "ocr";
-        engine.setShowLoupe(false);
-      }}
-      class="flex items-center gap-1.5 rounded-[var(--kaptu-radius-pill)] px-3 py-1.5 text-xs font-medium transition-colors {mode === 'ocr' ? 'bg-[var(--kaptu-accent-soft)] text-[var(--kaptu-accent)]' : 'text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]'}"
-    >
-      <ScanText size={14} />
-      <span>Text (OCR)</span>
-    </button>
-    <button
-      type="button"
-      onclick={enterColorPickerMode}
-      title="Screen Color Picker (C)"
-      class="flex items-center gap-1.5 rounded-[var(--kaptu-radius-pill)] px-3 py-1.5 text-xs font-medium transition-colors {mode === 'color' ? 'bg-[var(--kaptu-accent-soft)] text-[var(--kaptu-accent)]' : 'text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]'}"
-    >
-      <Pipette size={14} />
-      <span>Color</span>
-    </button>
-
-    <span class="mx-1 h-4 w-px bg-[var(--kaptu-border-subtle)]"></span>
-
-    <button
-      type="button"
-      disabled={!session?.last_selection}
-      onclick={restoreLastSelection}
-      title="Repeat last area (R)"
-      class="flex items-center gap-1 rounded-[var(--kaptu-radius-pill)] px-2.5 py-1.5 text-xs text-[var(--kaptu-text-secondary)] transition-colors hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)] disabled:opacity-35"
-    >
-      <RotateCcw size={13} />
-      <span>Last</span>
-    </button>
-
-    <button
-      type="button"
-      onclick={cycleDelayTimer}
-      title="Cycle self-timer (0s / 3s / 5s)"
-      class="kaptu-mono-nums flex items-center gap-1 rounded-[var(--kaptu-radius-pill)] px-2.5 py-1.5 text-xs transition-colors {delaySecs > 0 ? 'bg-[var(--kaptu-accent-soft)] text-[var(--kaptu-accent)]' : 'text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]'}"
-    >
-      <Timer size={13} />
-      <span>{delaySecs}s</span>
-    </button>
-
-    {#if delaySecs > 0}
+    <!-- Left Island: Vertical Icon + Label Mode Strip -->
+    <div class="kaptu-hud flex items-center gap-0.5 rounded-[13px] px-1.5 py-1">
       <button
         type="button"
-        onclick={() => void runDelayedCaptureNow()}
-        title="Count down and automatically capture (selected area, or fullscreen if none) (T)"
-        class="rounded-[var(--kaptu-radius-pill)] bg-[var(--kaptu-accent)] px-2.5 py-1 text-xs font-semibold text-slate-950 transition-opacity hover:opacity-90"
+        onclick={() => {
+          mode = "area";
+          hoveredWindow = null;
+          engine.setHoveredWindow(null, null);
+          engine.setShowLoupe(false);
+        }}
+        class="flex min-w-[46px] flex-col items-center justify-center gap-0.5 rounded-[9px] px-2 py-1.5 transition-colors {mode === 'area' || mode === 'all_in_one'
+          ? 'bg-white/[0.11] text-[var(--kaptu-text-primary)]'
+          : 'text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]'}"
       >
-        Start {delaySecs}s
+        <Scan size={15} />
+        <span class="text-[10px] leading-none font-medium">Area</span>
       </button>
-    {/if}
 
-    <button
-      type="button"
-      onclick={() => void dismissOverlay()}
-      aria-label="Cancel capture (Esc)"
-      class="flex h-7 w-7 items-center justify-center rounded-full text-[var(--kaptu-text-muted)] transition-colors hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]"
-    >
-      <X size={14} />
-    </button>
+      <button
+        type="button"
+        onclick={() => void captureFullDisplay()}
+        class="flex min-w-[54px] flex-col items-center justify-center gap-0.5 rounded-[9px] px-2 py-1.5 transition-colors {mode === 'fullscreen'
+          ? 'bg-white/[0.11] text-[var(--kaptu-text-primary)]'
+          : 'text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]'}"
+      >
+        <Monitor size={15} />
+        <span class="text-[10px] leading-none font-medium">Fullscreen</span>
+      </button>
+
+      <button
+        type="button"
+        onclick={() => {
+          mode = "window";
+          selection = null;
+          engine.setSelection(null);
+          engine.setShowLoupe(false);
+        }}
+        class="flex min-w-[48px] flex-col items-center justify-center gap-0.5 rounded-[9px] px-2 py-1.5 transition-colors {mode === 'window'
+          ? 'bg-white/[0.11] text-[var(--kaptu-text-primary)]'
+          : 'text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]'}"
+      >
+        <AppWindow size={15} />
+        <span class="text-[10px] leading-none font-medium">Window</span>
+      </button>
+
+      <button
+        type="button"
+        onclick={cycleDelayTimer}
+        title="Cycle self-timer (0s / 3s / 5s)"
+        class="flex min-w-[46px] flex-col items-center justify-center gap-0.5 rounded-[9px] px-2 py-1.5 transition-colors {delaySecs > 0
+          ? 'bg-[var(--kaptu-accent-soft)] text-[var(--kaptu-accent)]'
+          : 'text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]'}"
+      >
+        <Timer size={15} />
+        <span class="kaptu-mono-nums text-[10px] leading-none font-medium">
+          {delaySecs > 0 ? `${delaySecs}s` : "Timer"}
+        </span>
+      </button>
+
+      <button
+        type="button"
+        onclick={() => {
+          mode = "ocr";
+          engine.setShowLoupe(false);
+        }}
+        class="flex min-w-[44px] flex-col items-center justify-center gap-0.5 rounded-[9px] px-2 py-1.5 transition-colors {mode === 'ocr'
+          ? 'bg-white/[0.11] text-[var(--kaptu-text-primary)]'
+          : 'text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]'}"
+      >
+        <ScanText size={15} />
+        <span class="text-[10px] leading-none font-medium">OCR</span>
+      </button>
+
+      <button
+        type="button"
+        onclick={() => void enterColorPickerMode()}
+        title="Screen Color Picker (C)"
+        class="flex min-w-[44px] flex-col items-center justify-center gap-0.5 rounded-[9px] px-2 py-1.5 transition-colors {mode === 'color'
+          ? 'bg-[var(--kaptu-accent-soft)] text-[var(--kaptu-accent)]'
+          : 'text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]'}"
+      >
+        <Pipette size={15} />
+        <span class="text-[10px] leading-none font-medium">Color</span>
+      </button>
+
+      <button
+        type="button"
+        disabled={Boolean(session?.frozen) || busy}
+        onclick={() => void triggerFreezeNow()}
+        title="Freeze screen frame (F)"
+        class="flex min-w-[44px] flex-col items-center justify-center gap-0.5 rounded-[9px] px-2 py-1.5 transition-colors {session?.frozen
+          ? 'bg-[var(--kaptu-accent-soft)] text-[var(--kaptu-accent)]'
+          : 'text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]'}"
+      >
+        <Snowflake size={15} />
+        <span class="text-[10px] leading-none font-medium">Freeze</span>
+      </button>
+
+      {#if session?.last_selection && !hasSelection}
+        <button
+          type="button"
+          onclick={restoreLastSelection}
+          title="Repeat last area (R)"
+          class="flex min-w-[44px] flex-col items-center justify-center gap-0.5 rounded-[9px] px-2 py-1.5 text-[var(--kaptu-text-secondary)] transition-colors hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]"
+        >
+          <RotateCcw size={15} />
+          <span class="text-[10px] leading-none font-medium">Last</span>
+        </button>
+      {/if}
+    </div>
+
+    <!-- Right Island: Live Dimensions & Instant Actions -->
+    <div class="kaptu-hud flex items-center gap-1.5 rounded-[13px] px-2 py-1.5">
+      {#if hasSelection && selection}
+        <!-- Editable W × H Dimension Readout -->
+        <div class="flex items-center gap-1 pr-1">
+          <input
+            type="text"
+            inputmode="numeric"
+            aria-label="Selection width"
+            value={Math.round(selection.width)}
+            onchange={(e) => updateSelectionDimension("width", (e.currentTarget as HTMLInputElement).value)}
+            class="kaptu-mono-nums w-[46px] rounded-[6px] border border-white/10 bg-black/45 px-1.5 py-1 text-center text-[11px] font-medium text-[var(--kaptu-text-primary)] outline-none focus:border-[var(--kaptu-border-accent)]"
+          />
+          <span class="text-[10px] text-[var(--kaptu-text-muted)]">×</span>
+          <input
+            type="text"
+            inputmode="numeric"
+            aria-label="Selection height"
+            value={Math.round(selection.height)}
+            onchange={(e) => updateSelectionDimension("height", (e.currentTarget as HTMLInputElement).value)}
+            class="kaptu-mono-nums w-[46px] rounded-[6px] border border-white/10 bg-black/45 px-1.5 py-1 text-center text-[11px] font-medium text-[var(--kaptu-text-primary)] outline-none focus:border-[var(--kaptu-border-accent)]"
+          />
+        </div>
+
+        <span class="h-5 w-px bg-[var(--kaptu-border-subtle)]"></span>
+
+        <button
+          type="button"
+          disabled={busy}
+          onclick={() => selection && finalizeSelection(selection, { copy: true })}
+          title="Copy to clipboard (Enter)"
+          class="flex items-center gap-1.5 rounded-[8px] bg-[var(--kaptu-accent)] px-2.5 py-1.5 text-xs font-semibold text-slate-950 shadow-[var(--kaptu-accent-glow)] transition-all hover:opacity-90 active:scale-[0.97]"
+        >
+          <Copy size={13} />
+          <span>{delaySecs > 0 ? `Copy ${delaySecs}s` : "Copy"}</span>
+        </button>
+
+        <button
+          type="button"
+          disabled={busy}
+          onclick={() => selection && finalizeSelection(selection, { copy: false, save: true })}
+          title="Save PNG"
+          aria-label="Save PNG"
+          class="flex h-7 w-7 items-center justify-center rounded-[7px] text-[var(--kaptu-text-secondary)] transition-colors hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]"
+        >
+          <Download size={14} />
+        </button>
+
+        <button
+          type="button"
+          disabled={busy}
+          onclick={() => selection && finalizeSelection(selection, { openEditor: true })}
+          title="Annotate & Beautify"
+          aria-label="Annotate"
+          class="flex h-7 w-7 items-center justify-center rounded-[7px] text-[var(--kaptu-text-secondary)] transition-colors hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]"
+        >
+          <Pencil size={14} />
+        </button>
+
+        <button
+          type="button"
+          disabled={busy}
+          onclick={() => selection && finalizeSelection(selection, { openPin: true })}
+          title="Pin to screen"
+          aria-label="Pin"
+          class="flex h-7 w-7 items-center justify-center rounded-[7px] text-[var(--kaptu-text-secondary)] transition-colors hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]"
+        >
+          <Pin size={14} />
+        </button>
+      {:else if delaySecs > 0}
+        <button
+          type="button"
+          onclick={() => void runDelayedCaptureNow()}
+          title="Count down and capture automatically (T)"
+          class="rounded-[8px] bg-[var(--kaptu-accent)] px-3 py-1.5 text-xs font-semibold text-slate-950 shadow-[var(--kaptu-accent-glow)] transition-opacity hover:opacity-90"
+        >
+          Start {delaySecs}s
+        </button>
+      {/if}
+
+      <button
+        type="button"
+        onclick={() => void dismissOverlay()}
+        title="Cancel (Esc)"
+        aria-label="Cancel capture"
+        class="flex h-7 w-7 items-center justify-center rounded-[7px] text-[var(--kaptu-text-muted)] transition-colors hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]"
+      >
+        <X size={14} />
+      </button>
+    </div>
   </div>
 </main>

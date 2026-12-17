@@ -21,11 +21,11 @@ use crate::cli::LaunchMode;
 use crate::commands::{
     AppState, cancel_capture, cancel_delayed_capture, capture_with_delay, close_gallery,
     confirm_capture, copy_text, dispatch_action, editor_export_copy, editor_export_pin,
-    editor_export_save, gallery_copy, gallery_delete, gallery_list, gallery_open_editor,
-    gallery_open_pin, gallery_pack_zip, gallery_refresh, gallery_save, gallery_stitch_collage,
-    get_active_session, get_config, get_ui_platform_info, open_gallery, overlay_ready,
-    quick_access_copy, quick_access_dismiss, quick_access_list, quick_access_open_editor,
-    quick_access_open_pin, quick_access_save, save_config,
+    editor_export_save, freeze_active_capture, gallery_copy, gallery_delete, gallery_list,
+    gallery_open_editor, gallery_open_pin, gallery_pack_zip, gallery_refresh, gallery_save,
+    gallery_stitch_collage, get_active_session, get_config, get_ui_platform_info, open_gallery,
+    overlay_ready, quick_access_copy, quick_access_dismiss, quick_access_list,
+    quick_access_open_editor, quick_access_open_pin, quick_access_save, save_config,
 };
 use crate::gallery::prewarm_gallery_window;
 use crate::ipc_server::{spawn_ipc_listener, try_send_action_to_running_instance};
@@ -175,6 +175,7 @@ pub fn run_with_launch_mode(mode: LaunchMode) {
             overlay_ready,
             confirm_capture,
             cancel_capture,
+            freeze_active_capture,
             capture_with_delay,
             cancel_delayed_capture,
             copy_text,

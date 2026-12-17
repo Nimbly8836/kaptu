@@ -27,6 +27,9 @@ pub struct CaptureSession {
     pub display: DisplayFrameMeta,
     pub windows: Vec<WindowInfo>,
     pub last_selection: Option<NormalizedRect>,
+    /// When `false`, the overlay stays transparent over the live desktop (CleanShot X default);
+    /// when `true`, a frozen frame is available at `kaptu://frame/{session_id}`.
+    pub frozen: bool,
 }
 
 /// Persisted lightweight local history entry for Quick Access & History browser.

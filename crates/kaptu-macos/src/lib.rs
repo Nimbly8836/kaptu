@@ -1,10 +1,14 @@
 //! macOS platform backend for Kaptu.
 //!
 //! Uses Apache-2.0 `xcap` (CoreGraphics / ScreenCaptureKit) for capture & window
-//! enumeration, and MIT/Apache-2.0 `arboard` (`NSPasteboard`) for clipboard.
+//! enumeration, MIT/Apache-2.0 `arboard` (`NSPasteboard`) for clipboard, and
+//! native AppKit `NSWindow` (`NSScreenSaverWindowLevel` + `setFrame:display:`)
+//! so overlays cover the Menu Bar and Dock 1-to-1 with zero ghosting or offset.
 
 use std::sync::Arc;
 
+#[cfg(target_os = "macos")]
+use kaptu_core::ScreenCorner;
 use kaptu_core::{
     CaptureBackend, CapturedFrame, ClipboardBackend, DisplayFrameMeta, KaptuError, OcrBackend,
     OcrResult, OverlayHandle, OverlaySurface, PlatformServices, Result, WindowInfo, WindowLocator,
@@ -129,6 +133,35 @@ impl CaptureBackend for MacOsCaptureBackend {
 #[derive(Debug, Default)]
 pub struct MacOsWindowLocator;
 
+/// System/shell processes whose full-screen or status-bar windows should never
+/// be snapped as user windows during hover detection.
+#[cfg(target_os = "macos")]
+fn is_ignored_macos_window(app_name: &str, title: &str) -> bool {
+    const IGNORED_APPS: &[&str] = &[
+        "Dock",
+        "Window Server",
+        "Wallpaper",
+        "Control Center",
+        "SystemUIServer",
+        "Notification Center",
+        "Spotlight",
+        "TextInputMenuAgent",
+        "AutoFill",
+        "Kaptu",
+        "kaptu",
+    ];
+    if IGNORED_APPS
+        .iter()
+        .any(|ignored| app_name.eq_ignore_ascii_case(ignored))
+    {
+        return true;
+    }
+    matches!(
+        title,
+        "Kaptu" | "Kaptu Overlay" | "Kaptu Quick Access" | "Kaptu Gallery"
+    )
+}
+
 #[cfg(target_os = "macos")]
 impl WindowLocator for MacOsWindowLocator {
     fn list_visible_windows(&self) -> Result<Vec<WindowInfo>> {
@@ -141,20 +174,32 @@ impl WindowLocator for MacOsWindowLocator {
             }
             let width = win.width().unwrap_or(0) as f64;
             let height = win.height().unwrap_or(0) as f64;
-            if width <= 1.0 || height <= 1.0 {
+            if width <= 20.0 || height <= 20.0 {
                 continue;
             }
             let title = win.title().unwrap_or_default();
             let app_id = win.app_name().unwrap_or_default();
-            if title == "Kaptu Overlay" || title == "Kaptu Quick Access" || title == "Kaptu Gallery"
-            {
+            if is_ignored_macos_window(&app_id, &title) {
                 continue;
             }
-            let display_id = win
-                .current_monitor()
-                .ok()
+
+            let monitor = win.current_monitor().ok();
+            let display_id = monitor
+                .as_ref()
                 .and_then(|m| m.id().ok())
                 .map(|id| id.to_string());
+
+            // Skip untitled invisible desktop backdrop windows covering an entire display.
+            if title.is_empty()
+                && let Some(mon) = &monitor
+            {
+                let mw = mon.width().unwrap_or(0) as f64;
+                let mh = mon.height().unwrap_or(0) as f64;
+                if mw > 0.0 && mh > 0.0 && width >= mw * 0.98 && height >= mh * 0.98 {
+                    continue;
+                }
+            }
+
             out.push(WindowInfo {
                 id: win.id().unwrap_or(0).to_string(),
                 title,
@@ -187,6 +232,101 @@ impl WindowLocator for MacOsWindowLocator {
 #[derive(Debug, Default)]
 pub struct MacOsOverlaySurface;
 
+#[cfg(target_os = "macos")]
+impl MacOsOverlaySurface {
+    fn ns_window(handle: &OverlayHandle) -> Result<&objc2_app_kit::NSWindow> {
+        let raw = handle.native_ptr.ok_or_else(|| {
+            KaptuError::Overlay(format!(
+                "missing native NSWindow pointer for '{}'",
+                handle.window_label
+            ))
+        })?;
+        if raw == 0 {
+            return Err(KaptuError::Overlay(format!(
+                "null NSWindow pointer for '{}'",
+                handle.window_label
+            )));
+        }
+        // SAFETY: Pointer comes from Tauri's `WebviewWindow::ns_window()` on the main thread.
+        Ok(unsafe { &*(raw as *const objc2_app_kit::NSWindow) })
+    }
+
+    fn overlay_collection_behavior() -> objc2_app_kit::NSWindowCollectionBehavior {
+        use objc2_app_kit::NSWindowCollectionBehavior;
+        NSWindowCollectionBehavior::CanJoinAllSpaces
+            | NSWindowCollectionBehavior::Stationary
+            | NSWindowCollectionBehavior::IgnoresCycle
+            | NSWindowCollectionBehavior::FullScreenAuxiliary
+    }
+
+    fn primary_screen_height() -> f64 {
+        use objc2_app_kit::NSScreen;
+        use objc2_foundation::MainThreadMarker;
+
+        let Some(mtm) = MainThreadMarker::new() else {
+            return 0.0;
+        };
+        let screens = NSScreen::screens(mtm);
+        screens
+            .firstObject()
+            .map(|primary| primary.frame().size.height)
+            .unwrap_or(0.0)
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl OverlaySurface for MacOsOverlaySurface {
+    fn configure_overlay(&self, handle: &OverlayHandle) -> Result<()> {
+        let win = Self::ns_window(handle)?;
+        // Above both Menu Bar (24) and Dock (20), eliminating Dock reflection/ghosting.
+        win.setLevel(objc2_app_kit::NSScreenSaverWindowLevel);
+        win.setCollectionBehavior(Self::overlay_collection_behavior());
+        win.setHasShadow(false);
+        Ok(())
+    }
+
+    fn show_overlay(&self, handle: &OverlayHandle, display: &DisplayFrameMeta) -> Result<()> {
+        use objc2_foundation::{NSPoint, NSRect, NSSize};
+
+        let win = Self::ns_window(handle)?;
+        win.setLevel(objc2_app_kit::NSScreenSaverWindowLevel);
+        win.setCollectionBehavior(Self::overlay_collection_behavior());
+        win.setHasShadow(false);
+
+        // Convert top-left CoreGraphics display origin to bottom-left AppKit screen frame.
+        let primary_h = Self::primary_screen_height();
+        let origin_y = if primary_h > 0.0 {
+            primary_h - (display.logical_y + display.logical_height)
+        } else {
+            0.0
+        };
+        let frame = NSRect::new(
+            NSPoint::new(display.logical_x, origin_y),
+            NSSize::new(display.logical_width, display.logical_height),
+        );
+        win.setFrame_display(frame, true);
+        Ok(())
+    }
+
+    fn hide_overlay(&self, _handle: &OverlayHandle) -> Result<()> {
+        Ok(())
+    }
+
+    fn configure_floating_panel(
+        &self,
+        handle: &OverlayHandle,
+        _corner: ScreenCorner,
+        _margin: i32,
+    ) -> Result<()> {
+        let win = Self::ns_window(handle)?;
+        win.setLevel(objc2_app_kit::NSStatusWindowLevel);
+        win.setCollectionBehavior(Self::overlay_collection_behavior());
+        win.setHasShadow(false);
+        Ok(())
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
 impl OverlaySurface for MacOsOverlaySurface {
     fn configure_overlay(&self, _handle: &OverlayHandle) -> Result<()> {
         Ok(())

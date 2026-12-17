@@ -205,7 +205,7 @@ export class CanvasEngine {
     }
 
     this.renderScrim(ctx, width, height);
-    this.renderSelectionOrHover(ctx, width);
+    this.renderSelectionOrHover(ctx);
     this.renderCrosshairs(ctx, width, height);
     this.renderMagnifier(ctx, width, height);
   }
@@ -228,69 +228,90 @@ export class CanvasEngine {
     }
   }
 
-  private renderSelectionOrHover(ctx: CanvasRenderingContext2D, viewportWidth: number): void {
+  private renderSelectionOrHover(ctx: CanvasRenderingContext2D): void {
     const sel = this.selection.rect;
     if (sel && sel.width > 0 && sel.height > 0) {
-      // Double-contrast hairline: dark outer halo + luminous cyan inner border
-      // so the selection reads cleanly on both white documents and black terminals.
-      ctx.save();
-      ctx.strokeStyle = "rgba(0, 0, 0, 0.55)";
-      ctx.lineWidth = 3;
-      ctx.strokeRect(sel.x + 0.5, sel.y + 0.5, sel.width - 1, sel.height - 1);
+      const left = sel.x;
+      const top = sel.y;
+      const right = sel.x + sel.width;
+      const bottom = sel.y + sel.height;
 
-      ctx.strokeStyle = "#38bdf8";
-      ctx.lineWidth = 1.5;
-      ctx.strokeRect(sel.x + 0.5, sel.y + 0.5, sel.width - 1, sel.height - 1);
+      // Subtle crisp perimeter hairline
+      ctx.save();
+      ctx.strokeStyle = "rgba(0, 0, 0, 0.35)";
+      ctx.lineWidth = 2;
+      ctx.strokeRect(left + 0.5, top + 0.5, sel.width - 1, sel.height - 1);
+
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.32)";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(left + 0.5, top + 0.5, sel.width - 1, sel.height - 1);
       ctx.restore();
 
       // Subtle rule-of-thirds guides while actively dragging/resizing
       if (this.selection.isInteracting && sel.width >= 90 && sel.height >= 90) {
         ctx.save();
-        ctx.strokeStyle = "rgba(255, 255, 255, 0.22)";
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.18)";
         ctx.lineWidth = 1;
         ctx.beginPath();
         for (const frac of [1 / 3, 2 / 3]) {
-          const gx = Math.round(sel.x + sel.width * frac) + 0.5;
-          const gy = Math.round(sel.y + sel.height * frac) + 0.5;
-          ctx.moveTo(gx, sel.y + 1);
-          ctx.lineTo(gx, sel.y + sel.height - 1);
-          ctx.moveTo(sel.x + 1, gy);
-          ctx.lineTo(sel.x + sel.width - 1, gy);
+          const gx = Math.round(left + sel.width * frac) + 0.5;
+          const gy = Math.round(top + sel.height * frac) + 0.5;
+          ctx.moveTo(gx, top + 1);
+          ctx.lineTo(gx, bottom - 1);
+          ctx.moveTo(left + 1, gy);
+          ctx.lineTo(right - 1, gy);
         }
         ctx.stroke();
         ctx.restore();
       }
 
-      // 8 smooth circular resize handles (4 corners + 4 edge midpoints)
-      const mx = sel.x + sel.width / 2;
-      const my = sel.y + sel.height / 2;
-      const handles: [number, number][] = [
-        [sel.x, sel.y],
-        [mx, sel.y],
-        [sel.x + sel.width, sel.y],
-        [sel.x + sel.width, my],
-        [sel.x + sel.width, sel.y + sel.height],
-        [mx, sel.y + sel.height],
-        [sel.x, sel.y + sel.height],
-        [sel.x, my],
-      ];
+      // Crisp white L-shaped corner brackets & pill-shaped edge ticks
+      const arm = Math.min(13, Math.max(6, Math.min(sel.width, sel.height) * 0.25));
+      const tickHalf = Math.min(7, Math.max(4, Math.min(sel.width, sel.height) * 0.12));
+      const mx = left + sel.width * 0.5;
+      const my = top + sel.height * 0.5;
 
       ctx.save();
-      ctx.shadowColor = "rgba(0, 0, 0, 0.45)";
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = 2.75;
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      ctx.shadowColor = "rgba(0, 0, 0, 0.55)";
       ctx.shadowBlur = 4;
-      ctx.fillStyle = "#f8fafc";
-      ctx.strokeStyle = "#0ea5e9";
-      ctx.lineWidth = 1.5;
-      for (const [hx, hy] of handles) {
-        ctx.beginPath();
-        ctx.arc(hx, hy, 4, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-      }
-      ctx.restore();
 
-      // Floating dimension pill above top-left of selection
-      this.renderDimensionPill(ctx, sel, viewportWidth);
+      ctx.beginPath();
+      // Top-left L bracket
+      ctx.moveTo(left, top + arm);
+      ctx.lineTo(left, top);
+      ctx.lineTo(left + arm, top);
+      // Top-right L bracket
+      ctx.moveTo(right - arm, top);
+      ctx.lineTo(right, top);
+      ctx.lineTo(right, top + arm);
+      // Bottom-right L bracket
+      ctx.moveTo(right, bottom - arm);
+      ctx.lineTo(right, bottom);
+      ctx.lineTo(right - arm, bottom);
+      // Bottom-left L bracket
+      ctx.moveTo(left + arm, bottom);
+      ctx.lineTo(left, bottom);
+      ctx.lineTo(left, bottom - arm);
+
+      // Edge midpoint pill ticks (only when edge is wide enough to avoid crowding corners)
+      if (sel.width >= 56) {
+        ctx.moveTo(mx - tickHalf, top);
+        ctx.lineTo(mx + tickHalf, top);
+        ctx.moveTo(mx - tickHalf, bottom);
+        ctx.lineTo(mx + tickHalf, bottom);
+      }
+      if (sel.height >= 56) {
+        ctx.moveTo(left, my - tickHalf);
+        ctx.lineTo(left, my + tickHalf);
+        ctx.moveTo(right, my - tickHalf);
+        ctx.lineTo(right, my + tickHalf);
+      }
+      ctx.stroke();
+      ctx.restore();
       return;
     }
 
@@ -299,43 +320,11 @@ export class CanvasEngine {
       ctx.save();
       ctx.fillStyle = "rgba(56, 189, 248, 0.07)";
       ctx.fillRect(h.x, h.y, h.width, h.height);
-      ctx.strokeStyle = "rgba(56, 189, 248, 0.92)";
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.85)";
       ctx.lineWidth = 2;
       ctx.strokeRect(h.x + 1, h.y + 1, Math.max(0, h.width - 2), Math.max(0, h.height - 2));
       ctx.restore();
     }
-  }
-
-  private renderDimensionPill(
-    ctx: CanvasRenderingContext2D,
-    sel: NormalizedRect,
-    viewportWidth: number,
-  ): void {
-    const label = `${Math.round(sel.width)} × ${Math.round(sel.height)}`;
-    ctx.save();
-    ctx.font = '600 11px "JetBrains Mono", ui-monospace, monospace';
-    const textW = ctx.measureText(label).width;
-    const pillW = textW + 16;
-    const pillH = 22;
-
-    let px = sel.x;
-    let py = sel.y - pillH - 8;
-    if (py < 8) py = sel.y + 8;
-    if (px + pillW > viewportWidth - 8) px = viewportWidth - pillW - 8;
-    px = Math.max(8, px);
-
-    ctx.fillStyle = "rgba(20, 20, 23, 0.9)";
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.14)";
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.roundRect(px, py, pillW, pillH, 6);
-    ctx.fill();
-    ctx.stroke();
-
-    ctx.fillStyle = "#f4f4f7";
-    ctx.textBaseline = "middle";
-    ctx.fillText(label, px + 8, py + pillH / 2 + 0.5);
-    ctx.restore();
   }
 
   private renderCrosshairs(ctx: CanvasRenderingContext2D, width: number, height: number): void {
