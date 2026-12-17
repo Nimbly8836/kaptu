@@ -34,11 +34,11 @@ const FALLBACK_CONFIG: KaptuConfig = {
   },
   annotation: {
     color: { r: 244, g: 63, b: 94, a: 255 },
-    stroke_width: 3,
-    font_size: 16,
+    stroke_width: 6,
+    font_size: 26,
     counter_start: 1,
-    blur_radius: 12,
-    pixelate_block_size: 12,
+    blur_radius: 14,
+    pixelate_block_size: 14,
   },
   background: {
     enabled: false,

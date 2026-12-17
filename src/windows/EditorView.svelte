@@ -134,11 +134,11 @@
   let tool = $state<AnnotationTool>("arrow");
   let inspectorTab = $state<"style" | "background">("style");
   let activeColor = $state<RgbaColor>({ r: 244, g: 63, b: 94, a: 255 });
-  let strokeWidth = $state(4);
-  let fontSize = $state(20);
-  let rectCornerRadius = $state(6);
+  let strokeWidth = $state(7);
+  let fontSize = $state(28);
+  let rectCornerRadius = $state(8);
   let textPillBg = $state(true);
-  let pixelateBlockSize = $state(14);
+  let pixelateBlockSize = $state(16);
   let blurRadius = $state(14);
   let exportFormat = $state<ExportFormat>("png");
   let jpegQuality = $state(92);
@@ -150,7 +150,9 @@
   let cropDraft = $state<NormalizedRect | null>(null);
   let pendingTextPoint = $state<LogicalPoint | null>(null);
   let pendingTextValue = $state("");
+  let editingTextId = $state<string | null>(null);
   let textInputEl: HTMLInputElement | undefined = $state();
+  let userAdjustedStyle = false;
 
   // Drag tracking
   let dragStartImg: LogicalPoint | null = null;
@@ -181,7 +183,10 @@
   }
 
   function redraw() {
-    engine.render(scene, background, selectedId, draftItem, cropDraft);
+    const visibleScene = editingTextId
+      ? { ...scene, items: scene.items.filter((i) => i.id !== editingTextId) }
+      : scene;
+    engine.render(visibleScene, background, selectedId, draftItem, cropDraft);
     const layout = engine.getLayout();
     if (layout.canvasW > 1 && layout.canvasH > 1) {
       if (canvasSize.width !== layout.canvasW || canvasSize.height !== layout.canvasH) {
@@ -262,6 +267,17 @@
           doc.history.current.source_width = img.naturalWidth;
           doc.history.current.source_height = img.naturalHeight;
           scene = clonePlain(doc.history.current);
+        }
+        // Scale default stroke & text nicely for high-resolution Retina / 4K captures.
+        if (!userAdjustedStyle) {
+          const maxDim = Math.max(img.naturalWidth, img.naturalHeight);
+          if (maxDim >= 2400) {
+            strokeWidth = Math.max(strokeWidth, 10);
+            fontSize = Math.max(fontSize, 36);
+          } else if (maxDim >= 1500) {
+            strokeWidth = Math.max(strokeWidth, 7);
+            fontSize = Math.max(fontSize, 28);
+          }
         }
         redraw();
         requestAnimationFrame(() => fitZoomToStage());
@@ -388,6 +404,7 @@
   }
 
   function applyStrokeToSelected(width: number) {
+    userAdjustedStyle = true;
     strokeWidth = width;
     if (!selectedId) return;
     const nextItems = scene.items.map((item) => {
@@ -441,7 +458,28 @@
   function commitPendingText() {
     if (!pendingTextPoint) return;
     const trimmed = pendingTextValue.trim();
-    if (trimmed.length > 0) {
+    if (editingTextId) {
+      const targetId = editingTextId;
+      editingTextId = null;
+      if (trimmed.length > 0) {
+        const nextItems = scene.items.map((it) =>
+          it.id === targetId && it.kind === "text"
+            ? {
+                ...it,
+                text: trimmed,
+                color: { ...activeColor },
+                background_color: textPillBg ? { r: 16, g: 18, b: 24, a: 220 } : null,
+                font_size: fontSize,
+              }
+            : it,
+        );
+        commitScene({ ...scene, items: nextItems });
+      } else {
+        const nextItems = scene.items.filter((it) => it.id !== targetId);
+        selectedId = null;
+        commitScene({ ...scene, items: nextItems });
+      }
+    } else if (trimmed.length > 0) {
       const item: AnnotationItem = {
         kind: "text",
         id: newUuid(),
@@ -456,6 +494,29 @@
     }
     pendingTextPoint = null;
     pendingTextValue = "";
+  }
+
+  function handleCanvasDblClick(event: MouseEvent) {
+    const pt = engine.clientToImagePoint(event.clientX, event.clientY, scene.crop);
+    if (!pt) return;
+    for (let i = scene.items.length - 1; i >= 0; i--) {
+      const item = scene.items[i];
+      if (item.kind === "text" && hitTestItemHandle(item, pt, 14 / Math.max(0.3, zoom))) {
+        selectedId = item.id;
+        editingTextId = item.id;
+        pendingTextPoint = { ...item.position };
+        pendingTextValue = item.text;
+        activeColor = { ...item.color };
+        fontSize = item.font_size;
+        textPillBg = item.background_color !== null;
+        redraw();
+        setTimeout(() => {
+          textInputEl?.focus();
+          textInputEl?.select();
+        }, 0);
+        return;
+      }
+    }
   }
 
   function handlePointerDown(event: PointerEvent) {
@@ -489,13 +550,14 @@
     }
 
     if (tool === "counter") {
+      const badgeRadius = Math.max(15, Math.round(strokeWidth * 2.5));
       const item: AnnotationItem = {
         kind: "counter",
         id: newUuid(),
         center: pt,
         number: counterNext,
         color: { ...activeColor },
-        radius: 15,
+        radius: badgeRadius,
       };
       counterNext += 1;
       selectedId = item.id;
@@ -504,6 +566,7 @@
     }
 
     if (tool === "text") {
+      editingTextId = null;
       pendingTextPoint = pt;
       pendingTextValue = "";
       setTimeout(() => textInputEl?.focus(), 0);
@@ -683,6 +746,8 @@
         event.preventDefault();
         pendingTextPoint = null;
         pendingTextValue = "";
+        editingTextId = null;
+        redraw();
       } else if (event.key === "Enter") {
         event.preventDefault();
         commitPendingText();
@@ -794,8 +859,8 @@
 
     void getConfig().then((cfg) => {
       activeColor = { ...cfg.annotation.color };
-      strokeWidth = cfg.annotation.stroke_width;
-      fontSize = Math.max(14, cfg.annotation.font_size);
+      strokeWidth = Math.max(6, cfg.annotation.stroke_width);
+      fontSize = Math.max(24, cfg.annotation.font_size);
       pixelateBlockSize = cfg.annotation.pixelate_block_size;
       blurRadius = cfg.annotation.blur_radius;
       counterNext = cfg.annotation.counter_start;
@@ -971,50 +1036,40 @@
       class="relative flex flex-1 items-center justify-center overflow-auto bg-[#0d0f14] p-6"
     >
       {#if activeFrameKey}
-        <canvas
-          bind:this={canvasEl}
-          onpointerdown={handlePointerDown}
-          onpointermove={handlePointerMove}
-          onpointerup={handlePointerUp}
-          style="width: {canvasSize.width > 0 ? Math.max(1, Math.round(canvasSize.width * zoom)) : 0}px; height: {canvasSize.height > 0 ? Math.max(1, Math.round(canvasSize.height * zoom)) : 0}px;"
-          class="rounded-[4px] shadow-2xl {tool === 'select' ? 'cursor-default' : 'cursor-crosshair'}"
-        ></canvas>
+        {@const layout = engine.getLayout()}
+        {@const cropX = scene.crop ? Math.max(0, Math.floor(scene.crop.x)) : 0}
+        {@const cropY = scene.crop ? Math.max(0, Math.floor(scene.crop.y)) : 0}
+        <div class="relative inline-block shrink-0">
+          <canvas
+            bind:this={canvasEl}
+            onpointerdown={handlePointerDown}
+            onpointermove={handlePointerMove}
+            onpointerup={handlePointerUp}
+            ondblclick={handleCanvasDblClick}
+            style="width: {canvasSize.width > 0 ? Math.max(1, Math.round(canvasSize.width * zoom)) : 0}px; height: {canvasSize.height > 0 ? Math.max(1, Math.round(canvasSize.height * zoom)) : 0}px;"
+            class="block rounded-[4px] shadow-2xl {tool === 'select' ? 'cursor-default' : tool === 'text' ? 'cursor-text' : 'cursor-crosshair'}"
+          ></canvas>
+
+          <!-- Direct On-Image Inline Text Input -->
+          {#if pendingTextPoint}
+            {@const tx = (pendingTextPoint.x - cropX + layout.imgX) * zoom}
+            {@const ty = (pendingTextPoint.y - cropY + layout.imgY) * zoom}
+            {@const scaledFont = Math.max(11, fontSize * zoom)}
+            <input
+              bind:this={textInputEl}
+              bind:value={pendingTextValue}
+              type="text"
+              placeholder="Type…"
+              size={Math.max(4, pendingTextValue.length + 1)}
+              onpointerdown={(e) => e.stopPropagation()}
+              onblur={() => commitPendingText()}
+              style="left: {Math.round(tx - (textPillBg ? 9 * zoom : 2))}px; top: {Math.round(ty - (textPillBg ? 5 * zoom : 2))}px; font-size: {scaledFont.toFixed(1)}px; line-height: 1.2; color: {rgbaToCss(activeColor)}; background: {textPillBg ? 'rgba(16, 18, 24, 0.88)' : 'rgba(16, 18, 24, 0.25)'}; padding: {Math.max(2, Math.round(5 * zoom))}px {Math.max(4, Math.round(9 * zoom))}px;"
+              class="absolute z-20 min-w-[60px] rounded-[7px] border border-[var(--kaptu-border-accent)] font-semibold outline-none shadow-lg"
+            />
+          {/if}
+        </div>
       {:else}
         <p class="text-sm text-[var(--kaptu-text-muted)]">No capture loaded.</p>
-      {/if}
-
-      <!-- Inline Text Input Popover -->
-      {#if pendingTextPoint}
-        <div
-          class="kaptu-hud fixed top-16 left-1/2 z-20 flex -translate-x-1/2 items-center gap-2 rounded-[var(--kaptu-radius-md)] p-2"
-        >
-          <input
-            bind:this={textInputEl}
-            bind:value={pendingTextValue}
-            type="text"
-            placeholder="Type annotation text…"
-            class="w-64 rounded-[var(--kaptu-radius-sm)] border border-[var(--kaptu-border-accent)] bg-black/50 px-2.5 py-1.5 text-xs text-[var(--kaptu-text-primary)] outline-none"
-          />
-          <button
-            type="button"
-            onclick={commitPendingText}
-            class="flex items-center gap-1 rounded-[var(--kaptu-radius-sm)] bg-[var(--kaptu-accent)] px-2.5 py-1.5 text-xs font-semibold text-slate-950"
-          >
-            <Check size={13} />
-            <span>Add</span>
-          </button>
-          <button
-            type="button"
-            onclick={() => {
-              pendingTextPoint = null;
-              pendingTextValue = "";
-            }}
-            aria-label="Cancel text"
-            class="flex h-7 w-7 items-center justify-center rounded-[var(--kaptu-radius-sm)] text-[var(--kaptu-text-muted)] hover:bg-[var(--kaptu-surface-hover)]"
-          >
-            <X size={13} />
-          </button>
-        </div>
       {/if}
 
       <!-- Crop Confirmation Bar -->
@@ -1152,7 +1207,7 @@
             <input
               type="range"
               min="2"
-              max="18"
+              max="28"
               step="1"
               value={strokeWidth}
               oninput={(e) => applyStrokeToSelected(Number((e.currentTarget as HTMLInputElement).value))}
@@ -1170,9 +1225,13 @@
               <input
                 type="range"
                 min="12"
-                max="48"
+                max="72"
                 step="1"
-                bind:value={fontSize}
+                value={fontSize}
+                oninput={(e) => {
+                  userAdjustedStyle = true;
+                  fontSize = Number((e.currentTarget as HTMLInputElement).value);
+                }}
                 class="accent-[var(--kaptu-accent)]"
               />
             </label>

@@ -546,11 +546,11 @@ fn draw_vector_item(pixmap: &mut Pixmap, item: &AnnotationItem, ox: f32, oy: f32
             let px = -uy;
             let py = ux;
 
-            // Tapered arrow with swept concave wings & rounded tail matching Canvas 2D 1-to-1.
-            let head_len = (stroke_width * 5.2).clamp(16.0, 48.0).min(len * 0.56);
-            let wing_half = head_len * 0.44;
-            let neck_half = (stroke_width * 0.68).max(2.2).min(wing_half * 0.42);
-            let tail_half = (neck_half * 0.36).max(1.1);
+            // Bold tapered arrow with swept concave wings & rounded tail matching Canvas 2D 1-to-1.
+            let head_len = (stroke_width * 6.8).clamp(26.0, 76.0).min(len * 0.56);
+            let wing_half = head_len * 0.48;
+            let neck_half = (stroke_width * 1.15).max(4.0).min(wing_half * 0.46);
+            let tail_half = (neck_half * 0.40).max(2.0);
             let neck_dist = head_len * 0.78;
 
             let wing_base_x = ex - ux * head_len;

@@ -680,11 +680,11 @@ export class AnnotationCanvasEngine {
         const px = -uy;
         const py = ux;
 
-        // CleanShot-inspired tapered arrow with swept concave wings & rounded tail
-        const headLen = Math.min(len * 0.56, Math.max(16, Math.min(48, item.stroke_width * 5.2)));
-        const wingHalf = headLen * 0.44;
-        const neckHalf = Math.min(wingHalf * 0.42, Math.max(2.2, item.stroke_width * 0.68));
-        const tailHalf = Math.max(1.1, neckHalf * 0.36);
+        // Bold CleanShot-inspired tapered arrow with swept concave wings & rounded tail
+        const headLen = Math.min(len * 0.56, Math.max(26, Math.min(76, item.stroke_width * 6.8)));
+        const wingHalf = headLen * 0.48;
+        const neckHalf = Math.min(wingHalf * 0.46, Math.max(4, item.stroke_width * 1.15));
+        const tailHalf = Math.max(2, neckHalf * 0.4);
         const neckDist = headLen * 0.78;
 
         const wingBaseX = ex - ux * headLen;

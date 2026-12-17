@@ -66,11 +66,11 @@ impl Default for AnnotationDefaults {
     fn default() -> Self {
         Self {
             color: RgbaColor::rgb(244, 63, 94),
-            stroke_width: 3.0,
-            font_size: 16.0,
+            stroke_width: 6.0,
+            font_size: 26.0,
             counter_start: 1,
-            blur_radius: 12.0,
-            pixelate_block_size: 12,
+            blur_radius: 14.0,
+            pixelate_block_size: 14,
         }
     }
 }
