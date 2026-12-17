@@ -1,4 +1,4 @@
-**Kaptu**（源自世界语祈使动词 *kaptu*，意为“捕获！/ 截取！”）的核心定位可以收敛为一句话：**一套以 Tauri 2.0 为壳、Rust 为核心引擎、Web 为统一画布的轻量化全平台截图工具，通过“薄系统适配层 + 厚共享内核 + 全自绘无边框 UI”，将 macOS、Windows 与 Omarchy (Hyprland/Wayland) 的开发和界面差异压缩到最低。**
+**Kaptu** 的核心定位可以收敛为一句话：**一套以 Tauri 2.0 为壳、Rust 为核心引擎、Web 为统一画布的轻量化全平台截图工具，通过“薄系统适配层 + 厚共享内核 + 全自绘无边框 UI”，将 macOS、Windows 与 Omarchy (Hyprland/Wayland) 的开发和界面差异压缩到最低。**
 
 ---
 
