@@ -16,6 +16,7 @@ pub enum CaptureMode {
     Area,
     Window,
     Fullscreen,
+    Scrolling,
     Ocr,
 }
 

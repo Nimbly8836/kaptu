@@ -195,33 +195,36 @@ Primary local development and testing runs on **Omarchy (Arch Linux + Hyprland /
 
 Build incrementally; every milestone must compile cleanly and be verifiable end-to-end:
 
-### Milestone 0 — Workspace Skeleton & Contracts
+### Milestone 0 — Workspace Skeleton & Contracts ✅
 - Initialize Git repository, Cargo workspace (`kaptu-core`, `kaptu-linux`, `kaptu-macos`, `kaptu-windows`, `src-tauri`), and Svelte 5 + TypeScript + Vite + Tailwind CSS v4 frontend.
 - Implement the 5 traits, `Action` enum, capture/window/annotation/background DTOs, and `config.toml` loader/saver in `kaptu-core`.
-- Provide compilable stubs for `kaptu-macos` and `kaptu-windows`.
 
-### Milestone 1 — Omarchy Fast Capture Loop (MVP)
+### Milestone 1 — Omarchy Fast Capture Loop (MVP) ✅
 - Implement `kaptu-linux` backends: `CaptureBackend` (`libwayshot`), `WindowLocator` (Hyprland IPC), `OverlaySurface` (`gtk-layer-shell`), `ClipboardBackend` (`wl-clipboard-rs`).
 - Wire Tauri 2.0 resident daemon + single-instance CLI (`kaptu capture`) + pre-warmed transparent overlay window + `kaptu://frame/{id}` zero-copy protocol.
-- Complete minimal end-to-end flow: `kaptu capture` -> drag area -> confirm -> copy PNG to clipboard & save file.
 
-### Milestone 2 — All-in-One Overlay UX & Quick Access
-- Complete interactive overlay: window hover snapping, crosshairs, magnifier loupe + HEX readout, selection resize/move, keyboard nudging, repeat last area, fullscreen capture, delay timer, and floating All-in-One HUD bar.
-- Implement bottom-left **Quick Access** floating preview stack (`Copy`, `Save`, `Annotate`, `Pin`, `Close`).
+### Milestone 2 — All-in-One Overlay UX, 3×3 Capture Gallery & Quick Access ✅
+- Complete interactive overlay: live transparent mode + optional freeze (`F`), window hover snapping, crosshairs, explicit Color Picker (`C`), 8-way selection resize/move, keyboard nudging, repeat last area, fullscreen capture, delay timer, and selection-following dual-pill HUD.
+- Implement compact hover-reveal **Quick Access** corner card and centered **3×3 Capture Gallery** (`kaptu history`) with multi-select, zoomable lightbox preview, Pack ZIP, Stitch Collage, and Multi-Edit.
 
-### Milestone 3 — Vector Annotation Editor, Background Beautifier & Rust Exporter
-- Build pure-TS Canvas 2D vector engine (`src/engine/`) with selection, transforms, styling inspector, and undo/redo: Arrow, Line, Rectangle, Ellipse, Counter, Text, Highlighter, Freehand, Pixelate, Blur, and Crop.
-- Build Background Beautifier panel (original gradients, padding, inset, corner radius, shadow, aspect ratio).
-- Implement unified Rust rendering/export pipeline (`tiny-skia` + `image`) in `kaptu-core` matching Canvas 2D preview.
+### Milestone 3 — Vector Annotation Editor, Background Beautifier & Rust Exporter ✅
+- Build pure-TS Canvas 2D vector engine (`src/engine/`) with selection, transforms, styling inspector, direct on-image resizable text, tapered arrows, and undo/redo.
+- Build Background Beautifier panel (10 original presets, padding, inset, corner radius, shadow, aspect ratio).
+- Implement unified Rust rendering/export pipeline (`tiny-skia` + `fontdue` + `image`) in `kaptu-core` matching Canvas 2D preview.
+- Complete macOS (`xcap` + `arboard` + `objc2-app-kit` `NSWindow`) & Windows (`xcap` + `arboard`) backends, AUR `PKGBUILD`, and multi-platform GitHub Actions release pipeline.
 
-### Milestone 4 — Pin to Screen, OCR, History & Settings
-- Implement always-on-top frameless **Pin** window (drag, scroll-zoom, opacity, copy/close).
-- Implement `OcrBackend` (starting with Linux local Tesseract or ONNX RapidOCR behind the trait) and wire `Capture Text` into the All-in-One overlay.
-- Implement local capture history browser and visual Settings UI synced to `config.toml`.
+### Milestone 4 — Scrolling Capture (In Progress)
+- Implement OS-agnostic pure-Rust incremental vertical stitching engine (`kaptu-core::scroll`) resilient to sticky headers/footers.
+- Add click-through hollow border overlay (`scroll-frame`) + floating live `W × H` / `Done` / `Cancel` control bar, wired directly into Quick Access, 3×3 Gallery, and Annotation Editor.
 
-### Milestone 5 — macOS / Windows Backends & Packaging
-- Complete native trait implementations and global hotkeys in `kaptu-macos` and `kaptu-windows`.
-- Add packaging scripts: Arch/Omarchy AUR `PKGBUILD`, signed macOS `.dmg`, and Windows `.msi`.
+### Milestone 5 — Screen Recording & Keystroke / Mouse Click Visualization HUD
+- Add `InputMonitor` trait (macOS `CGEventTap`, Windows `WH_KEYBOARD_LL`/`WH_MOUSE_LL`, Linux `evdev`) driving a self-drawn click-through Keystroke Pill + Mouse Click Ripple overlay.
+- Add license-compliant `VideoRecorder` backend (macOS native `ScreenCaptureKit + AVAssetWriter`, Windows `Media Foundation`, Linux external hardware recorder `wl-screenrec`/`wf-recorder`/`ffmpeg` + built-in MIT GIF encoder), with optional background framing and clip trimming.
+
+### Milestone 6 — Capture Text (OCR), Pin Polish & Native Global Hotkeys
+- Implement `OcrBackend` (macOS Vision, Windows `Windows.Media.Ocr`, Linux Tesseract / ONNX RapidOCR) and wire `Capture Text` end-to-end.
+- Upgrade frameless **Pin** windows with scroll-zoom, opacity adjustment, and clipboard pinning (`kaptu pin`).
+- Add built-in global hotkeys for macOS and Windows.
 
 ---
 

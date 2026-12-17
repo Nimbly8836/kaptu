@@ -2,9 +2,21 @@
   import { onMount } from "svelte";
   import { fly, fade } from "svelte/transition";
   import { listen } from "@tauri-apps/api/event";
-  import { Check, Copy, Download, Grid3x3, Pencil, Pin, Timer, X } from "@lucide/svelte";
+  import {
+    ArrowDownToLine,
+    Check,
+    Copy,
+    Download,
+    Grid3x3,
+    Pencil,
+    Pin,
+    Timer,
+    X,
+  } from "@lucide/svelte";
   import {
     cancelDelayedCapture,
+    cancelScrollingCapture,
+    finishScrollingCapture,
     frameUrl,
     getConfig,
     openGallery,
@@ -15,11 +27,12 @@
     quickAccessOpenPin,
     quickAccessSave,
   } from "../lib/ipc";
-  import type { QuickAccessItem } from "../lib/types";
+  import type { QuickAccessItem, ScrollProgress } from "../lib/types";
 
   let items = $state<QuickAccessItem[]>([]);
   let copiedId = $state<string | null>(null);
   let countdown = $state<number | null>(null);
+  let scrollProgress = $state<ScrollProgress | null>(null);
   let autoDismissSecs = $state(0);
   let hovered = $state(false);
 
@@ -56,6 +69,7 @@
   onMount(() => {
     let unlistenItems: (() => void) | null = null;
     let unlistenCountdown: (() => void) | null = null;
+    let unlistenScroll: (() => void) | null = null;
     let dismissInterval: ReturnType<typeof setInterval> | null = null;
 
     void (async () => {
@@ -70,10 +84,13 @@
         unlistenCountdown = await listen<number | null>("kaptu://countdown", (event) => {
           countdown = event.payload;
         });
+        unlistenScroll = await listen<ScrollProgress | null>("kaptu://scroll-progress", (event) => {
+          scrollProgress = event.payload;
+        });
       }
 
       dismissInterval = setInterval(() => {
-        if (hovered || autoDismissSecs <= 0 || items.length === 0) return;
+        if (hovered || scrollProgress || autoDismissSecs <= 0 || items.length === 0) return;
         const now = Date.now();
         const cutoffMs = autoDismissSecs * 1000;
         for (const item of items) {
@@ -87,6 +104,7 @@
     return () => {
       if (unlistenItems) unlistenItems();
       if (unlistenCountdown) unlistenCountdown();
+      if (unlistenScroll) unlistenScroll();
       if (dismissInterval) clearInterval(dismissInterval);
     };
   });
@@ -97,6 +115,50 @@
   onpointerleave={() => (hovered = false)}
   class="flex h-full w-full flex-col justify-end gap-1.5 p-1"
 >
+  <!-- Live Scrolling Capture Control Bar -->
+  {#if scrollProgress}
+    <div
+      role="status"
+      in:fly={{ y: 10, duration: 140 }}
+      out:fade={{ duration: 100 }}
+      class="kaptu-hud flex w-full shrink-0 flex-col gap-1.5 rounded-[12px] p-2.5"
+    >
+      <div class="flex items-center justify-between gap-2">
+        <div class="flex items-center gap-2">
+          <span class="h-2 w-2 animate-pulse rounded-full bg-[var(--kaptu-accent)]"></span>
+          <ArrowDownToLine size={13} class="text-[var(--kaptu-accent)]" />
+          <span class="kaptu-mono-nums text-xs font-semibold text-[var(--kaptu-text-primary)]">
+            {scrollProgress.width} × {scrollProgress.height}
+          </span>
+        </div>
+        <div class="flex items-center gap-1">
+          <button
+            type="button"
+            onclick={() => void finishScrollingCapture()}
+            class="flex items-center gap-1 rounded-[7px] bg-[var(--kaptu-accent)] px-2.5 py-1 text-xs font-semibold text-slate-950 transition-opacity hover:opacity-90 active:scale-95"
+          >
+            <Check size={12} />
+            <span>Done</span>
+          </button>
+          <button
+            type="button"
+            onclick={() => void cancelScrollingCapture()}
+            aria-label="Cancel scrolling capture"
+            class="flex h-6 w-6 items-center justify-center rounded-[7px] text-[var(--kaptu-text-muted)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]"
+          >
+            <X size={13} />
+          </button>
+        </div>
+      </div>
+      <div class="flex items-center justify-between text-[10.5px] text-[var(--kaptu-text-secondary)]">
+        <span class="truncate">{scrollProgress.hint}</span>
+        <span class="kaptu-mono-nums shrink-0 text-[var(--kaptu-text-muted)]">
+          {scrollProgress.frames}f
+        </span>
+      </div>
+    </div>
+  {/if}
+
   <!-- Live Self-Timer Countdown Pill -->
   {#if countdown !== null}
     <div

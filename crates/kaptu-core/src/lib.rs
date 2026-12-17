@@ -8,6 +8,7 @@ pub mod history;
 pub mod pack;
 pub mod render;
 pub mod scene;
+pub mod scroll;
 pub mod state;
 pub mod traits;
 
@@ -23,6 +24,7 @@ pub use scene::{
     AnnotationItem, AnnotationScene, AnnotationTool, AspectRatioPreset, BackgroundFill,
     BackgroundSpec, ExportFormat, ExportSpec, RgbaColor,
 };
+pub use scroll::{ScrollStitchOutcome, ScrollStitcher};
 pub use state::{CaptureMode, CaptureSession, HistoryEntry, PlatformServices, QuickAccessItem};
 pub use traits::{
     CaptureBackend, ClipboardBackend, OcrBackend, OcrResult, OverlayHandle, OverlaySurface,

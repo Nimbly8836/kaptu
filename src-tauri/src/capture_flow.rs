@@ -773,6 +773,17 @@ pub fn handle_action(app: &AppHandle, action: Action) -> Result<ActionDispatchRe
                 ),
             })
         }
+        Action::CaptureScrolling => {
+            let session = start_capture(app, CaptureMode::Scrolling)?;
+            Ok(ActionDispatchResponse {
+                accepted: true,
+                action,
+                message: format!(
+                    "Scrolling capture region selection active on {}",
+                    session.display.id
+                ),
+            })
+        }
         Action::CaptureOcr => {
             let session = start_capture(app, CaptureMode::Ocr)?;
             Ok(ActionDispatchResponse {

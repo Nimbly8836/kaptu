@@ -14,6 +14,7 @@ import type {
   NormalizedRect,
   PackZipResult,
   QuickAccessItem,
+  ScrollProgress,
   UiPlatformInfo,
 } from "./types";
 
@@ -312,6 +313,28 @@ export async function editorExportPin(
     return { width: spec.scene.source_width, height: spec.scene.source_height, copied: false, saved_path: null };
   }
   return invoke<EditorExportResult>("editor_export_pin", { frameKey, spec });
+}
+
+export async function startScrollingCapture(selection: NormalizedRect): Promise<ScrollProgress> {
+  if (!isTauriRuntime()) {
+    return {
+      active: true,
+      width: Math.round(selection.width),
+      height: Math.round(selection.height),
+      frames: 1,
+      hint: "Scroll down smoothly…",
+    };
+  }
+  return invoke<ScrollProgress>("start_scrolling_capture", { selection });
+}
+
+export async function finishScrollingCapture(): Promise<CaptureCompleteResult> {
+  return invoke<CaptureCompleteResult>("finish_scrolling_capture");
+}
+
+export async function cancelScrollingCapture(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("cancel_scrolling_capture");
 }
 
 /** Zero-Base64 frame URL served directly from Rust memory via `kaptu://` (or `http://kaptu.localhost` on WebView2). */

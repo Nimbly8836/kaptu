@@ -7,6 +7,7 @@ pub mod ipc_server;
 mod platform;
 mod protocol;
 mod quick_access;
+mod scroll_flow;
 
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, RwLock};
@@ -19,13 +20,14 @@ use tracing_subscriber::EnvFilter;
 use crate::capture_flow::{handle_action, prewarm_overlay_window};
 use crate::cli::LaunchMode;
 use crate::commands::{
-    AppState, cancel_capture, cancel_delayed_capture, capture_with_delay, close_gallery,
-    confirm_capture, copy_text, dispatch_action, editor_export_copy, editor_export_pin,
-    editor_export_save, freeze_active_capture, gallery_copy, gallery_delete, gallery_list,
-    gallery_open_editor, gallery_open_pin, gallery_pack_zip, gallery_refresh, gallery_save,
-    gallery_stitch_collage, get_active_session, get_config, get_ui_platform_info, open_gallery,
-    overlay_ready, quick_access_copy, quick_access_dismiss, quick_access_list,
-    quick_access_open_editor, quick_access_open_pin, quick_access_save, save_config,
+    AppState, cancel_capture, cancel_delayed_capture, cancel_scrolling_capture, capture_with_delay,
+    close_gallery, confirm_capture, copy_text, dispatch_action, editor_export_copy,
+    editor_export_pin, editor_export_save, finish_scrolling_capture, freeze_active_capture,
+    gallery_copy, gallery_delete, gallery_list, gallery_open_editor, gallery_open_pin,
+    gallery_pack_zip, gallery_refresh, gallery_save, gallery_stitch_collage, get_active_session,
+    get_config, get_ui_platform_info, open_gallery, overlay_ready, quick_access_copy,
+    quick_access_dismiss, quick_access_list, quick_access_open_editor, quick_access_open_pin,
+    quick_access_save, save_config, start_scrolling_capture,
 };
 use crate::gallery::prewarm_gallery_window;
 use crate::ipc_server::{spawn_ipc_listener, try_send_action_to_running_instance};
@@ -110,6 +112,7 @@ pub fn run_with_launch_mode(mode: LaunchMode) {
             frames,
             history,
             active_capture: RwLock::new(None),
+            active_scroll: RwLock::new(None),
             last_selection: RwLock::new(None),
             quick_access: QuickAccessStore::default(),
             countdown_cancel: Arc::new(AtomicBool::new(false)),
@@ -199,6 +202,9 @@ pub fn run_with_launch_mode(mode: LaunchMode) {
             editor_export_copy,
             editor_export_save,
             editor_export_pin,
+            start_scrolling_capture,
+            finish_scrolling_capture,
+            cancel_scrolling_capture,
         ]);
 
     if let Err(err) = builder.run(tauri::generate_context!()) {

@@ -9,6 +9,7 @@ use uuid::Uuid;
 
 use crate::commands::AppState;
 use crate::platform::{overlay_handle_for_window, position_corner_window};
+use crate::scroll_flow::ScrollProgress;
 
 const QUICK_ACCESS_WIDTH: f64 = 248.0;
 const QUICK_ACCESS_CARD_HEIGHT: f64 = 156.0;
@@ -148,6 +149,57 @@ pub fn set_countdown(app: &AppHandle, remaining: Option<u32>) {
                 &window,
                 corner,
                 QUICK_ACCESS_WIDTH,
+                height,
+                f64::from(QUICK_ACCESS_MARGIN_PX),
+            );
+            let _ = window.show();
+        } else if !has_card {
+            let _ = window.hide();
+        } else {
+            let _ = window.set_size(Size::Logical(LogicalSize::new(
+                QUICK_ACCESS_WIDTH,
+                QUICK_ACCESS_CARD_HEIGHT,
+            )));
+            position_corner_window(
+                &window,
+                corner,
+                QUICK_ACCESS_WIDTH,
+                QUICK_ACCESS_CARD_HEIGHT,
+                f64::from(QUICK_ACCESS_MARGIN_PX),
+            );
+        }
+    });
+}
+
+/// Show or hide the live Scrolling Capture control bar inside the corner floating panel.
+pub fn set_scroll_progress(app: &AppHandle, progress: Option<ScrollProgress>) {
+    let state = app.state::<AppState>();
+    let has_card = state.quick_access.has_item();
+    let corner = state
+        .config
+        .read()
+        .map(|cfg| cfg.general.quick_access_corner)
+        .unwrap_or_default();
+    let app_handle = app.clone();
+
+    let _ = app.run_on_main_thread(move || {
+        let Some(window) = app_handle.get_webview_window("quick-access") else {
+            return;
+        };
+        let _ = window.emit("kaptu://scroll-progress", &progress);
+
+        if progress.is_some() {
+            let width = 280.0;
+            let height = if has_card {
+                QUICK_ACCESS_CARD_HEIGHT + 92.0
+            } else {
+                92.0
+            };
+            let _ = window.set_size(Size::Logical(LogicalSize::new(width, height)));
+            position_corner_window(
+                &window,
+                corner,
+                width,
                 height,
                 f64::from(QUICK_ACCESS_MARGIN_PX),
             );

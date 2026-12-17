@@ -20,6 +20,7 @@ use crate::gallery::{self, BatchSaveResult, PackZipResult};
 use crate::platform::{ModifierStyle, modifier_style};
 use crate::protocol::FrameStore;
 use crate::quick_access::{self, QuickAccessStore};
+use crate::scroll_flow::{self, ActiveScroll, ScrollProgress};
 
 /// Shared application state managed by Tauri.
 pub struct AppState {
@@ -28,6 +29,7 @@ pub struct AppState {
     pub frames: FrameStore,
     pub history: Arc<HistoryStore>,
     pub active_capture: RwLock<Option<ActiveCapture>>,
+    pub active_scroll: RwLock<Option<ActiveScroll>>,
     pub last_selection: RwLock<Option<NormalizedRect>>,
     pub quick_access: QuickAccessStore,
     pub countdown_cancel: Arc<AtomicBool>,
@@ -277,4 +279,22 @@ pub fn editor_export_pin(
     spec: ExportSpec,
 ) -> Result<EditorExportResult, String> {
     editor::export_pin(&app, &frame_key, spec)
+}
+
+#[tauri::command]
+pub fn start_scrolling_capture(
+    app: AppHandle,
+    selection: NormalizedRect,
+) -> Result<ScrollProgress, String> {
+    scroll_flow::start_scrolling_capture(&app, selection)
+}
+
+#[tauri::command]
+pub fn finish_scrolling_capture(app: AppHandle) -> Result<CaptureCompleteResult, String> {
+    scroll_flow::finish_scrolling_capture(&app)
+}
+
+#[tauri::command]
+pub fn cancel_scrolling_capture(app: AppHandle) {
+    scroll_flow::cancel_scrolling_capture(&app);
 }

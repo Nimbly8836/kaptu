@@ -3,6 +3,7 @@
   import { listen } from "@tauri-apps/api/event";
   import {
     AppWindow,
+    ArrowDownToLine,
     Check,
     Download,
     Monitor,
@@ -34,6 +35,7 @@
     getActiveSession,
     getConfig,
     overlayReady,
+    startScrollingCapture,
   } from "../lib/ipc";
   import type {
     CaptureMode,
@@ -268,6 +270,10 @@
     options?: { copy?: boolean; save?: boolean; openEditor?: boolean; openPin?: boolean },
   ) {
     if (busy || localRect.width < 2 || localRect.height < 2) return;
+    if (mode === "scrolling" && !options?.openEditor && !options?.openPin && !options?.save) {
+      await beginScrollingOnSelection(localRect);
+      return;
+    }
     busy = true;
     try {
       const globalRect = toGlobalRect(localRect);
@@ -287,6 +293,26 @@
       engine.setSelection(null);
       engine.setFrameImage(null);
       engine.setShowLoupe(false);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function beginScrollingOnSelection(localRect: NormalizedRect) {
+    if (busy || localRect.width < 16 || localRect.height < 32) {
+      showToast("Select a taller area to scroll-capture");
+      return;
+    }
+    busy = true;
+    try {
+      await startScrollingCapture(toGlobalRect(localRect));
+      selection = null;
+      activeHandle = null;
+      engine.setSelection(null);
+      engine.setFrameImage(null);
+      engine.setShowLoupe(false);
+    } catch (err) {
+      showToast(`Scroll capture failed: ${String(err)}`);
     } finally {
       busy = false;
     }
@@ -722,6 +748,28 @@
       >
         <AppWindow size={15} />
         <span class="text-[10px] leading-none font-medium">Window</span>
+      </button>
+
+      <button
+        type="button"
+        onclick={() => {
+          if (selection && selection.width >= 16 && selection.height >= 32) {
+            void beginScrollingOnSelection(selection);
+          } else {
+            mode = "scrolling";
+            hoveredWindow = null;
+            engine.setHoveredWindow(null, null);
+            engine.setShowLoupe(false);
+            showToast("Scrolling Capture — drag scrollable area, then click ✓ or Enter");
+          }
+        }}
+        title="Scrolling Capture — stitch long webpages & documents"
+        class="flex min-w-[50px] flex-col items-center justify-center gap-0.5 rounded-[9px] px-2 py-1.5 transition-colors {mode === 'scrolling'
+          ? 'bg-[var(--kaptu-accent-soft)] text-[var(--kaptu-accent)]'
+          : 'text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]'}"
+      >
+        <ArrowDownToLine size={15} />
+        <span class="text-[10px] leading-none font-medium">Scrolling</span>
       </button>
 
       <button

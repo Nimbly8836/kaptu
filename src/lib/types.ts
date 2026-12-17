@@ -8,13 +8,28 @@ export type Action =
   | { type: "capture_area" }
   | { type: "capture_window" }
   | { type: "capture_fullscreen" }
+  | { type: "capture_scrolling" }
   | { type: "capture_ocr" }
   | { type: "repeat_last_capture" }
   | { type: "pin_clipboard" }
   | { type: "open_history" }
   | { type: "open_settings" };
 
-export type CaptureMode = "all_in_one" | "area" | "window" | "fullscreen" | "ocr";
+export type CaptureMode =
+  | "all_in_one"
+  | "area"
+  | "window"
+  | "fullscreen"
+  | "scrolling"
+  | "ocr";
+
+export interface ScrollProgress {
+  active: boolean;
+  width: number;
+  height: number;
+  frames: number;
+  hint: string;
+}
 
 export type ModifierStyle = "meta" | "ctrl";
 

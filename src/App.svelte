@@ -4,6 +4,7 @@
   import OverlayView from "./windows/OverlayView.svelte";
   import PinView from "./windows/PinView.svelte";
   import QuickAccessView from "./windows/QuickAccessView.svelte";
+  import ScrollFrameView from "./windows/ScrollFrameView.svelte";
   import SettingsView from "./windows/SettingsView.svelte";
 
   const params = new URLSearchParams(window.location.search);
@@ -16,6 +17,8 @@
   <QuickAccessView />
 {:else if view === "gallery"}
   <GalleryView />
+{:else if view === "scroll-frame"}
+  <ScrollFrameView />
 {:else if view === "editor"}
   <EditorView />
 {:else if view === "pin"}
