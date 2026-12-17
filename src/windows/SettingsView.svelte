@@ -591,6 +591,6 @@ exec-once = kaptu daemon`;
 
   <footer class="flex h-8 shrink-0 items-center justify-between border-t border-[var(--kaptu-border-subtle)] px-4 text-[11px] text-[var(--kaptu-text-muted)]">
     <span>{statusMessage}</span>
-    <span class="kaptu-mono-nums">v0.1.0</span>
+    <span class="kaptu-mono-nums">v0.2.0</span>
   </footer>
 </div>
