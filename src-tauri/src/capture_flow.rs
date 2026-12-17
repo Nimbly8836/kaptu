@@ -784,6 +784,17 @@ pub fn handle_action(app: &AppHandle, action: Action) -> Result<ActionDispatchRe
                 ),
             })
         }
+        Action::CaptureRecord => {
+            let session = start_capture(app, CaptureMode::Record)?;
+            Ok(ActionDispatchResponse {
+                accepted: true,
+                action,
+                message: format!(
+                    "Screen recording region selection active on {}",
+                    session.display.id
+                ),
+            })
+        }
         Action::CaptureOcr => {
             let session = start_capture(app, CaptureMode::Ocr)?;
             Ok(ActionDispatchResponse {

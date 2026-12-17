@@ -25,6 +25,7 @@ COMMANDS:
   window       Capture a hovered desktop window
   fullscreen   Capture the active display immediately
   scroll       Start interactive scrolling long capture
+  record       Start screen recording (MP4 / GIF + keystroke & click HUD)
   ocr          Capture region and extract text to clipboard
   repeat       Repeat the last capture region
   pin          Pin clipboard image on top of desktop

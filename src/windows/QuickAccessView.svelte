@@ -8,8 +8,11 @@
     Copy,
     Download,
     Grid3x3,
+    Keyboard,
+    MousePointerClick,
     Pencil,
     Pin,
+    Square,
     Timer,
     X,
   } from "@lucide/svelte";
@@ -26,15 +29,25 @@
     quickAccessOpenEditor,
     quickAccessOpenPin,
     quickAccessSave,
+    stopRecording,
+    toggleRecordingHud,
   } from "../lib/ipc";
-  import type { QuickAccessItem, ScrollProgress } from "../lib/types";
+  import type { QuickAccessItem, RecordingProgress, ScrollProgress } from "../lib/types";
 
   let items = $state<QuickAccessItem[]>([]);
   let copiedId = $state<string | null>(null);
   let countdown = $state<number | null>(null);
   let scrollProgress = $state<ScrollProgress | null>(null);
+  let recordingProgress = $state<RecordingProgress | null>(null);
   let autoDismissSecs = $state(0);
   let hovered = $state(false);
+
+  function formatElapsed(ms: number): string {
+    const totalSec = Math.floor(ms / 1000);
+    const min = Math.floor(totalSec / 60);
+    const sec = totalSec % 60;
+    return `${String(min).padStart(2, "0")}:${String(sec).padStart(2, "0")}`;
+  }
 
   const isTauri = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -70,6 +83,7 @@
     let unlistenItems: (() => void) | null = null;
     let unlistenCountdown: (() => void) | null = null;
     let unlistenScroll: (() => void) | null = null;
+    let unlistenRecord: (() => void) | null = null;
     let dismissInterval: ReturnType<typeof setInterval> | null = null;
 
     void (async () => {
@@ -87,10 +101,17 @@
         unlistenScroll = await listen<ScrollProgress | null>("kaptu://scroll-progress", (event) => {
           scrollProgress = event.payload;
         });
+        unlistenRecord = await listen<RecordingProgress | null>(
+          "kaptu://recording-progress",
+          (event) => {
+            recordingProgress = event.payload;
+          },
+        );
       }
 
       dismissInterval = setInterval(() => {
-        if (hovered || scrollProgress || autoDismissSecs <= 0 || items.length === 0) return;
+        if (hovered || scrollProgress || recordingProgress || autoDismissSecs <= 0 || items.length === 0)
+          return;
         const now = Date.now();
         const cutoffMs = autoDismissSecs * 1000;
         for (const item of items) {
@@ -105,6 +126,7 @@
       if (unlistenItems) unlistenItems();
       if (unlistenCountdown) unlistenCountdown();
       if (unlistenScroll) unlistenScroll();
+      if (unlistenRecord) unlistenRecord();
       if (dismissInterval) clearInterval(dismissInterval);
     };
   });
@@ -115,6 +137,74 @@
   onpointerleave={() => (hovered = false)}
   class="flex h-full w-full flex-col justify-end gap-1.5 p-1"
 >
+  <!-- Live Screen Recording Control Bar -->
+  {#if recordingProgress}
+    <div
+      role="status"
+      in:fly={{ y: 10, duration: 140 }}
+      out:fade={{ duration: 100 }}
+      class="kaptu-hud flex w-full shrink-0 flex-col gap-1.5 rounded-[12px] p-2.5"
+    >
+      <div class="flex items-center justify-between gap-2">
+        <div class="flex items-center gap-2">
+          <span class="h-2.5 w-2.5 animate-pulse rounded-full bg-rose-500 shadow-[0_0_10px_rgba(244,63,94,0.7)]"></span>
+          <span class="kaptu-mono-nums text-xs font-semibold text-[var(--kaptu-text-primary)]">
+            {formatElapsed(recordingProgress.elapsed_ms)}
+          </span>
+          <span class="kaptu-mono-nums rounded bg-white/8 px-1.5 py-0.5 text-[10px] uppercase text-[var(--kaptu-text-secondary)]">
+            {recordingProgress.format}
+          </span>
+        </div>
+
+        <div class="flex items-center gap-1">
+          <button
+            type="button"
+            onclick={() =>
+              recordingProgress &&
+              toggleRecordingHud({ showKeystrokes: !recordingProgress.show_keystrokes })}
+            title="Toggle keystroke overlay"
+            aria-label="Toggle keystroke overlay"
+            class="flex h-6 w-6 items-center justify-center rounded-[6px] transition-colors {recordingProgress.show_keystrokes
+              ? 'bg-[var(--kaptu-accent-soft)] text-[var(--kaptu-accent)]'
+              : 'text-[var(--kaptu-text-muted)] hover:bg-[var(--kaptu-surface-hover)]'}"
+          >
+            <Keyboard size={12} />
+          </button>
+
+          <button
+            type="button"
+            onclick={() =>
+              recordingProgress &&
+              toggleRecordingHud({ showMouseClicks: !recordingProgress.show_mouse_clicks })}
+            title="Toggle mouse click ripples"
+            aria-label="Toggle mouse click ripples"
+            class="flex h-6 w-6 items-center justify-center rounded-[6px] transition-colors {recordingProgress.show_mouse_clicks
+              ? 'bg-[var(--kaptu-accent-soft)] text-[var(--kaptu-accent)]'
+              : 'text-[var(--kaptu-text-muted)] hover:bg-[var(--kaptu-surface-hover)]'}"
+          >
+            <MousePointerClick size={12} />
+          </button>
+
+          <button
+            type="button"
+            onclick={() => void stopRecording()}
+            class="flex items-center gap-1 rounded-[7px] bg-rose-500 px-2.5 py-1 text-xs font-semibold text-white transition-opacity hover:opacity-90 active:scale-95"
+          >
+            <Square size={10} class="fill-current" />
+            <span>Stop</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="flex items-center justify-between text-[10px] text-[var(--kaptu-text-secondary)]">
+        <span class="truncate">{recordingProgress.hint ?? recordingProgress.encoder}</span>
+        <span class="kaptu-mono-nums shrink-0 text-[var(--kaptu-text-muted)]">
+          {recordingProgress.width}×{recordingProgress.height}
+        </span>
+      </div>
+    </div>
+  {/if}
+
   <!-- Live Scrolling Capture Control Bar -->
   {#if scrollProgress}
     <div

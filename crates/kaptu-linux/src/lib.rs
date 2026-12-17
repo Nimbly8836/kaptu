@@ -5,6 +5,7 @@
 
 mod capture;
 mod clipboard;
+mod input;
 mod ocr;
 mod overlay;
 mod window;
@@ -15,11 +16,12 @@ use kaptu_core::PlatformServices;
 
 pub use capture::WayshotCaptureBackend;
 pub use clipboard::WaylandClipboardBackend;
+pub use input::LinuxEvdevInputMonitor;
 pub use ocr::LinuxOcrBackend;
 pub use overlay::LayerShellOverlaySurface;
 pub use window::HyprlandWindowLocator;
 
-/// Assemble the 5 Linux/Omarchy platform services.
+/// Assemble the Linux/Omarchy platform services.
 pub fn create_platform_services() -> PlatformServices {
     PlatformServices {
         capture: Arc::new(WayshotCaptureBackend),
@@ -27,5 +29,6 @@ pub fn create_platform_services() -> PlatformServices {
         overlay: Arc::new(LayerShellOverlaySurface),
         clipboard: Arc::new(WaylandClipboardBackend),
         ocr: Arc::new(LinuxOcrBackend),
+        input: Arc::new(LinuxEvdevInputMonitor),
     }
 }

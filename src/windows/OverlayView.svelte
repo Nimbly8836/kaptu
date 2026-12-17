@@ -6,7 +6,9 @@
     ArrowDownToLine,
     Check,
     Download,
+    Keyboard,
     Monitor,
+    MousePointerClick,
     Pencil,
     Pin,
     Pipette,
@@ -15,6 +17,7 @@
     ScanText,
     Snowflake,
     Timer,
+    Video,
     X,
   } from "@lucide/svelte";
   import { CanvasEngine } from "../engine/canvas-engine";
@@ -35,6 +38,7 @@
     getActiveSession,
     getConfig,
     overlayReady,
+    startRecording,
     startScrollingCapture,
   } from "../lib/ipc";
   import type {
@@ -42,6 +46,7 @@
     CaptureSession,
     LogicalPoint,
     NormalizedRect,
+    RecordingFormat,
     WindowInfo,
   } from "../lib/types";
 
@@ -59,6 +64,9 @@
   let dragStartPoint = $state<LogicalPoint | null>(null);
   let dragOriginRect = $state<NormalizedRect | null>(null);
   let delaySecs = $state(0);
+  let recordFormat = $state<RecordingFormat>("mp4");
+  let recordShowKeys = $state(true);
+  let recordShowClicks = $state(true);
   let toastText = $state<string | null>(null);
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
   let busy = $state(false);
@@ -274,6 +282,10 @@
       await beginScrollingOnSelection(localRect);
       return;
     }
+    if (mode === "record" && !options?.openEditor && !options?.openPin && !options?.save) {
+      await beginRecordingOnSelection(localRect);
+      return;
+    }
     busy = true;
     try {
       const globalRect = toGlobalRect(localRect);
@@ -313,6 +325,32 @@
       engine.setShowLoupe(false);
     } catch (err) {
       showToast(`Scroll capture failed: ${String(err)}`);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function beginRecordingOnSelection(localRect: NormalizedRect) {
+    if (busy || localRect.width < 16 || localRect.height < 16) {
+      showToast("Select a recording area first");
+      return;
+    }
+    busy = true;
+    try {
+      await startRecording({
+        selection: toGlobalRect(localRect),
+        format: recordFormat,
+        fps: recordFormat === "gif" ? 12 : 30,
+        show_keystrokes: recordShowKeys,
+        show_mouse_clicks: recordShowClicks,
+      });
+      selection = null;
+      activeHandle = null;
+      engine.setSelection(null);
+      engine.setFrameImage(null);
+      engine.setShowLoupe(false);
+    } catch (err) {
+      showToast(`Recording failed: ${String(err)}`);
     } finally {
       busy = false;
     }
@@ -774,6 +812,26 @@
 
       <button
         type="button"
+        onclick={() => {
+          mode = "record";
+          hoveredWindow = null;
+          engine.setHoveredWindow(null, null);
+          engine.setShowLoupe(false);
+          if (!hasSelection) {
+            showToast("Record — drag area, then click Rec or press Enter");
+          }
+        }}
+        title="Screen Recording (MP4 / GIF + Keystrokes & Clicks)"
+        class="flex min-w-[46px] flex-col items-center justify-center gap-0.5 rounded-[9px] px-2 py-1.5 transition-colors {mode === 'record'
+          ? 'bg-rose-500/20 text-rose-400'
+          : 'text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]'}"
+      >
+        <Video size={15} />
+        <span class="text-[10px] leading-none font-medium">Record</span>
+      </button>
+
+      <button
+        type="button"
         onclick={cycleDelayTimer}
         title="Cycle self-timer (0s / 3s / 5s)"
         class="flex min-w-[46px] flex-col items-center justify-center gap-0.5 rounded-[9px] px-2 py-1.5 transition-colors {delaySecs > 0
@@ -864,49 +922,95 @@
 
         <span class="h-5 w-px bg-[var(--kaptu-border-subtle)]"></span>
 
-        <button
-          type="button"
-          disabled={busy}
-          onclick={() => selection && finalizeSelection(selection)}
-          title={delaySecs > 0 ? `Capture in ${delaySecs}s (Enter)` : "Confirm capture (Enter)"}
-          aria-label="Confirm capture"
-          class="flex h-7 w-7 items-center justify-center rounded-[7px] text-[var(--kaptu-text-primary)] transition-colors hover:bg-[var(--kaptu-surface-hover)] active:scale-95"
-        >
-          <Check size={15} />
-        </button>
+        {#if mode === "record"}
+          <button
+            type="button"
+            onclick={() => (recordFormat = recordFormat === "mp4" ? "gif" : "mp4")}
+            title="Toggle MP4 / GIF format"
+            class="kaptu-mono-nums rounded-[6px] border border-white/12 bg-black/40 px-2 py-1 text-[10.5px] font-semibold uppercase text-[var(--kaptu-text-primary)] hover:bg-[var(--kaptu-surface-hover)]"
+          >
+            {recordFormat}
+          </button>
 
-        <button
-          type="button"
-          disabled={busy}
-          onclick={() => selection && finalizeSelection(selection, { copy: false, save: true })}
-          title="Save PNG"
-          aria-label="Save PNG"
-          class="flex h-7 w-7 items-center justify-center rounded-[7px] text-[var(--kaptu-text-secondary)] transition-colors hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]"
-        >
-          <Download size={14} />
-        </button>
+          <button
+            type="button"
+            onclick={() => (recordShowKeys = !recordShowKeys)}
+            title="Show keystrokes overlay"
+            aria-label="Toggle keystrokes overlay"
+            class="flex h-7 w-7 items-center justify-center rounded-[7px] transition-colors {recordShowKeys
+              ? 'bg-[var(--kaptu-accent-soft)] text-[var(--kaptu-accent)]'
+              : 'text-[var(--kaptu-text-muted)] hover:bg-[var(--kaptu-surface-hover)]'}"
+          >
+            <Keyboard size={14} />
+          </button>
 
-        <button
-          type="button"
-          disabled={busy}
-          onclick={() => selection && finalizeSelection(selection, { openEditor: true })}
-          title="Annotate & Beautify"
-          aria-label="Annotate"
-          class="flex h-7 w-7 items-center justify-center rounded-[7px] text-[var(--kaptu-text-secondary)] transition-colors hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]"
-        >
-          <Pencil size={14} />
-        </button>
+          <button
+            type="button"
+            onclick={() => (recordShowClicks = !recordShowClicks)}
+            title="Show mouse click ripples"
+            aria-label="Toggle mouse click ripples"
+            class="flex h-7 w-7 items-center justify-center rounded-[7px] transition-colors {recordShowClicks
+              ? 'bg-[var(--kaptu-accent-soft)] text-[var(--kaptu-accent)]'
+              : 'text-[var(--kaptu-text-muted)] hover:bg-[var(--kaptu-surface-hover)]'}"
+          >
+            <MousePointerClick size={14} />
+          </button>
 
-        <button
-          type="button"
-          disabled={busy}
-          onclick={() => selection && finalizeSelection(selection, { openPin: true })}
-          title="Pin to screen"
-          aria-label="Pin"
-          class="flex h-7 w-7 items-center justify-center rounded-[7px] text-[var(--kaptu-text-secondary)] transition-colors hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]"
-        >
-          <Pin size={14} />
-        </button>
+          <button
+            type="button"
+            disabled={busy}
+            onclick={() => selection && beginRecordingOnSelection(selection)}
+            title="Start recording (Enter)"
+            class="flex items-center gap-1.5 rounded-[7px] bg-rose-500 px-2.5 py-1 text-xs font-semibold text-white transition-opacity hover:opacity-90 active:scale-95"
+          >
+            <span class="h-2 w-2 rounded-full bg-white"></span>
+            <span>Rec</span>
+          </button>
+        {:else}
+          <button
+            type="button"
+            disabled={busy}
+            onclick={() => selection && finalizeSelection(selection)}
+            title={delaySecs > 0 ? `Capture in ${delaySecs}s (Enter)` : "Confirm capture (Enter)"}
+            aria-label="Confirm capture"
+            class="flex h-7 w-7 items-center justify-center rounded-[7px] text-[var(--kaptu-text-primary)] transition-colors hover:bg-[var(--kaptu-surface-hover)] active:scale-95"
+          >
+            <Check size={15} />
+          </button>
+
+          <button
+            type="button"
+            disabled={busy}
+            onclick={() => selection && finalizeSelection(selection, { copy: false, save: true })}
+            title="Save PNG"
+            aria-label="Save PNG"
+            class="flex h-7 w-7 items-center justify-center rounded-[7px] text-[var(--kaptu-text-secondary)] transition-colors hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]"
+          >
+            <Download size={14} />
+          </button>
+
+          <button
+            type="button"
+            disabled={busy}
+            onclick={() => selection && finalizeSelection(selection, { openEditor: true })}
+            title="Annotate & Beautify"
+            aria-label="Annotate"
+            class="flex h-7 w-7 items-center justify-center rounded-[7px] text-[var(--kaptu-text-secondary)] transition-colors hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]"
+          >
+            <Pencil size={14} />
+          </button>
+
+          <button
+            type="button"
+            disabled={busy}
+            onclick={() => selection && finalizeSelection(selection, { openPin: true })}
+            title="Pin to screen"
+            aria-label="Pin"
+            class="flex h-7 w-7 items-center justify-center rounded-[7px] text-[var(--kaptu-text-secondary)] transition-colors hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]"
+          >
+            <Pin size={14} />
+          </button>
+        {/if}
       {:else if delaySecs > 0}
         <button
           type="button"

@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::geometry::{DisplayFrameMeta, NormalizedRect, WindowInfo};
+use crate::input::InputMonitor;
 use crate::traits::{CaptureBackend, ClipboardBackend, OcrBackend, OverlaySurface, WindowLocator};
 
 /// Active capture interaction mode shown in the All-in-One overlay HUD.
@@ -17,6 +18,7 @@ pub enum CaptureMode {
     Window,
     Fullscreen,
     Scrolling,
+    Record,
     Ocr,
 }
 
@@ -57,7 +59,7 @@ pub struct QuickAccessItem {
     pub frame_key: String,
 }
 
-/// Container assembling the 5 OS-specific trait implementations for runtime injection.
+/// Container assembling the OS-specific trait implementations for runtime injection.
 #[derive(Clone)]
 pub struct PlatformServices {
     pub capture: Arc<dyn CaptureBackend>,
@@ -65,4 +67,5 @@ pub struct PlatformServices {
     pub overlay: Arc<dyn OverlaySurface>,
     pub clipboard: Arc<dyn ClipboardBackend>,
     pub ocr: Arc<dyn OcrBackend>,
+    pub input: Arc<dyn InputMonitor>,
 }

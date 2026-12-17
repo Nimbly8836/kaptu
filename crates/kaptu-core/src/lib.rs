@@ -5,7 +5,9 @@ pub mod config;
 pub mod error;
 pub mod geometry;
 pub mod history;
+pub mod input;
 pub mod pack;
+pub mod recording;
 pub mod render;
 pub mod scene;
 pub mod scroll;
@@ -20,6 +22,11 @@ pub use geometry::{
     WindowInfo,
 };
 pub use history::{HistoryRecord, HistoryStore};
+pub use input::{InputEvent, InputMonitor, InputMonitorGuard, MouseButton, NoopInputGuard};
+pub use recording::{
+    GifStreamWriter, RecordingCompleteResult, RecordingFormat, RecordingProgress, RecordingSpec,
+    compute_scaled_dimensions,
+};
 pub use scene::{
     AnnotationItem, AnnotationScene, AnnotationTool, AspectRatioPreset, BackgroundFill,
     BackgroundSpec, ExportFormat, ExportSpec, RgbaColor,

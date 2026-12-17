@@ -1,6 +1,7 @@
 <script lang="ts">
   import EditorView from "./windows/EditorView.svelte";
   import GalleryView from "./windows/GalleryView.svelte";
+  import InputHudView from "./windows/InputHudView.svelte";
   import OverlayView from "./windows/OverlayView.svelte";
   import PinView from "./windows/PinView.svelte";
   import QuickAccessView from "./windows/QuickAccessView.svelte";
@@ -19,6 +20,8 @@
   <GalleryView />
 {:else if view === "scroll-frame"}
   <ScrollFrameView />
+{:else if view === "input-hud"}
+  <InputHudView />
 {:else if view === "editor"}
   <EditorView />
 {:else if view === "pin"}

@@ -9,6 +9,7 @@ export type Action =
   | { type: "capture_window" }
   | { type: "capture_fullscreen" }
   | { type: "capture_scrolling" }
+  | { type: "capture_record" }
   | { type: "capture_ocr" }
   | { type: "repeat_last_capture" }
   | { type: "pin_clipboard" }
@@ -21,6 +22,7 @@ export type CaptureMode =
   | "window"
   | "fullscreen"
   | "scrolling"
+  | "record"
   | "ocr";
 
 export interface ScrollProgress {
@@ -29,6 +31,55 @@ export interface ScrollProgress {
   height: number;
   frames: number;
   hint: string;
+}
+
+export type MouseButton = "left" | "right" | "middle";
+
+export type InputEvent =
+  | {
+      type: "key_down";
+      key: string;
+      modifiers: string[];
+      unix_ms: number;
+    }
+  | {
+      type: "mouse_click";
+      button: MouseButton;
+      x: number;
+      y: number;
+      unix_ms: number;
+    };
+
+export type RecordingFormat = "mp4" | "gif";
+
+export interface RecordingSpec {
+  selection: NormalizedRect;
+  format: RecordingFormat;
+  fps: number;
+  show_keystrokes: boolean;
+  show_mouse_clicks: boolean;
+}
+
+export interface RecordingProgress {
+  active: boolean;
+  elapsed_ms: number;
+  width: number;
+  height: number;
+  format: RecordingFormat;
+  show_keystrokes: boolean;
+  show_mouse_clicks: boolean;
+  encoder: string;
+  hint: string | null;
+}
+
+export interface RecordingCompleteResult {
+  path: string;
+  format: RecordingFormat;
+  width: number;
+  height: number;
+  duration_ms: number;
+  size_bytes: number;
+  copied_path: boolean;
 }
 
 export type ModifierStyle = "meta" | "ctrl";

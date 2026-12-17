@@ -14,6 +14,9 @@ import type {
   NormalizedRect,
   PackZipResult,
   QuickAccessItem,
+  RecordingCompleteResult,
+  RecordingProgress,
+  RecordingSpec,
   ScrollProgress,
   UiPlatformInfo,
 } from "./types";
@@ -335,6 +338,25 @@ export async function finishScrollingCapture(): Promise<CaptureCompleteResult> {
 export async function cancelScrollingCapture(): Promise<void> {
   if (!isTauriRuntime()) return;
   await invoke("cancel_scrolling_capture");
+}
+
+export async function startRecording(spec: RecordingSpec): Promise<RecordingProgress> {
+  return invoke<RecordingProgress>("start_recording", { spec });
+}
+
+export async function stopRecording(): Promise<RecordingCompleteResult> {
+  return invoke<RecordingCompleteResult>("stop_recording");
+}
+
+export async function toggleRecordingHud(options: {
+  showKeystrokes?: boolean;
+  showMouseClicks?: boolean;
+}): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("toggle_recording_hud", {
+    showKeystrokes: options.showKeystrokes ?? null,
+    showMouseClicks: options.showMouseClicks ?? null,
+  });
 }
 
 /** Zero-Base64 frame URL served directly from Rust memory via `kaptu://` (or `http://kaptu.localhost` on WebView2). */

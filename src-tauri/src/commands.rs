@@ -3,7 +3,8 @@ use std::sync::{Arc, RwLock};
 
 use kaptu_core::{
     Action, CaptureMode, CaptureSession, ExportSpec, HistoryRecord, HistoryStore, KaptuConfig,
-    NormalizedRect, PlatformServices, QuickAccessItem,
+    NormalizedRect, PlatformServices, QuickAccessItem, RecordingCompleteResult, RecordingProgress,
+    RecordingSpec,
 };
 use serde::Serialize;
 use tauri::{AppHandle, State};
@@ -20,6 +21,7 @@ use crate::gallery::{self, BatchSaveResult, PackZipResult};
 use crate::platform::{ModifierStyle, modifier_style};
 use crate::protocol::FrameStore;
 use crate::quick_access::{self, QuickAccessStore};
+use crate::record_flow::{self, ActiveRecording};
 use crate::scroll_flow::{self, ActiveScroll, ScrollProgress};
 
 /// Shared application state managed by Tauri.
@@ -30,6 +32,7 @@ pub struct AppState {
     pub history: Arc<HistoryStore>,
     pub active_capture: RwLock<Option<ActiveCapture>>,
     pub active_scroll: RwLock<Option<ActiveScroll>>,
+    pub active_recording: RwLock<Option<ActiveRecording>>,
     pub last_selection: RwLock<Option<NormalizedRect>>,
     pub quick_access: QuickAccessStore,
     pub countdown_cancel: Arc<AtomicBool>,
@@ -297,4 +300,23 @@ pub fn finish_scrolling_capture(app: AppHandle) -> Result<CaptureCompleteResult,
 #[tauri::command]
 pub fn cancel_scrolling_capture(app: AppHandle) {
     scroll_flow::cancel_scrolling_capture(&app);
+}
+
+#[tauri::command]
+pub fn start_recording(app: AppHandle, spec: RecordingSpec) -> Result<RecordingProgress, String> {
+    record_flow::start_recording(&app, spec)
+}
+
+#[tauri::command]
+pub fn stop_recording(app: AppHandle) -> Result<RecordingCompleteResult, String> {
+    record_flow::stop_recording(&app)
+}
+
+#[tauri::command]
+pub fn toggle_recording_hud(
+    app: AppHandle,
+    show_keystrokes: Option<bool>,
+    show_mouse_clicks: Option<bool>,
+) {
+    record_flow::toggle_recording_hud(&app, show_keystrokes, show_mouse_clicks);
 }

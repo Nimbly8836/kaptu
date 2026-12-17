@@ -5,7 +5,11 @@
 //! native AppKit `NSWindow` (`NSScreenSaverWindowLevel` + `setFrame:display:`)
 //! so overlays cover the Menu Bar and Dock 1-to-1 with zero ghosting or offset.
 
+mod input;
+
 use std::sync::Arc;
+
+pub use input::MacOsEventTapMonitor;
 
 #[cfg(target_os = "macos")]
 use kaptu_core::ScreenCorner;
@@ -436,7 +440,7 @@ impl OcrBackend for MacOsOcrBackend {
     }
 }
 
-/// Assemble the 5 macOS platform services.
+/// Assemble the macOS platform services.
 pub fn create_platform_services() -> PlatformServices {
     PlatformServices {
         capture: Arc::new(MacOsCaptureBackend),
@@ -444,5 +448,6 @@ pub fn create_platform_services() -> PlatformServices {
         overlay: Arc::new(MacOsOverlaySurface),
         clipboard: Arc::new(MacOsClipboardBackend),
         ocr: Arc::new(MacOsOcrBackend),
+        input: Arc::new(MacOsEventTapMonitor),
     }
 }

@@ -3,7 +3,11 @@
 //! Uses Apache-2.0 `xcap` (Win32 / DXGI) for screen capture & window enumeration,
 //! and MIT/Apache-2.0 `arboard` for Win32 clipboard.
 
+mod input;
+
 use std::sync::Arc;
+
+pub use input::WindowsInputMonitor;
 
 use kaptu_core::{
     CaptureBackend, CapturedFrame, ClipboardBackend, DisplayFrameMeta, KaptuError, OcrBackend,
@@ -286,7 +290,7 @@ impl OcrBackend for WindowsOcrBackend {
     }
 }
 
-/// Assemble the 5 Windows platform services.
+/// Assemble the Windows platform services.
 pub fn create_platform_services() -> PlatformServices {
     PlatformServices {
         capture: Arc::new(WindowsCaptureBackend),
@@ -294,5 +298,6 @@ pub fn create_platform_services() -> PlatformServices {
         overlay: Arc::new(WindowsOverlaySurface),
         clipboard: Arc::new(WindowsClipboardBackend),
         ocr: Arc::new(WindowsOcrBackend),
+        input: Arc::new(WindowsInputMonitor),
     }
 }

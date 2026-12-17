@@ -213,13 +213,13 @@ Build incrementally; every milestone must compile cleanly and be verifiable end-
 - Implement unified Rust rendering/export pipeline (`tiny-skia` + `fontdue` + `image`) in `kaptu-core` matching Canvas 2D preview.
 - Complete macOS (`xcap` + `arboard` + `objc2-app-kit` `NSWindow`) & Windows (`xcap` + `arboard`) backends, AUR `PKGBUILD`, and multi-platform GitHub Actions release pipeline.
 
-### Milestone 4 — Scrolling Capture (In Progress)
-- Implement OS-agnostic pure-Rust incremental vertical stitching engine (`kaptu-core::scroll`) resilient to sticky headers/footers.
-- Add click-through hollow border overlay (`scroll-frame`) + floating live `W × H` / `Done` / `Cancel` control bar, wired directly into Quick Access, 3×3 Gallery, and Annotation Editor.
+### Milestone 4 — Scrolling Capture ✅
+- Implemented OS-agnostic pure-Rust incremental vertical stitching engine (`kaptu-core::scroll`) resilient to sticky headers/footers.
+- Added click-through hollow border overlay (`scroll-frame`) + floating live `W × H` / `Done` / `Cancel` control bar, wired directly into Quick Access, 3×3 Gallery, and Annotation Editor.
 
-### Milestone 5 — Screen Recording & Keystroke / Mouse Click Visualization HUD
-- Add `InputMonitor` trait (macOS `CGEventTap`, Windows `WH_KEYBOARD_LL`/`WH_MOUSE_LL`, Linux `evdev`) driving a self-drawn click-through Keystroke Pill + Mouse Click Ripple overlay.
-- Add license-compliant `VideoRecorder` backend (macOS native `ScreenCaptureKit + AVAssetWriter`, Windows `Media Foundation`, Linux external hardware recorder `wl-screenrec`/`wf-recorder`/`ffmpeg` + built-in MIT GIF encoder), with optional background framing and clip trimming.
+### Milestone 5 — Screen Recording & Keystroke / Mouse Click Visualization HUD ✅
+- Added `InputMonitor` trait (macOS `CGEventTap`, Windows Win32 `GetAsyncKeyState`/`GetCursorPos`, Linux `evdev` + Hyprland `cursorpos`) driving a self-drawn click-through Keystroke Pill + Mouse Click Ripple overlay (`InputHudView.svelte`).
+- Added license-compliant screen recording (`record_flow.rs`): built-in MIT animated GIF encoder (`GifStreamWriter` via `gif` crate) + external hardware MP4/MOV recorders (`wl-screenrec` / `wf-recorder` / external `ffmpeg` VideoToolbox/x264 / macOS native `screencapture -v`), with live recording timer & HUD toggles.
 
 ### Milestone 6 — Capture Text (OCR), Pin Polish & Native Global Hotkeys
 - Implement `OcrBackend` (macOS Vision, Windows `Windows.Media.Ocr`, Linux Tesseract / ONNX RapidOCR) and wire `Capture Text` end-to-end.
