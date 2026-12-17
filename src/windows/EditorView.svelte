@@ -35,7 +35,7 @@
     resizeAnnotationItem,
     type ItemHandle,
   } from "../engine/annotation-engine";
-  import { HistoryStack } from "../engine/history";
+  import { HistoryStack, clonePlain } from "../engine/history";
   import {
     ANNOTATION_SWATCHES,
     BACKGROUND_PRESETS,
@@ -90,7 +90,7 @@
   const defaultBg = (): BackgroundSpec => ({
     enabled: false,
     preset_id: BACKGROUND_PRESETS[0].id,
-    fill: structuredClone(BACKGROUND_PRESETS[0].fill),
+    fill: clonePlain(BACKGROUND_PRESETS[0].fill),
     padding: 56,
     inset: 0,
     corner_radius: 14,
@@ -108,7 +108,7 @@
         crop: null,
         items: [],
       }),
-      background: initialBg ? structuredClone(initialBg) : defaultBg(),
+      background: initialBg ? clonePlain(initialBg) : defaultBg(),
       counterNext: 1,
       selectedId: null,
     };
@@ -118,7 +118,8 @@
 
   let canvasEl: HTMLCanvasElement | undefined = $state();
   let stageEl: HTMLDivElement | undefined = $state();
-  let docs = $state<EditorDoc[]>(frameKeys.map((key) => createDoc(key)));
+  // Plain array so `HistoryStack` instances are never wrapped in Svelte 5 `$state` proxies.
+  const docs: EditorDoc[] = frameKeys.map((key) => createDoc(key));
   let activeIndex = $state(0);
 
   // Active scene state mirrored from active doc for Svelte 5 reactivity
@@ -192,8 +193,8 @@
   function syncFromActiveDoc() {
     const doc = docs[activeIndex];
     if (!doc) return;
-    scene = structuredClone(doc.history.current);
-    background = structuredClone(doc.background);
+    scene = clonePlain(doc.history.current);
+    background = clonePlain(doc.background);
     selectedId = doc.selectedId;
     counterNext = doc.counterNext;
     canUndo = doc.history.canUndo;
@@ -203,7 +204,7 @@
   function saveDocMetadata() {
     const doc = docs[activeIndex];
     if (!doc) return;
-    doc.background = structuredClone(background);
+    doc.background = clonePlain(background);
     doc.selectedId = selectedId;
     doc.counterNext = counterNext;
   }
@@ -212,7 +213,7 @@
     const doc = docs[activeIndex];
     if (!doc) return;
     doc.history.push(nextScene);
-    scene = structuredClone(doc.history.current);
+    scene = clonePlain(doc.history.current);
     canUndo = doc.history.canUndo;
     canRedo = doc.history.canRedo;
     redraw();
@@ -222,7 +223,7 @@
     const doc = docs[activeIndex];
     if (!doc || !doc.history.canUndo) return;
     doc.history.undo();
-    scene = structuredClone(doc.history.current);
+    scene = clonePlain(doc.history.current);
     canUndo = doc.history.canUndo;
     canRedo = doc.history.canRedo;
     if (selectedId && !scene.items.some((i) => i.id === selectedId)) {
@@ -235,7 +236,7 @@
     const doc = docs[activeIndex];
     if (!doc || !doc.history.canRedo) return;
     doc.history.redo();
-    scene = structuredClone(doc.history.current);
+    scene = clonePlain(doc.history.current);
     canUndo = doc.history.canUndo;
     canRedo = doc.history.canRedo;
     redraw();
@@ -260,7 +261,7 @@
         if (doc && doc.history.current.source_width === 0) {
           doc.history.current.source_width = img.naturalWidth;
           doc.history.current.source_height = img.naturalHeight;
-          scene = structuredClone(doc.history.current);
+          scene = clonePlain(doc.history.current);
         }
         redraw();
         requestAnimationFrame(() => fitZoomToStage());
@@ -316,8 +317,8 @@
 
   function buildExportSpec(): ExportSpec {
     return {
-      scene: structuredClone(scene),
-      background: structuredClone(background),
+      scene: clonePlain(scene),
+      background: clonePlain(background),
       format: exportFormat,
       jpeg_quality: jpegQuality,
       scale: 1,
@@ -476,7 +477,7 @@
           dragMode = "edit";
           dragStartImg = pt;
           editHandle = handle;
-          editOriginItem = structuredClone(item);
+          editOriginItem = clonePlain(item);
           canvasEl.setPointerCapture(event.pointerId);
           redraw();
           return;
@@ -799,7 +800,7 @@
       blurRadius = cfg.annotation.blur_radius;
       counterNext = cfg.annotation.counter_start;
       for (const doc of docs) {
-        doc.background = structuredClone(cfg.background);
+        doc.background = clonePlain(cfg.background);
         doc.counterNext = cfg.annotation.counter_start;
       }
       syncFromActiveDoc();
@@ -1271,7 +1272,7 @@
                   onclick={() => {
                     background.enabled = true;
                     background.preset_id = preset.id;
-                    background.fill = structuredClone(preset.fill);
+                    background.fill = clonePlain(preset.fill);
                     fitZoomToStage();
                   }}
                   style="background: {fillToCss(preset.fill)};"

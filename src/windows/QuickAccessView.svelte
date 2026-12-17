@@ -95,153 +95,151 @@
 <main
   onpointerenter={() => (hovered = true)}
   onpointerleave={() => (hovered = false)}
-  class="flex h-full w-full flex-col justify-end gap-2 p-2"
+  class="flex h-full w-full flex-col justify-end gap-1.5 p-1"
 >
   <!-- Live Self-Timer Countdown Pill -->
   {#if countdown !== null}
     <div
       role="status"
-      in:fly={{ y: 12, duration: 150 }}
+      in:fly={{ y: 10, duration: 140 }}
       out:fade={{ duration: 100 }}
-      class="kaptu-hud flex w-full shrink-0 items-center justify-between rounded-[var(--kaptu-radius-md)] px-3.5 py-2.5"
+      class="kaptu-hud flex w-full shrink-0 items-center justify-between rounded-[11px] px-3 py-2"
     >
-      <div class="flex items-center gap-2.5">
-        <div
-          class="flex h-6 w-6 items-center justify-center rounded-full bg-[var(--kaptu-accent-soft)] text-[var(--kaptu-accent)]"
-        >
-          <Timer size={13} />
-        </div>
+      <div class="flex items-center gap-2">
+        <Timer size={13} class="text-[var(--kaptu-accent)]" />
         <span class="text-xs font-medium text-[var(--kaptu-text-primary)]">
-          Capturing in
-          <strong class="kaptu-mono-nums ml-0.5 text-sm text-[var(--kaptu-accent)]">{countdown}s</strong>
+          <strong class="kaptu-mono-nums text-[var(--kaptu-accent)]">{countdown}s</strong>
         </span>
       </div>
       <button
         type="button"
         onclick={() => void cancelDelayedCapture()}
-        class="rounded-[var(--kaptu-radius-sm)] border border-[var(--kaptu-border-subtle)] px-2.5 py-1 text-xs text-[var(--kaptu-text-secondary)] transition-colors hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)] active:scale-[0.97]"
+        class="rounded px-2 py-0.5 text-[11px] text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]"
       >
         Cancel
       </button>
     </div>
   {/if}
 
-  <!-- Latest Capture Quick Access Card -->
+  <!-- Compact Minimalist Preview Card (zero icons at rest; controls reveal on hover) -->
   {#each items as item (item.id)}
     <article
-      in:fly={{ y: 16, duration: 180 }}
-      out:fade={{ duration: 130 }}
-      class="kaptu-hud flex w-full shrink-0 flex-col gap-2 rounded-[var(--kaptu-radius-lg)] p-2.5"
+      in:fly={{ y: 12, duration: 160 }}
+      out:fade={{ duration: 120 }}
+      class="kaptu-checker group relative flex h-full min-h-[140px] w-full flex-1 items-center justify-center overflow-hidden rounded-[12px] border border-[var(--kaptu-border-strong)] shadow-xl"
     >
-      <!-- Thumbnail Button -> Expands 3×3 Capture Gallery -->
+      <!-- Click image to open 3×3 Capture Gallery -->
       <button
         type="button"
         onclick={() => void handleOpenGallery()}
-        title="Open 3×3 Capture Gallery"
-        class="kaptu-checker group relative flex h-36 w-full items-center justify-center overflow-hidden rounded-[var(--kaptu-radius-md)] border border-[var(--kaptu-border-subtle)] p-1.5 transition-colors hover:border-[var(--kaptu-border-accent)]"
+        aria-label="Open 3×3 Capture Gallery"
+        class="flex h-full w-full items-center justify-center p-1"
       >
         <img
           src={frameUrl(item.frame_key)}
           alt="Captured screenshot"
           draggable="false"
-          class="pointer-events-none max-h-full max-w-full rounded-[4px] object-contain shadow-lg transition-transform duration-200 group-hover:scale-[1.02]"
+          class="pointer-events-none max-h-full max-w-full rounded-[6px] object-contain transition-transform duration-200 group-hover:scale-[1.02]"
         />
-
-        <!-- Dimensions Pill -->
-        <div
-          class="kaptu-mono-nums pointer-events-none absolute top-1.5 left-1.5 rounded-md border border-white/10 bg-black/72 px-1.5 py-0.5 text-[10px] text-[var(--kaptu-text-primary)]"
-        >
-          {item.width} × {item.height}
-        </div>
-
-        <!-- Status Dot Badge -->
-        {#if item.saved_path}
-          <div
-            class="pointer-events-none absolute top-1.5 right-1.5 flex items-center gap-1 rounded-md border border-emerald-400/25 bg-black/75 px-1.5 py-0.5 text-[10px] font-medium text-[var(--kaptu-success)]"
-          >
-            <span class="h-1.5 w-1.5 rounded-full bg-[var(--kaptu-success)]"></span>
-            <span>Saved</span>
-          </div>
-        {:else if item.copied}
-          <div
-            class="pointer-events-none absolute top-1.5 right-1.5 flex items-center gap-1 rounded-md border border-sky-400/25 bg-black/75 px-1.5 py-0.5 text-[10px] font-medium text-[var(--kaptu-accent)]"
-          >
-            <span class="h-1.5 w-1.5 rounded-full bg-[var(--kaptu-accent)]"></span>
-            <span>Copied</span>
-          </div>
-        {/if}
-
-        <!-- Hover Gallery Cue -->
-        <div
-          class="kaptu-hud pointer-events-none absolute right-2 bottom-2 flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[10.5px] font-medium text-[var(--kaptu-text-primary)] opacity-0 transition-opacity duration-150 group-hover:opacity-100"
-        >
-          <Grid3x3 size={11} class="text-[var(--kaptu-accent)]" />
-          <span>Gallery</span>
-        </div>
       </button>
 
-      <!-- Action Strip -->
-      <div class="flex items-center justify-between gap-1">
-        <div class="flex items-center gap-1">
+      <!-- Hover-Only Top Scrim: Dimensions + Close -->
+      <div
+        class="pointer-events-none absolute inset-x-0 top-0 flex items-center justify-between bg-gradient-to-b from-black/75 via-black/35 to-transparent px-2 pt-1.5 pb-4 opacity-0 transition-opacity duration-150 group-hover:opacity-100"
+      >
+        <span class="kaptu-mono-nums text-[10px] font-medium text-white/90">
+          {item.width} × {item.height}
+        </span>
+        <button
+          type="button"
+          onclick={(e) => {
+            e.stopPropagation();
+            void handleDismiss(item.id);
+          }}
+          aria-label="Dismiss preview"
+          class="pointer-events-auto flex h-5 w-5 items-center justify-center rounded-full bg-black/55 text-white/80 transition-colors hover:bg-black/80 hover:text-white"
+        >
+          <X size={11} />
+        </button>
+      </div>
+
+      <!-- Hover-Only Bottom Floating Action Strip -->
+      <div
+        class="pointer-events-none absolute inset-x-0 bottom-0 flex items-center justify-center bg-gradient-to-t from-black/80 via-black/40 to-transparent px-1.5 pt-5 pb-2 opacity-0 transition-opacity duration-150 group-hover:opacity-100"
+      >
+        <div
+          class="kaptu-hud pointer-events-auto flex items-center gap-0.5 rounded-[9px] p-0.5"
+        >
           <button
             type="button"
-            onclick={() => void handleCopy(item.id)}
-            class="flex items-center gap-1 rounded-[var(--kaptu-radius-sm)] bg-[var(--kaptu-accent-soft)] px-2.5 py-1 text-xs font-medium text-[var(--kaptu-accent)] transition-all hover:bg-[rgba(56,189,248,0.24)] active:scale-[0.97]"
+            onclick={(e) => {
+              e.stopPropagation();
+              void handleCopy(item.id);
+            }}
+            title="Copy PNG"
+            aria-label="Copy PNG"
+            class="flex h-6 items-center gap-1 rounded-[7px] bg-[var(--kaptu-accent)] px-2 text-[11px] font-semibold text-slate-950 transition-opacity hover:opacity-90 active:scale-95"
           >
             {#if copiedId === item.id}
-              <Check size={12} />
-              <span>Copied</span>
+              <Check size={11} />
             {:else}
-              <Copy size={12} />
-              <span>Copy</span>
+              <Copy size={11} />
             {/if}
+            <span>{copiedId === item.id ? "OK" : "Copy"}</span>
           </button>
 
           <button
             type="button"
-            onclick={() => void handleSave(item.id)}
-            class="flex items-center gap-1 rounded-[var(--kaptu-radius-sm)] px-2 py-1 text-xs text-[var(--kaptu-text-secondary)] transition-colors hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)] active:scale-[0.97]"
+            onclick={(e) => {
+              e.stopPropagation();
+              void handleSave(item.id);
+            }}
+            title="Save PNG"
+            aria-label="Save PNG"
+            class="flex h-6 w-6 items-center justify-center rounded-[7px] text-[var(--kaptu-text-primary)] hover:bg-[var(--kaptu-surface-hover)]"
           >
             <Download size={12} />
-            <span>Save</span>
           </button>
 
           <button
             type="button"
-            onclick={() => void handleAnnotate(item.id)}
-            class="flex items-center gap-1 rounded-[var(--kaptu-radius-sm)] px-2 py-1 text-xs text-[var(--kaptu-text-secondary)] transition-colors hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)] active:scale-[0.97]"
+            onclick={(e) => {
+              e.stopPropagation();
+              void handleAnnotate(item.id);
+            }}
+            title="Edit & Annotate"
+            aria-label="Edit & Annotate"
+            class="flex h-6 w-6 items-center justify-center rounded-[7px] text-[var(--kaptu-text-primary)] hover:bg-[var(--kaptu-surface-hover)]"
           >
             <Pencil size={12} />
-            <span>Edit</span>
           </button>
 
           <button
             type="button"
-            onclick={() => void handlePin(item.id)}
+            onclick={(e) => {
+              e.stopPropagation();
+              void handlePin(item.id);
+            }}
             title="Pin to screen"
-            class="flex h-6 w-6 items-center justify-center rounded-[var(--kaptu-radius-sm)] text-[var(--kaptu-text-secondary)] transition-colors hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)] active:scale-[0.95]"
+            aria-label="Pin to screen"
+            class="flex h-6 w-6 items-center justify-center rounded-[7px] text-[var(--kaptu-text-primary)] hover:bg-[var(--kaptu-surface-hover)]"
           >
             <Pin size={12} />
           </button>
 
           <button
             type="button"
-            onclick={() => void handleOpenGallery()}
-            title="Open 3×3 Capture Gallery"
-            class="flex h-6 w-6 items-center justify-center rounded-[var(--kaptu-radius-sm)] text-[var(--kaptu-text-secondary)] transition-colors hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-accent)] active:scale-[0.95]"
+            onclick={(e) => {
+              e.stopPropagation();
+              void handleOpenGallery();
+            }}
+            title="Open 3×3 Gallery"
+            aria-label="Open 3×3 Gallery"
+            class="flex h-6 w-6 items-center justify-center rounded-[7px] text-[var(--kaptu-accent)] hover:bg-[var(--kaptu-surface-hover)]"
           >
             <Grid3x3 size={12} />
           </button>
         </div>
-
-        <button
-          type="button"
-          onclick={() => void handleDismiss(item.id)}
-          aria-label="Dismiss preview"
-          class="flex h-6 w-6 items-center justify-center rounded-[var(--kaptu-radius-sm)] text-[var(--kaptu-text-muted)] transition-colors hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]"
-        >
-          <X size={13} />
-        </button>
       </div>
     </article>
   {/each}

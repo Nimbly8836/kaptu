@@ -1,4 +1,12 @@
 /**
+ * Proxy-safe deep clone for plain JSON DTOs (safe with Svelte 5 `$state` proxies,
+ * which throw `DataCloneError` when passed to `structuredClone`).
+ */
+export function clonePlain<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
+/**
  * Framework-agnostic Undo/Redo stack for vector annotation scenes.
  */
 export class HistoryStack<T> {
@@ -8,7 +16,7 @@ export class HistoryStack<T> {
   private readonly maxDepth: number;
 
   constructor(initial: T, maxDepth = 100) {
-    this.present = structuredClone(initial);
+    this.present = clonePlain(initial);
     this.maxDepth = maxDepth;
   }
 
@@ -29,7 +37,7 @@ export class HistoryStack<T> {
     if (this.past.length > this.maxDepth) {
       this.past.shift();
     }
-    this.present = structuredClone(next);
+    this.present = clonePlain(next);
     this.future = [];
     return this.present;
   }

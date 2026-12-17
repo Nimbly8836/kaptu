@@ -10,8 +10,8 @@ use uuid::Uuid;
 use crate::commands::AppState;
 use crate::platform::{overlay_handle_for_window, position_corner_window};
 
-const QUICK_ACCESS_WIDTH: f64 = 336.0;
-const QUICK_ACCESS_CARD_HEIGHT: f64 = 232.0;
+const QUICK_ACCESS_WIDTH: f64 = 248.0;
+const QUICK_ACCESS_CARD_HEIGHT: f64 = 156.0;
 const QUICK_ACCESS_MARGIN_PX: i32 = 16;
 
 pub struct QuickAccessEntry {
