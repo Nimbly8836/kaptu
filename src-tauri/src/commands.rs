@@ -21,7 +21,7 @@ use crate::gallery::{self, BatchSaveResult, PackZipResult};
 use crate::platform::{ModifierStyle, modifier_style};
 use crate::protocol::FrameStore;
 use crate::quick_access::{self, QuickAccessStore};
-use crate::record_flow::{self, ActiveRecording};
+use crate::record_flow::{self, ActiveRecording, InputHudConfigPayload};
 use crate::scroll_flow::{self, ActiveScroll, ScrollProgress};
 
 /// Shared application state managed by Tauri.
@@ -33,6 +33,7 @@ pub struct AppState {
     pub active_capture: RwLock<Option<ActiveCapture>>,
     pub active_scroll: RwLock<Option<ActiveScroll>>,
     pub active_recording: RwLock<Option<ActiveRecording>>,
+    pub input_hud_config: RwLock<Option<InputHudConfigPayload>>,
     pub last_selection: RwLock<Option<NormalizedRect>>,
     pub quick_access: QuickAccessStore,
     pub countdown_cancel: Arc<AtomicBool>,
@@ -106,7 +107,7 @@ pub fn overlay_ready(app: AppHandle, session_id: Uuid) {
 }
 
 #[tauri::command]
-pub fn confirm_capture(
+pub async fn confirm_capture(
     app: AppHandle,
     selection: NormalizedRect,
     copy: Option<bool>,
@@ -114,14 +115,18 @@ pub fn confirm_capture(
     open_editor: Option<bool>,
     open_pin: Option<bool>,
 ) -> Result<CaptureCompleteResult, String> {
-    flow_confirm_capture(
-        &app,
-        selection,
-        copy,
-        save,
-        open_editor.unwrap_or(false),
-        open_pin.unwrap_or(false),
-    )
+    tauri::async_runtime::spawn_blocking(move || {
+        flow_confirm_capture(
+            &app,
+            selection,
+            copy,
+            save,
+            open_editor.unwrap_or(false),
+            open_pin.unwrap_or(false),
+        )
+    })
+    .await
+    .map_err(|err| err.to_string())?
 }
 
 #[tauri::command]
@@ -130,8 +135,10 @@ pub fn cancel_capture(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn freeze_active_capture(app: AppHandle) -> Result<CaptureSession, String> {
-    flow_freeze_active_capture(&app)
+pub async fn freeze_active_capture(app: AppHandle) -> Result<CaptureSession, String> {
+    tauri::async_runtime::spawn_blocking(move || flow_freeze_active_capture(&app))
+        .await
+        .map_err(|err| err.to_string())?
 }
 
 #[tauri::command]
@@ -174,7 +181,7 @@ pub fn copy_text(state: State<'_, AppState>, text: String) -> Result<(), String>
 
 #[tauri::command]
 pub fn quick_access_list(state: State<'_, AppState>) -> Vec<QuickAccessItem> {
-    state.quick_access.list_items()
+    quick_access::collect_carousel_items(&state)
 }
 
 #[tauri::command]
@@ -285,16 +292,22 @@ pub fn editor_export_pin(
 }
 
 #[tauri::command]
-pub fn start_scrolling_capture(
+pub async fn start_scrolling_capture(
     app: AppHandle,
     selection: NormalizedRect,
 ) -> Result<ScrollProgress, String> {
-    scroll_flow::start_scrolling_capture(&app, selection)
+    tauri::async_runtime::spawn_blocking(move || {
+        scroll_flow::start_scrolling_capture(&app, selection)
+    })
+    .await
+    .map_err(|err| err.to_string())?
 }
 
 #[tauri::command]
-pub fn finish_scrolling_capture(app: AppHandle) -> Result<CaptureCompleteResult, String> {
-    scroll_flow::finish_scrolling_capture(&app)
+pub async fn finish_scrolling_capture(app: AppHandle) -> Result<CaptureCompleteResult, String> {
+    tauri::async_runtime::spawn_blocking(move || scroll_flow::finish_scrolling_capture(&app))
+        .await
+        .map_err(|err| err.to_string())?
 }
 
 #[tauri::command]
@@ -303,8 +316,18 @@ pub fn cancel_scrolling_capture(app: AppHandle) {
 }
 
 #[tauri::command]
-pub fn start_recording(app: AppHandle, spec: RecordingSpec) -> Result<RecordingProgress, String> {
-    record_flow::start_recording(&app, spec)
+pub async fn start_recording(
+    app: AppHandle,
+    spec: RecordingSpec,
+) -> Result<RecordingProgress, String> {
+    tauri::async_runtime::spawn_blocking(move || record_flow::start_recording(&app, spec))
+        .await
+        .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+pub fn get_input_hud_config(state: State<'_, AppState>) -> Option<InputHudConfigPayload> {
+    record_flow::current_input_hud_config(&state)
 }
 
 #[tauri::command]

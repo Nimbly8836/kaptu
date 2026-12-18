@@ -1,5 +1,6 @@
 use std::fs;
 use std::sync::RwLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use chrono::Utc;
 use kaptu_core::QuickAccessItem;
@@ -11,8 +12,9 @@ use crate::commands::AppState;
 use crate::platform::{overlay_handle_for_window, position_corner_window};
 use crate::scroll_flow::ScrollProgress;
 
-const QUICK_ACCESS_WIDTH: f64 = 248.0;
-const QUICK_ACCESS_CARD_HEIGHT: f64 = 156.0;
+const QUICK_ACCESS_WIDTH: f64 = 336.0;
+const QUICK_ACCESS_CARD_HEIGHT: f64 = 236.0;
+const MAX_QUICK_ACCESS_ITEMS: usize = 20;
 
 #[derive(Debug, Clone, Copy)]
 struct QuickAccessPlacement {
@@ -45,74 +47,144 @@ pub struct QuickAccessEntry {
     pub png_bytes: Vec<u8>,
 }
 
-/// Holds the latest capture shown in the compact corner Quick Access toast.
-/// Older captures live in `HistoryStore` and are browsed/selected in the 3×3 Capture Gallery.
+/// Holds recent captures shown in the corner Quick Access carousel.
+/// Users can flip smoothly up/down through recent captures directly inside the corner card,
+/// while full history also persists in `HistoryStore` (3×3 Capture Gallery).
 #[derive(Default)]
 pub struct QuickAccessStore {
-    latest: RwLock<Option<QuickAccessEntry>>,
+    entries: RwLock<Vec<QuickAccessEntry>>,
+    visible: AtomicBool,
+    scroll_bar_active: AtomicBool,
 }
 
 impl QuickAccessStore {
     pub fn list_items(&self) -> Vec<QuickAccessItem> {
-        self.latest
+        if !self.visible.load(Ordering::Relaxed) {
+            return Vec::new();
+        }
+        self.entries
             .read()
-            .ok()
-            .and_then(|guard| guard.as_ref().map(|e| vec![e.item.clone()]))
+            .map(|guard| guard.iter().map(|e| e.item.clone()).collect())
             .unwrap_or_default()
     }
 
-    pub fn set_latest(&self, entry: QuickAccessEntry) -> Option<QuickAccessEntry> {
-        let mut guard = self.latest.write().ok()?;
-        guard.replace(entry)
+    pub fn push_front(&self, entry: QuickAccessEntry) -> Vec<QuickAccessEntry> {
+        self.visible.store(true, Ordering::SeqCst);
+        let mut evicted = Vec::new();
+        if let Ok(mut guard) = self.entries.write() {
+            guard.insert(0, entry);
+            while guard.len() > MAX_QUICK_ACCESS_ITEMS {
+                if let Some(old) = guard.pop() {
+                    evicted.push(old);
+                }
+            }
+        }
+        evicted
     }
 
     pub fn get_png(&self, id: Uuid) -> Option<Vec<u8>> {
-        self.latest.read().ok().and_then(|guard| {
+        self.entries.read().ok().and_then(|guard| {
             guard
-                .as_ref()
-                .filter(|entry| entry.item.id == id)
+                .iter()
+                .find(|entry| entry.item.id == id)
                 .map(|entry| entry.png_bytes.clone())
         })
     }
 
     pub fn get_item(&self, id: Uuid) -> Option<QuickAccessItem> {
-        self.latest.read().ok().and_then(|guard| {
+        self.entries.read().ok().and_then(|guard| {
             guard
-                .as_ref()
-                .filter(|entry| entry.item.id == id)
+                .iter()
+                .find(|entry| entry.item.id == id)
                 .map(|entry| entry.item.clone())
         })
     }
 
     pub fn mark_copied(&self, id: Uuid) {
-        if let Ok(mut guard) = self.latest.write()
-            && let Some(entry) = guard.as_mut()
-            && entry.item.id == id
+        if let Ok(mut guard) = self.entries.write()
+            && let Some(entry) = guard.iter_mut().find(|e| e.item.id == id)
         {
             entry.item.copied = true;
         }
     }
 
     pub fn set_saved_path(&self, id: Uuid, path: String) {
-        if let Ok(mut guard) = self.latest.write()
-            && let Some(entry) = guard.as_mut()
-            && entry.item.id == id
+        if let Ok(mut guard) = self.entries.write()
+            && let Some(entry) = guard.iter_mut().find(|e| e.item.id == id)
         {
             entry.item.saved_path = Some(path);
         }
     }
 
-    pub fn clear_if_matches(&self, id: Uuid) -> Option<QuickAccessEntry> {
-        let mut guard = self.latest.write().ok()?;
-        if guard.as_ref().is_some_and(|e| e.item.id == id) {
-            guard.take()
-        } else {
-            None
-        }
+    pub fn hide_panel(&self) {
+        self.visible.store(false, Ordering::SeqCst);
     }
 
-    pub fn has_item(&self) -> bool {
-        self.latest.read().map(|g| g.is_some()).unwrap_or(false)
+    pub fn has_visible_cards(&self) -> bool {
+        self.visible.load(Ordering::Relaxed)
+            && self.entries.read().map(|g| !g.is_empty()).unwrap_or(false)
+    }
+
+    pub fn is_scroll_bar_active(&self) -> bool {
+        self.scroll_bar_active.load(Ordering::Relaxed)
+    }
+
+    pub fn set_scroll_bar_active(&self, active: bool) -> bool {
+        self.scroll_bar_active.swap(active, Ordering::SeqCst)
+    }
+}
+
+/// Collect the browsable Quick Access carousel items (in-memory session captures newest-first,
+/// seamlessly extended with recent `HistoryStore` captures so up/down switching works immediately).
+pub fn collect_carousel_items(state: &AppState) -> Vec<QuickAccessItem> {
+    let mut items = state.quick_access.list_items();
+    if items.is_empty() {
+        return items;
+    }
+
+    let history_records = state.history.list();
+    for rec in history_records {
+        if items.len() >= MAX_QUICK_ACCESS_ITEMS {
+            break;
+        }
+        // Skip duplicates of captures already held in memory for this session.
+        let is_dup = items.iter().any(|existing| {
+            existing.id == rec.id
+                || (existing.width == rec.width
+                    && existing.height == rec.height
+                    && (existing.created_at_unix_ms - rec.created_at_unix_ms).abs() <= 2_000)
+        });
+        if is_dup {
+            continue;
+        }
+        items.push(QuickAccessItem {
+            id: rec.id,
+            created_at_unix_ms: rec.created_at_unix_ms,
+            width: rec.width,
+            height: rec.height,
+            copied: rec.copied,
+            saved_path: rec.saved_path,
+            frame_key: rec.frame_key,
+        });
+    }
+
+    items
+}
+
+fn show_quick_access_non_activating(
+    window: &tauri::WebviewWindow,
+    state: &AppState,
+    always_on_top: bool,
+) {
+    let _ = window.set_always_on_top(always_on_top);
+    let handle = overlay_handle_for_window(window);
+    let handled_natively = state
+        .services
+        .overlay
+        .show_passive_overlay(&handle, None, false)
+        .unwrap_or(false);
+    if !handled_natively {
+        let _ = window.show();
     }
 }
 
@@ -147,7 +219,7 @@ pub fn prewarm_quick_access_window(app: &AppHandle) {
 /// Show or hide a compact non-focus-stealing countdown badge inside the corner panel.
 pub fn set_countdown(app: &AppHandle, remaining: Option<u32>) {
     let state = app.state::<AppState>();
-    let has_card = state.quick_access.has_item();
+    let has_card = state.quick_access.has_visible_cards();
     let place = placement_from_state(&state);
     let app_handle = app.clone();
 
@@ -155,8 +227,8 @@ pub fn set_countdown(app: &AppHandle, remaining: Option<u32>) {
         let Some(window) = app_handle.get_webview_window("quick-access") else {
             return;
         };
+        let state = app_handle.state::<AppState>();
         let _ = window.emit("kaptu://countdown", remaining);
-        let _ = window.set_always_on_top(place.always_on_top);
 
         if remaining.is_some() {
             let height = if has_card {
@@ -173,7 +245,7 @@ pub fn set_countdown(app: &AppHandle, remaining: Option<u32>) {
                 f64::from(place.margin_x),
                 f64::from(place.margin_y),
             );
-            let _ = window.show();
+            show_quick_access_non_activating(&window, &state, place.always_on_top);
         } else if !has_card {
             let _ = window.hide();
         } else {
@@ -193,10 +265,15 @@ pub fn set_countdown(app: &AppHandle, remaining: Option<u32>) {
     });
 }
 
-/// Show or hide the live Scrolling Capture control bar inside the corner floating panel.
+/// Show, update, or hide the live Scrolling Capture control bar inside the corner floating panel.
+///
+/// Only resizes/presents the native window on state transitions (`hidden <-> active`) and uses
+/// non-activating presentation on macOS so scrolling inside the target app is NEVER interrupted.
 pub fn set_scroll_progress(app: &AppHandle, progress: Option<ScrollProgress>) {
     let state = app.state::<AppState>();
-    let has_card = state.quick_access.has_item();
+    let is_active = progress.is_some();
+    let was_active = state.quick_access.set_scroll_bar_active(is_active);
+    let has_card = state.quick_access.has_visible_cards();
     let place = placement_from_state(&state);
     let app_handle = app.clone();
 
@@ -204,15 +281,20 @@ pub fn set_scroll_progress(app: &AppHandle, progress: Option<ScrollProgress>) {
         let Some(window) = app_handle.get_webview_window("quick-access") else {
             return;
         };
+        let state = app_handle.state::<AppState>();
         let _ = window.emit("kaptu://scroll-progress", &progress);
-        let _ = window.set_always_on_top(place.always_on_top);
 
-        if progress.is_some() {
-            let width = 280.0;
+        // Steady-state frame progress update: emit event only, never touch NSWindow geometry/focus!
+        if is_active && was_active {
+            return;
+        }
+
+        if is_active {
+            let width = QUICK_ACCESS_WIDTH;
             let height = if has_card {
-                QUICK_ACCESS_CARD_HEIGHT + 92.0
+                QUICK_ACCESS_CARD_HEIGHT + 96.0
             } else {
-                92.0
+                96.0
             };
             let _ = window.set_size(Size::Logical(LogicalSize::new(width, height)));
             position_corner_window(
@@ -223,7 +305,7 @@ pub fn set_scroll_progress(app: &AppHandle, progress: Option<ScrollProgress>) {
                 f64::from(place.margin_x),
                 f64::from(place.margin_y),
             );
-            let _ = window.show();
+            show_quick_access_non_activating(&window, &state, true);
         } else if !has_card {
             let _ = window.hide();
         } else {
@@ -245,8 +327,9 @@ pub fn set_scroll_progress(app: &AppHandle, progress: Option<ScrollProgress>) {
 
 fn sync_quick_access_window(app: &AppHandle) {
     let state = app.state::<AppState>();
-    let items = state.quick_access.list_items();
+    let items = collect_carousel_items(&state);
     let has_card = !items.is_empty();
+    let scroll_active = state.quick_access.is_scroll_bar_active();
     let place = placement_from_state(&state);
     let app_handle = app.clone();
 
@@ -254,31 +337,35 @@ fn sync_quick_access_window(app: &AppHandle) {
         let Some(window) = app_handle.get_webview_window("quick-access") else {
             return;
         };
+        let state = app_handle.state::<AppState>();
         let _ = window.emit("kaptu://quick-access-updated", &items);
 
-        if !has_card {
+        if !has_card && !scroll_active {
             let _ = window.hide();
             return;
         }
 
-        let _ = window.set_always_on_top(place.always_on_top);
-        let _ = window.set_size(Size::Logical(LogicalSize::new(
-            QUICK_ACCESS_WIDTH,
-            QUICK_ACCESS_CARD_HEIGHT,
-        )));
+        let height = if has_card && scroll_active {
+            QUICK_ACCESS_CARD_HEIGHT + 96.0
+        } else if has_card {
+            QUICK_ACCESS_CARD_HEIGHT
+        } else {
+            96.0
+        };
+        let _ = window.set_size(Size::Logical(LogicalSize::new(QUICK_ACCESS_WIDTH, height)));
         position_corner_window(
             &window,
             place.corner,
             QUICK_ACCESS_WIDTH,
-            QUICK_ACCESS_CARD_HEIGHT,
+            height,
             f64::from(place.margin_x),
             f64::from(place.margin_y),
         );
-        let _ = window.show();
+        show_quick_access_non_activating(&window, &state, place.always_on_top);
     });
 }
 
-/// Show the latest captured screenshot in the compact Quick Access corner toast.
+/// Push a new captured screenshot onto the Quick Access corner carousel.
 pub fn push_capture(
     app: &AppHandle,
     width: u32,
@@ -302,40 +389,61 @@ pub fn push_capture(
     let state = app.state::<AppState>();
     state.frames.insert_png(frame_key, png_bytes.clone());
 
-    if let Some(evicted) = state.quick_access.set_latest(QuickAccessEntry {
+    let evicted = state.quick_access.push_front(QuickAccessEntry {
         item: item.clone(),
         png_bytes,
-    }) {
-        state.frames.remove(&evicted.item.frame_key);
+    });
+    for old in evicted {
+        state.frames.remove(&old.item.frame_key);
     }
 
     sync_quick_access_window(app);
-    info!(%id, width, height, "updated Quick Access corner card");
+    info!(%id, width, height, "updated Quick Access corner carousel");
     item
+}
+
+fn resolve_png(state: &AppState, id: Uuid) -> Result<Vec<u8>, String> {
+    if let Some(png) = state.quick_access.get_png(id) {
+        return Ok(png);
+    }
+    if let Some(png) = state.history.read_png(id).map_err(|err| err.to_string())? {
+        return Ok(png);
+    }
+    Err("Quick Access capture not found".to_string())
+}
+
+fn resolve_item(state: &AppState, id: Uuid) -> Option<QuickAccessItem> {
+    if let Some(item) = state.quick_access.get_item(id) {
+        return Some(item);
+    }
+    state.history.get(id).map(|rec| QuickAccessItem {
+        id: rec.id,
+        created_at_unix_ms: rec.created_at_unix_ms,
+        width: rec.width,
+        height: rec.height,
+        copied: rec.copied,
+        saved_path: rec.saved_path,
+        frame_key: rec.frame_key,
+    })
 }
 
 pub fn copy_item(app: &AppHandle, id: Uuid) -> Result<(), String> {
     let state = app.state::<AppState>();
-    let png = state
-        .quick_access
-        .get_png(id)
-        .ok_or_else(|| "Quick Access capture not found".to_string())?;
+    let png = resolve_png(&state, id)?;
     state
         .services
         .clipboard
         .write_png(&png)
         .map_err(|err| err.to_string())?;
     state.quick_access.mark_copied(id);
+    let _ = state.history.mark_copied(id);
     sync_quick_access_window(app);
     Ok(())
 }
 
 pub fn save_item(app: &AppHandle, id: Uuid) -> Result<String, String> {
     let state = app.state::<AppState>();
-    let png = state
-        .quick_access
-        .get_png(id)
-        .ok_or_else(|| "Quick Access capture not found".to_string())?;
+    let png = resolve_png(&state, id)?;
     let config = state
         .config
         .read()
@@ -349,25 +457,21 @@ pub fn save_item(app: &AppHandle, id: Uuid) -> Result<String, String> {
     fs::write(&out_path, &png).map_err(|err| err.to_string())?;
     let path_str = out_path.to_string_lossy().into_owned();
     state.quick_access.set_saved_path(id, path_str.clone());
+    let _ = state.history.set_saved_path(id, path_str.clone());
     sync_quick_access_window(app);
     Ok(path_str)
 }
 
-pub fn dismiss_item(app: &AppHandle, id: Uuid) -> Result<(), String> {
+pub fn dismiss_item(app: &AppHandle, _id: Uuid) -> Result<(), String> {
     let state = app.state::<AppState>();
-    if let Some(removed) = state.quick_access.clear_if_matches(id) {
-        state.frames.remove(&removed.item.frame_key);
-    }
+    state.quick_access.hide_panel();
     sync_quick_access_window(app);
     Ok(())
 }
 
 pub fn open_editor_for_item(app: &AppHandle, id: Uuid) -> Result<(), String> {
     let state = app.state::<AppState>();
-    let item = state
-        .quick_access
-        .get_item(id)
-        .ok_or_else(|| "capture not found".to_string())?;
+    let item = resolve_item(&state, id).ok_or_else(|| "capture not found".to_string())?;
 
     let label = format!("editor-{}", item.id.simple());
     if let Some(existing) = app.get_webview_window(&label) {
@@ -391,10 +495,7 @@ pub fn open_editor_for_item(app: &AppHandle, id: Uuid) -> Result<(), String> {
 
 pub fn open_pin_for_item(app: &AppHandle, id: Uuid) -> Result<(), String> {
     let state = app.state::<AppState>();
-    let item = state
-        .quick_access
-        .get_item(id)
-        .ok_or_else(|| "capture not found".to_string())?;
+    let item = resolve_item(&state, id).ok_or_else(|| "capture not found".to_string())?;
 
     let label = format!("pin-{}", item.id.simple());
     if let Some(existing) = app.get_webview_window(&label) {

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   computeBeautifierLayout,
+  getItemBounds,
   hitTestItemHandle,
   resizeAnnotationItem,
   translateAnnotationItem,
@@ -107,5 +108,26 @@ describe("annotation-engine", () => {
     };
     const resized = resizeAnnotationItem(textItem, "se", { x: 180, y: 140 }, { x: 180, y: 180 });
     expect(resized.kind === "text" && resized.font_size > 24).toBe(true);
+  });
+
+  test("text bounds expand accurately for CJK text and tighten without pill background", () => {
+    const shortText: AnnotationItem = {
+      kind: "text",
+      id: "t-short",
+      position: { x: 100, y: 100 },
+      text: "你好",
+      color: { r: 244, g: 63, b: 94, a: 255 },
+      background_color: null,
+      font_size: 28,
+    };
+    const longText: AnnotationItem = {
+      ...shortText,
+      id: "t-long",
+      text: "你好世界测试文本",
+    };
+    const bShort = getItemBounds(shortText);
+    const bLong = getItemBounds(longText);
+    expect(bLong.width).toBeGreaterThan(bShort.width * 3);
+    expect(bShort.x).toBe(96);
   });
 });

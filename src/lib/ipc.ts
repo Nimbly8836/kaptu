@@ -361,6 +361,20 @@ export async function getRecordingProgress(): Promise<RecordingProgress | null> 
   return invoke<RecordingProgress | null>("get_recording_progress");
 }
 
+export interface InputHudConfig {
+  show_keystrokes: boolean;
+  show_mouse_clicks: boolean;
+  display_x: number;
+  display_y: number;
+  border_rect: NormalizedRect | null;
+  border_color: string;
+}
+
+export async function getInputHudConfig(): Promise<InputHudConfig | null> {
+  if (!isTauriRuntime()) return null;
+  return invoke<InputHudConfig | null>("get_input_hud_config");
+}
+
 export async function toggleRecordingHud(options: {
   showKeystrokes?: boolean;
   showMouseClicks?: boolean;

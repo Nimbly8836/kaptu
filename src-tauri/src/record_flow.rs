@@ -20,7 +20,6 @@ use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 use tauri::{LogicalPosition, Position};
 use tracing::{info, warn};
 
-use crate::capture_flow::cancel_capture;
 use crate::commands::AppState;
 use crate::platform::overlay_handle_for_window;
 #[cfg(not(target_os = "linux"))]
@@ -109,6 +108,10 @@ pub fn show_hud_layer(
         border_color: border_color.to_string(),
     };
 
+    if let Ok(mut guard) = app.state::<AppState>().input_hud_config.write() {
+        *guard = Some(payload.clone());
+    }
+
     let _ = app.run_on_main_thread(move || {
         let win = if let Some(existing) = app_handle.get_webview_window("input-hud") {
             Some(existing)
@@ -133,25 +136,48 @@ pub fn show_hud_layer(
         if let Some(window) = win {
             let state = app_handle.state::<AppState>();
             let handle = overlay_handle_for_window(&window);
+            let _ = window.set_ignore_cursor_events(true);
+            let _ = window.emit("kaptu://input-hud-config", &payload);
+
             #[cfg(target_os = "linux")]
             {
                 let _ = state.services.overlay.configure_overlay(&handle);
+                let _ = window.show();
             }
             #[cfg(not(target_os = "linux"))]
             {
-                // On macOS, NSScreenSaverWindowLevel + Stationary|IgnoresCycle keeps yabai from tiling it!
-                let _ = state.services.overlay.show_overlay(&handle, &display_meta);
-                span_window_to_display(&window, &display_meta);
+                // On macOS, show_passive_overlay sets NSScreenSaverWindowLevel + Stationary +
+                // setIgnoresMouseEvents(true) + orderFrontRegardless() so neither yabai tiles it
+                // nor does it steal keyboard/trackpad-scroll focus from the target app!
+                let handled = state
+                    .services
+                    .overlay
+                    .show_passive_overlay(&handle, Some(&display_meta), true)
+                    .unwrap_or(false);
+                if !handled {
+                    let _ = state.services.overlay.show_overlay(&handle, &display_meta);
+                    span_window_to_display(&window, &display_meta);
+                    let _ = window.show();
+                }
             }
-            let _ = window.set_ignore_cursor_events(true);
-            let _ = window.emit("kaptu://input-hud-config", &payload);
-            let _ = window.show();
         }
     });
 }
 
+/// Read current click-through HUD configuration (fetched by `InputHudView` on first mount).
+pub fn current_input_hud_config(state: &AppState) -> Option<InputHudConfigPayload> {
+    state
+        .input_hud_config
+        .read()
+        .ok()
+        .and_then(|guard| guard.clone())
+}
+
 /// Hide the unified click-through `input-hud` layer cleanly.
 pub fn hide_hud_layer(app: &AppHandle) {
+    if let Ok(mut guard) = app.state::<AppState>().input_hud_config.write() {
+        *guard = None;
+    }
     let app_handle = app.clone();
     let _ = app.run_on_main_thread(move || {
         if let Some(win) = app_handle.get_webview_window("input-hud") {
@@ -295,8 +321,15 @@ pub fn start_recording(app: &AppHandle, spec: RecordingSpec) -> Result<Recording
         let _ = stop_recording(app);
     }
 
-    cancel_capture(app)?;
-    std::thread::sleep(Duration::from_millis(110));
+    if let Ok(mut guard) = app.state::<AppState>().active_capture.write()
+        && let Some(prev) = guard.take()
+    {
+        app.state::<AppState>()
+            .frames
+            .remove(&prev.session.session_id.to_string());
+    }
+    crate::capture_flow::hide_overlay_window_sync(app);
+    std::thread::sleep(Duration::from_millis(120));
 
     let state = app.state::<AppState>();
     let displays = state

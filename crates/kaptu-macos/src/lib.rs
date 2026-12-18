@@ -340,6 +340,45 @@ impl OverlaySurface for MacOsOverlaySurface {
         win.setHasShadow(false);
         Ok(())
     }
+
+    fn show_passive_overlay(
+        &self,
+        handle: &OverlayHandle,
+        display: Option<&DisplayFrameMeta>,
+        click_through: bool,
+    ) -> Result<bool> {
+        use objc2_foundation::{NSPoint, NSRect, NSSize};
+
+        let win = Self::ns_window(handle)?;
+        win.setCollectionBehavior(Self::overlay_collection_behavior());
+        win.setHasShadow(false);
+        win.setIgnoresMouseEvents(click_through);
+
+        if let Some(d) = display {
+            win.setLevel(objc2_app_kit::NSScreenSaverWindowLevel);
+            win.setMovable(false);
+            win.setMovableByWindowBackground(false);
+            let primary_h = Self::primary_screen_height();
+            let origin_y = if primary_h > 0.0 {
+                primary_h - (d.logical_y + d.logical_height)
+            } else {
+                0.0
+            };
+            let frame = NSRect::new(
+                NSPoint::new(d.logical_x, origin_y),
+                NSSize::new(d.logical_width, d.logical_height),
+            );
+            win.setFrame_display(frame, true);
+        } else {
+            win.setLevel(objc2_app_kit::NSStatusWindowLevel);
+        }
+
+        win.setAlphaValue(1.0);
+        // `orderFrontRegardless` presents the floating panel/HUD above all windows
+        // WITHOUT activating Kaptu or stealing keyboard/trackpad-scroll focus!
+        win.orderFrontRegardless();
+        Ok(true)
+    }
 }
 
 #[cfg(not(target_os = "macos"))]

@@ -52,6 +52,18 @@ pub trait OverlaySurface: Send + Sync {
     ) -> Result<()> {
         Ok(())
     }
+
+    /// Reveal a floating panel or click-through HUD without activating the app or
+    /// stealing keyboard/scroll focus from the user's foreground window.
+    /// Returns `Ok(true)` when the OS backend handled presentation natively.
+    fn show_passive_overlay(
+        &self,
+        _handle: &OverlayHandle,
+        _display: Option<&DisplayFrameMeta>,
+        _click_through: bool,
+    ) -> Result<bool> {
+        Ok(false)
+    }
 }
 
 /// Trait 4/5: Read and write PNG image bytes and UTF-8 text via the native clipboard.

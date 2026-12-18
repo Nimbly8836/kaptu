@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { fade, scale } from "svelte/transition";
+  import { fade } from "svelte/transition";
   import { listen } from "@tauri-apps/api/event";
   import {
     Archive,
@@ -417,31 +417,17 @@
   });
 </script>
 
-<!-- Centered Full-Screen Backdrop (Click Outside or Esc to Close) -->
-<div
-  role="dialog"
-  aria-modal="true"
+<!-- Standard Frameless Floating Gallery Window (no full-screen dark backdrop) -->
+<section
   aria-label="Kaptu Capture Gallery"
-  tabindex="-1"
-  transition:fade={{ duration: 130 }}
-  onclick={(e) => {
-    if (e.target === e.currentTarget) {
-      if (previewRecord) previewRecord = null;
-      else void closeGallery();
-    }
-  }}
-  onkeydown={() => {}}
-  class="flex h-full w-full items-center justify-center bg-black/62 p-6"
+  class="kaptu-surface flex h-full w-full flex-col overflow-hidden rounded-[var(--kaptu-radius-lg)]"
 >
-  <section
-    in:scale={{ start: 0.96, duration: 170 }}
-    class="kaptu-surface flex h-[690px] max-h-[92vh] w-[980px] max-w-[94vw] flex-col overflow-hidden rounded-[var(--kaptu-radius-lg)]"
+  <!-- Draggable Header Bar -->
+  <header
+    data-tauri-drag-region
+    class="flex h-13 shrink-0 items-center justify-between border-b border-[var(--kaptu-border-subtle)] px-5"
   >
-    <!-- Header Bar -->
-    <header
-      class="flex h-13 shrink-0 items-center justify-between border-b border-[var(--kaptu-border-subtle)] px-5"
-    >
-      <div class="flex items-center gap-3">
+    <div data-tauri-drag-region class="flex items-center gap-3">
         <div
           class="flex h-7 w-7 items-center justify-center rounded-[8px] bg-[var(--kaptu-accent-soft)] text-[var(--kaptu-accent)]"
         >
@@ -950,5 +936,4 @@
         {/if}
       </div>
     </footer>
-  </section>
-</div>
+</section>

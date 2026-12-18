@@ -4,13 +4,10 @@ use kaptu_core::pack::{pack_files_to_zip, stitch_pngs_to_collage};
 use kaptu_core::{CaptureMode, HistoryRecord};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
-use tracing::{info, warn};
+use tracing::info;
 use uuid::Uuid;
 
 use crate::commands::AppState;
-use crate::platform::{
-    install_overlay_escape_handler, overlay_handle_for_window, span_window_to_display,
-};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct PackZipResult {
@@ -24,55 +21,25 @@ pub struct BatchSaveResult {
     pub paths: Vec<String>,
 }
 
-/// Configure the pre-warmed `gallery` window as a full-screen `Layer::Overlay`
-/// backdrop (like Omarchy's image picker) with a native `Esc` escape hatch.
+/// Pre-warm the `gallery` window as a standard frameless floating desktop window
+/// (no full-screen overlay or dark backdrop — only capture mode uses full-screen overlays).
 pub fn prewarm_gallery_window(app: &AppHandle) {
-    let Some(window) = app.get_webview_window("gallery") else {
-        warn!("gallery window not found in Tauri config");
-        return;
-    };
-    let state = app.state::<AppState>();
-    let handle = overlay_handle_for_window(&window);
-    if let Err(err) = state.services.overlay.configure_overlay(&handle) {
-        warn!(error = %err, "gallery overlay pre-warm warning");
+    if let Some(window) = app.get_webview_window("gallery") {
+        let _ = window.center();
     }
-
-    let app_for_esc = app.clone();
-    install_overlay_escape_handler(&window, move || {
-        close_gallery(&app_for_esc);
-    });
 }
 
-/// Open the centered 3×3 Capture Gallery overlay with refreshed local history.
+/// Open the centered 3×3 Capture Gallery window with refreshed local history.
 pub fn open_gallery(app: &AppHandle) -> Result<Vec<HistoryRecord>, String> {
     let state = app.state::<AppState>();
     let records = state.history.refresh().map_err(|err| err.to_string())?;
-
-    // Determine active display for multi-monitor placement.
-    let target_display = state
-        .services
-        .capture
-        .list_displays()
-        .ok()
-        .and_then(|displays| {
-            displays
-                .iter()
-                .find(|d| d.is_primary)
-                .or_else(|| displays.first())
-                .cloned()
-        });
 
     let app_handle = app.clone();
     let records_for_event = records.clone();
     app.run_on_main_thread(move || {
         if let Some(window) = app_handle.get_webview_window("gallery") {
-            let state = app_handle.state::<AppState>();
-            let handle = overlay_handle_for_window(&window);
-            if let Some(display) = &target_display {
-                let _ = state.services.overlay.show_overlay(&handle, display);
-                span_window_to_display(&window, display);
-            }
             let _ = window.emit("kaptu://gallery-updated", &records_for_event);
+            let _ = window.center();
             let _ = window.show();
             let _ = window.set_focus();
         }
@@ -83,14 +50,11 @@ pub fn open_gallery(app: &AppHandle) -> Result<Vec<HistoryRecord>, String> {
     Ok(records)
 }
 
-/// Hide the 3×3 Capture Gallery and release exclusive keyboard grab.
+/// Hide the 3×3 Capture Gallery window.
 pub fn close_gallery(app: &AppHandle) {
     let app_handle = app.clone();
     let _ = app.run_on_main_thread(move || {
         if let Some(window) = app_handle.get_webview_window("gallery") {
-            let state = app_handle.state::<AppState>();
-            let handle = overlay_handle_for_window(&window);
-            let _ = state.services.overlay.hide_overlay(&handle);
             let _ = window.hide();
         }
     });

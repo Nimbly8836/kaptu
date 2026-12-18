@@ -2,7 +2,7 @@
   import { onMount } from "svelte";
   import { fade, fly } from "svelte/transition";
   import { listen } from "@tauri-apps/api/event";
-  import { getUiPlatformInfo } from "../lib/ipc";
+  import { getInputHudConfig, getUiPlatformInfo, type InputHudConfig } from "../lib/ipc";
   import type { InputEvent, ModifierStyle, MouseButton, NormalizedRect } from "../lib/types";
 
   interface KeyBubble {
@@ -17,15 +17,6 @@
     x: number;
     y: number;
     button: MouseButton;
-  }
-
-  interface HudConfig {
-    show_keystrokes: boolean;
-    show_mouse_clicks: boolean;
-    display_x: number;
-    display_y: number;
-    border_rect: NormalizedRect | null;
-    border_color: string;
   }
 
   let modifierStyle = $state<ModifierStyle>("ctrl");
@@ -125,21 +116,28 @@
     return "#38bdf8";
   }
 
+  function applyHudConfig(cfg: InputHudConfig) {
+    showKeystrokes = cfg.show_keystrokes;
+    showMouseClicks = cfg.show_mouse_clicks;
+    displayOrigin = { x: cfg.display_x, y: cfg.display_y };
+    borderRect = cfg.border_rect;
+    borderColor = cfg.border_color || "#f43f5e";
+  }
+
   onMount(() => {
     let unlistenEvents: (() => void) | null = null;
     let unlistenConfig: (() => void) | null = null;
 
     void (async () => {
-      const info = await getUiPlatformInfo();
+      const [info, initialCfg] = await Promise.all([getUiPlatformInfo(), getInputHudConfig()]);
       modifierStyle = info.modifier_style;
+      if (initialCfg) {
+        applyHudConfig(initialCfg);
+      }
 
       if (isTauri()) {
-        unlistenConfig = await listen<HudConfig>("kaptu://input-hud-config", (event) => {
-          showKeystrokes = event.payload.show_keystrokes;
-          showMouseClicks = event.payload.show_mouse_clicks;
-          displayOrigin = { x: event.payload.display_x, y: event.payload.display_y };
-          borderRect = event.payload.border_rect;
-          borderColor = event.payload.border_color || "#f43f5e";
+        unlistenConfig = await listen<InputHudConfig>("kaptu://input-hud-config", (event) => {
+          applyHudConfig(event.payload);
         });
 
         unlistenEvents = await listen<InputEvent>("kaptu://input-event", (event) => {

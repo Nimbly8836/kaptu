@@ -1083,6 +1083,17 @@
             <span class="h-2 w-2 rounded-full bg-white"></span>
             <span>Rec</span>
           </button>
+        {:else if mode === "scrolling"}
+          <button
+            type="button"
+            disabled={busy}
+            onclick={() => selection && beginScrollingOnSelection(selection)}
+            title="Start Scrolling Capture (Enter)"
+            class="flex items-center gap-1.5 rounded-[7px] bg-[var(--kaptu-accent)] px-3 py-1 text-xs font-semibold text-slate-950 shadow-[var(--kaptu-accent-glow)] transition-opacity hover:opacity-90 active:scale-95 disabled:opacity-50"
+          >
+            <ArrowDownToLine size={13} />
+            <span>Start Scroll</span>
+          </button>
         {:else}
           <button
             type="button"

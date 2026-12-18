@@ -9,7 +9,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager};
 use tracing::{info, warn};
 
-use crate::capture_flow::{CaptureCompleteResult, cancel_capture};
+use crate::capture_flow::{CaptureCompleteResult, hide_overlay_window_sync};
 use crate::commands::AppState;
 use crate::{gallery, quick_access, record_flow};
 
@@ -57,9 +57,18 @@ pub fn start_scrolling_capture(
     // Cancel any existing scroll session cleanly first.
     cancel_scrolling_capture(app);
 
-    // Hide the selection overlay and wait briefly so the scrim unmaps cleanly.
-    cancel_capture(app)?;
-    std::thread::sleep(Duration::from_millis(90));
+    // Clear active capture session and synchronously orderOut the overlay scrim
+    // BEFORE grabbing `first_frame` so the dark overlay tint is NEVER baked into frame 1.
+    {
+        let state = app.state::<AppState>();
+        if let Ok(mut guard) = state.active_capture.write()
+            && let Some(prev) = guard.take()
+        {
+            state.frames.remove(&prev.session.session_id.to_string());
+        }
+    }
+    hide_overlay_window_sync(app);
+    std::thread::sleep(Duration::from_millis(140));
 
     let state = app.state::<AppState>();
     let displays = state
@@ -114,17 +123,25 @@ pub fn start_scrolling_capture(
         .name("kaptu-scroll-stitcher".to_string())
         .spawn(move || {
             while !stop_flag.load(Ordering::SeqCst) {
-                std::thread::sleep(Duration::from_millis(150));
+                std::thread::sleep(Duration::from_millis(120));
                 if stop_flag.load(Ordering::SeqCst) {
                     break;
                 }
 
                 let state = app_handle.state::<AppState>();
-                let Ok(frame) = state.services.capture.capture_display(&display_id) else {
-                    continue;
+                let frame = match state.services.capture.capture_display(&display_id) {
+                    Ok(f) => f,
+                    Err(err) => {
+                        warn!(error = %err, "scroll capture_display error");
+                        continue;
+                    }
                 };
-                let Ok((_, cropped)) = frame.crop_logical(selection) else {
-                    continue;
+                let cropped = match frame.crop_logical(selection) {
+                    Ok((_, rgba)) => rgba,
+                    Err(err) => {
+                        warn!(error = %err, "scroll crop_logical error");
+                        continue;
+                    }
                 };
 
                 let progress_update = {

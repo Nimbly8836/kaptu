@@ -19,8 +19,9 @@ pub enum ScrollStitchOutcome {
 
 /// Pure-Rust, OS-agnostic incremental vertical image stitcher for Scrolling Capture.
 ///
-/// Automatically detects and preserves static sticky headers/footers while stitching
-/// only the actively scrolling content band in the middle.
+/// Automatically detects and preserves static sticky headers/footers while using
+/// texture-aware template selection and full-overlap verification so webpages with
+/// large blank margins, Retina subpixel text, and sticky bars stitch cleanly.
 pub struct ScrollStitcher {
     width: u32,
     frame_height: u32,
@@ -30,7 +31,7 @@ pub struct ScrollStitcher {
     canvas: Vec<u8>,
     /// Most recently accepted raw frame (`width * frame_height * 4` bytes).
     last_frame: Vec<u8>,
-    /// Number of trailing rows currently occupied by a sticky footer at the bottom of `canvas`.
+    /// Number of trailing rows currently occupied by a sticky/unchanged footer at the bottom of `canvas`.
     sticky_footer_rows: u32,
     frames_stitched: usize,
 }
@@ -94,11 +95,11 @@ impl ScrollStitcher {
         let w = self.width as usize;
         let h = self.frame_height as usize;
         let stride = w * 4;
-        // Sample up to ~128 horizontal columns across the middle 80% (ignoring scrollbars on edges).
-        let x_start = w / 10;
-        let x_end = (w * 9) / 10;
+        // Sample ~128 horizontal columns across the middle ~84% (ignoring scrollbars on edges).
+        let x_start = w / 12;
+        let x_end = (w * 11) / 12;
         let sample_span = x_end.saturating_sub(x_start).max(1);
-        let step_x = (sample_span / 120).max(1);
+        let step_x = (sample_span / 128).max(1);
 
         // 1. Identify which rows actually changed between `last_frame` and `next_rgba`.
         let mut changed_rows = vec![false; h];
@@ -116,13 +117,13 @@ impl ScrollStitcher {
                 samples += 3;
                 x += step_x;
             }
-            if samples > 0 && (diff_sum as f64 / samples as f64) > 2.5 {
+            if samples > 0 && (diff_sum as f64 / samples as f64) > 2.2 {
                 *changed = true;
                 changed_count += 1;
             }
         }
 
-        if changed_count < (h / 40).max(3) {
+        if changed_count < (h / 50).max(2) {
             return Ok(ScrollStitchOutcome::Unchanged);
         }
 
@@ -135,42 +136,90 @@ impl ScrollStitcher {
             .unwrap_or(h);
 
         let band_h = scroll_bottom.saturating_sub(scroll_top);
-        if band_h < 24 {
+        if band_h < 20 {
             return Ok(ScrollStitchOutcome::NoOverlap);
         }
 
-        // 3. Pick a template strip near the bottom of `last_frame`'s scrolling band and slide
-        //    it upward inside `next_rgba` to find the downward scroll displacement `dy`.
-        let strip_h = (band_h / 5).clamp(14, 48).min(band_h.saturating_sub(8));
+        // 3. Compute horizontal texture energy per row in `last_frame` so we anchor the
+        //    template strip on visually rich content (text/UI/images) rather than blank margins.
+        let mut row_energy = vec![0u64; h];
+        for (y, slot) in row_energy
+            .iter_mut()
+            .enumerate()
+            .take(scroll_bottom)
+            .skip(scroll_top)
+        {
+            let row_off = y * stride;
+            let mut energy = 0u64;
+            let mut x = x_start + step_x;
+            while x < x_end {
+                let cur = row_off + x * 4;
+                let prev = row_off + (x - step_x) * 4;
+                energy += u64::from(self.last_frame[cur].abs_diff(self.last_frame[prev]));
+                energy += u64::from(self.last_frame[cur + 1].abs_diff(self.last_frame[prev + 1]));
+                energy += u64::from(self.last_frame[cur + 2].abs_diff(self.last_frame[prev + 2]));
+                x += step_x;
+            }
+            // Also include vertical gradient so horizontal rules/bars count as features.
+            if y > scroll_top {
+                let above_off = (y - 1) * stride;
+                let mut vx = x_start;
+                while vx < x_end {
+                    let cur = row_off + vx * 4;
+                    let abv = above_off + vx * 4;
+                    energy += u64::from(self.last_frame[cur].abs_diff(self.last_frame[abv]));
+                    energy +=
+                        u64::from(self.last_frame[cur + 1].abs_diff(self.last_frame[abv + 1]));
+                    energy +=
+                        u64::from(self.last_frame[cur + 2].abs_diff(self.last_frame[abv + 2]));
+                    vx += step_x;
+                }
+            }
+            *slot = energy;
+        }
+
+        let strip_h = (band_h / 4).clamp(16, 96).min(band_h.saturating_sub(8));
         let margin = 2usize.min(band_h.saturating_sub(strip_h) / 2);
-        let template_y = scroll_bottom.saturating_sub(strip_h + margin);
+        let max_ty = scroll_bottom.saturating_sub(strip_h + margin);
+        // Prefer lower 65% of scrolling band so we support large downward scroll displacements.
+        let min_ty = (scroll_top + band_h / 3).min(max_ty);
+
+        let mut template_y = max_ty;
+        let mut best_energy = 0u64;
+        let ty_step = (strip_h / 4).clamp(1, 8);
+        let mut cand_ty = max_ty;
+        loop {
+            let energy: u64 = row_energy[cand_ty..cand_ty + strip_h].iter().sum();
+            // Slight bias toward lower `cand_ty` (larger max_dy) when energy is comparable.
+            if energy > best_energy + best_energy / 8 || best_energy == 0 {
+                best_energy = energy;
+                template_y = cand_ty;
+            }
+            if cand_ty <= min_ty {
+                break;
+            }
+            cand_ty = cand_ty.saturating_sub(ty_step).max(min_ty);
+        }
+
         let max_dy = template_y.saturating_sub(scroll_top);
-        if max_dy < 4 {
+        if max_dy < 2 {
             return Ok(ScrollStitchOutcome::NoOverlap);
         }
 
-        // Skip rows inside the template strip by `step_y` for fast coarse matching, then refine.
-        let step_y = if strip_h >= 24 { 2 } else { 1 };
-
-        let score_dy = |dy: usize, coarse: bool| -> f64 {
-            let sy_step = if coarse { step_y } else { 1 };
+        let row_mad = |prev_y: usize, next_y: usize| -> f64 {
+            let prev_off = prev_y * stride;
+            let next_off = next_y * stride;
             let mut sum = 0u64;
             let mut count = 0u64;
-            let mut r = 0;
-            while r < strip_h {
-                let prev_off = (template_y + r) * stride;
-                let next_off = (template_y - dy + r) * stride;
-                let mut x = x_start;
-                while x < x_end {
-                    let pi = prev_off + x * 4;
-                    let ni = next_off + x * 4;
-                    sum += u64::from(self.last_frame[pi].abs_diff(next_rgba[ni]));
-                    sum += u64::from(self.last_frame[pi + 1].abs_diff(next_rgba[ni + 1]));
-                    sum += u64::from(self.last_frame[pi + 2].abs_diff(next_rgba[ni + 2]));
-                    count += 3;
-                    x += step_x;
-                }
-                r += sy_step;
+            let mut x = x_start;
+            while x < x_end {
+                let pi = prev_off + x * 4;
+                let ni = next_off + x * 4;
+                sum += u64::from(self.last_frame[pi].abs_diff(next_rgba[ni]));
+                sum += u64::from(self.last_frame[pi + 1].abs_diff(next_rgba[ni + 1]));
+                sum += u64::from(self.last_frame[pi + 2].abs_diff(next_rgba[ni + 2]));
+                count += 3;
+                x += step_x;
             }
             if count == 0 {
                 255.0
@@ -179,39 +228,113 @@ impl ScrollStitcher {
             }
         };
 
-        // Coarse search across all valid downward displacements.
+        let strip_step_y = if strip_h >= 48 {
+            3
+        } else if strip_h >= 24 {
+            2
+        } else {
+            1
+        };
+
+        let score_strip = |dy: usize, coarse: bool| -> f64 {
+            let sy_step = if coarse { strip_step_y } else { 1 };
+            let mut sum = 0.0f64;
+            let mut rows = 0usize;
+            let mut r = 0;
+            while r < strip_h {
+                sum += row_mad(template_y + r, template_y - dy + r);
+                rows += 1;
+                r += sy_step;
+            }
+            if rows == 0 { 255.0 } else { sum / rows as f64 }
+        };
+
+        // Full-overlap verification across up to 24 evenly distributed rows of the entire
+        // scrolling overlap `[scroll_top + dy .. scroll_bottom]`.
+        let score_full_overlap = |dy: usize| -> f64 {
+            let overlap_h = scroll_bottom.saturating_sub(scroll_top + dy);
+            if overlap_h < 6 {
+                return 255.0;
+            }
+            let sample_rows = 24usize.min(overlap_h);
+            let mut sum = 0.0f64;
+            for i in 0..sample_rows {
+                let prev_y = scroll_top
+                    + dy
+                    + (i * overlap_h.saturating_sub(1)) / sample_rows.saturating_sub(1).max(1);
+                let next_y = prev_y - dy;
+                sum += row_mad(prev_y, next_y);
+            }
+            sum / sample_rows as f64
+        };
+
+        // 4. Coarse search collecting up to 4 distinct local minima (handles repeating lists/rows).
+        let dy_step = if max_dy > 480 {
+            4
+        } else if max_dy > 160 {
+            2
+        } else {
+            1
+        };
+        let mut top_candidates: Vec<(usize, f64)> = Vec::with_capacity(5);
+        let min_sep = (strip_h / 2).max(8);
+
+        let mut dy = 2usize;
+        while dy <= max_dy {
+            let mad = score_strip(dy, true);
+            if let Some(existing) = top_candidates
+                .iter_mut()
+                .find(|(c_dy, _)| c_dy.abs_diff(dy) < min_sep)
+            {
+                if mad < existing.1 {
+                    *existing = (dy, mad);
+                }
+            } else {
+                top_candidates.push((dy, mad));
+                top_candidates.sort_by(|a, b| a.1.total_cmp(&b.1));
+                if top_candidates.len() > 4 {
+                    top_candidates.pop();
+                }
+            }
+            dy += dy_step;
+        }
+
+        // 5. Refine each candidate pixel-by-pixel and verify across the FULL overlap band.
         let mut best_dy = 0usize;
-        let mut best_mad = f64::MAX;
-        for dy in 4..=max_dy {
-            let mad = score_dy(dy, true);
-            if mad < best_mad {
-                best_mad = mad;
-                best_dy = dy;
+        let mut best_full_mad = f64::MAX;
+        for (cand_dy, _) in top_candidates {
+            let refine_lo = cand_dy.saturating_sub(dy_step + 1).max(2);
+            let refine_hi = (cand_dy + dy_step + 1).min(max_dy);
+            let mut local_best_dy = cand_dy;
+            let mut local_best_strip = f64::MAX;
+            for test_dy in refine_lo..=refine_hi {
+                let m = score_strip(test_dy, false);
+                if m < local_best_strip {
+                    local_best_strip = m;
+                    local_best_dy = test_dy;
+                }
+            }
+            let full_mad = score_full_overlap(local_best_dy);
+            if full_mad < best_full_mad {
+                best_full_mad = full_mad;
+                best_dy = local_best_dy;
             }
         }
 
-        // Fine full-row verification around best candidate.
-        let refine_lo = best_dy.saturating_sub(2).max(4);
-        let refine_hi = (best_dy + 2).min(max_dy);
-        best_mad = f64::MAX;
-        for dy in refine_lo..=refine_hi {
-            let mad = score_dy(dy, false);
-            if mad < best_mad {
-                best_mad = mad;
-                best_dy = dy;
-            }
-        }
-
-        // Reject low-confidence matches (e.g., user jumped pages or scrolled too fast).
-        if best_mad > 14.0 || best_dy < 4 {
+        // Reject low-confidence matches (e.g. user jumped pages or scrolled too fast).
+        // Threshold 18.0 tolerates macOS Retina subpixel font AA while rejecting mismatches.
+        if best_full_mad > 18.0 || best_dy < 2 {
             return Ok(ScrollStitchOutcome::NoOverlap);
         }
 
-        // 4. Append only the newly revealed rows cleanly, replacing any previous sticky footer
-        //    so sticky footers appear ONLY once at the very bottom of the final screenshot.
+        // 6. Append newly revealed rows seamlessly without duplicating sticky footers OR
+        //    dropping rows when a blank bottom margin scrolls into real content.
         let footer_rows = h.saturating_sub(scroll_bottom);
         let prev_footer = self.sticky_footer_rows as usize;
-        let remove_tail_rows = prev_footer.max(footer_rows).min(self.total_height as usize);
+        let overlap_end = scroll_bottom.min(h.saturating_sub(prev_footer));
+        let remove_tail_rows = h
+            .saturating_sub(overlap_end)
+            .min(self.total_height as usize);
 
         if remove_tail_rows > 0 {
             let keep_rows = (self.total_height as usize).saturating_sub(remove_tail_rows);
@@ -219,7 +342,7 @@ impl ScrollStitcher {
             self.total_height = keep_rows as u32;
         }
 
-        let new_content_start = scroll_bottom.saturating_sub(best_dy);
+        let new_content_start = overlap_end.saturating_sub(best_dy);
         let new_content_end = scroll_bottom;
         let new_rows = new_content_end.saturating_sub(new_content_start);
         let allowed_new = (self.max_height.saturating_sub(self.total_height)) as usize;
@@ -233,7 +356,7 @@ impl ScrollStitcher {
             self.total_height += clamped_new as u32;
         }
 
-        // Re-attach current bottom footer rows once at the bottom.
+        // Re-attach current bottom sticky/footer rows once at the bottom.
         let remaining_cap = (self.max_height.saturating_sub(self.total_height)) as usize;
         let attach_footer = footer_rows.min(remaining_cap);
         if attach_footer > 0 {
@@ -250,7 +373,7 @@ impl ScrollStitcher {
         self.frames_stitched += 1;
 
         Ok(ScrollStitchOutcome::Appended {
-            added_rows: clamped_new as u32,
+            added_rows: best_dy as u32,
             total_height: self.total_height,
         })
     }
@@ -410,5 +533,53 @@ mod tests {
         // Very last row is sticky footer.
         let last_row = (stitcher.total_height() as usize - 1) * stride;
         assert_eq!(&stitched[last_row..last_row + 4], &[34, 36, 44, 255]);
+    }
+
+    #[test]
+    fn stitches_sparse_webpage_with_blank_white_bands_accurately() {
+        let w = 200u32;
+        let total_h = 500u32;
+        let view_h = 180u32;
+        let stride = (w as usize) * 4;
+
+        // White background with distinct colored "paragraphs" separated by 50px blank white gaps.
+        let mut doc = vec![255u8; (total_h as usize) * stride];
+        for para in 0..5u32 {
+            let y0 = 20 + para * 90;
+            for y in y0..(y0 + 36).min(total_h) {
+                for x in 30..(w - 30) {
+                    let idx = (y as usize) * stride + (x as usize) * 4;
+                    let glyph = (((x + para * 17) * 13 + y * 7) % 180) as u8;
+                    doc[idx] = (40 + para as u8 * 35).wrapping_add(glyph / 3);
+                    doc[idx + 1] = (70 + (y % 40) as u8).wrapping_add(glyph / 4);
+                    doc[idx + 2] = 180u8.saturating_sub(para as u8 * 25);
+                    doc[idx + 3] = 255;
+                }
+            }
+        }
+
+        let f0 = slice_viewport(&doc, w, 0, view_h, 0, 0);
+        let f1 = slice_viewport(&doc, w, 52, view_h, 0, 0);
+        let f2 = slice_viewport(&doc, w, 118, view_h, 0, 0);
+
+        let mut stitcher = ScrollStitcher::new(w, view_h, f0).unwrap();
+        assert_eq!(
+            stitcher.push_frame(&f1).unwrap(),
+            ScrollStitchOutcome::Appended {
+                added_rows: 52,
+                total_height: view_h + 52,
+            }
+        );
+        assert_eq!(
+            stitcher.push_frame(&f2).unwrap(),
+            ScrollStitchOutcome::Appended {
+                added_rows: 66,
+                total_height: view_h + 118,
+            }
+        );
+        assert_eq!(
+            stitcher.raw_rgba(),
+            &doc[0..(view_h + 118) as usize * stride]
+        );
     }
 }

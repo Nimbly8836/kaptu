@@ -137,7 +137,7 @@
   let strokeWidth = $state(7);
   let fontSize = $state(28);
   let rectCornerRadius = $state(8);
-  let textPillBg = $state(true);
+  let textPillBg = $state(false);
   let pixelateBlockSize = $state(16);
   let blurRadius = $state(14);
   let exportFormat = $state<ExportFormat>("png");
@@ -146,21 +146,27 @@
   // Viewport zoom & interaction state
   let zoom = $state(1);
   let canvasSize = $state({ width: 0, height: 0 });
-  let draftItem = $state<AnnotationItem | null>(null);
   let cropDraft = $state<NormalizedRect | null>(null);
   let pendingTextPoint = $state<LogicalPoint | null>(null);
   let pendingTextValue = $state("");
   let editingTextId = $state<string | null>(null);
   let textInputEl: HTMLInputElement | undefined = $state();
+  let hoverCanvasCursor = $state<string | null>(null);
   let resizingInlineText = false;
   let inlineResizeStart = { y: 0, fontSize: 28 };
+  let justCommittedTextAt = 0;
   let userAdjustedStyle = false;
 
-  // Drag tracking
+  // Non-reactive high-frequency drag & rAF render state (eliminates 120Hz Svelte DOM churn on macOS)
   let dragStartImg: LogicalPoint | null = null;
   let dragMode: "none" | "create" | "edit" | "crop" = "none";
   let editHandle: ItemHandle | null = null;
   let editOriginItem: AnnotationItem | null = null;
+  let liveDraftItem: AnnotationItem | null = null;
+  let liveEditItem: AnnotationItem | null = null;
+  let liveCropDraft: NormalizedRect | null = null;
+  let cachedCanvasRect: DOMRect | null = null;
+  let pendingRafId: number | null = null;
 
   // Export status
   let exporting = $state(false);
@@ -184,17 +190,33 @@
     return crypto.randomUUID();
   }
 
-  function redraw() {
-    const visibleScene = editingTextId
-      ? { ...scene, items: scene.items.filter((i) => i.id !== editingTextId) }
-      : scene;
-    engine.render(visibleScene, background, selectedId, draftItem, cropDraft);
+  function redrawNow() {
+    if (pendingRafId !== null) {
+      cancelAnimationFrame(pendingRafId);
+      pendingRafId = null;
+    }
+    let items = scene.items;
+    if (editingTextId || liveEditItem) {
+      items = items
+        .filter((i) => i.id !== editingTextId)
+        .map((i) => (liveEditItem && i.id === liveEditItem.id ? liveEditItem : i));
+    }
+    const visibleScene = items === scene.items ? scene : { ...scene, items };
+    engine.render(visibleScene, background, selectedId, liveDraftItem, liveCropDraft ?? cropDraft);
     const layout = engine.getLayout();
     if (layout.canvasW > 1 && layout.canvasH > 1) {
       if (canvasSize.width !== layout.canvasW || canvasSize.height !== layout.canvasH) {
         canvasSize = { width: layout.canvasW, height: layout.canvasH };
       }
     }
+  }
+
+  function redraw() {
+    if (pendingRafId !== null) return;
+    pendingRafId = requestAnimationFrame(() => {
+      pendingRafId = null;
+      redrawNow();
+    });
   }
 
   function syncFromActiveDoc() {
@@ -281,7 +303,7 @@
             fontSize = Math.max(fontSize, 28);
           }
         }
-        redraw();
+        redrawNow();
         requestAnimationFrame(() => fitZoomToStage());
       };
       img.onerror = () => {
@@ -327,7 +349,9 @@
     saveDocMetadata();
     pendingTextPoint = null;
     cropDraft = null;
-    draftItem = null;
+    liveCropDraft = null;
+    liveDraftItem = null;
+    liveEditItem = null;
     activeIndex = nextIndex;
     syncFromActiveDoc();
     loadActiveImage();
@@ -544,6 +568,7 @@
     }
     pendingTextPoint = null;
     pendingTextValue = "";
+    justCommittedTextAt = performance.now();
   }
 
   function handleCanvasDblClick(event: MouseEvent) {
@@ -573,6 +598,7 @@
     if (event.button !== 0 || !canvasEl) return;
     if (pendingTextPoint) {
       commitPendingText();
+      return;
     }
 
     const pt = engine.clientToImagePoint(event.clientX, event.clientY, scene.crop);
@@ -589,6 +615,8 @@
           dragStartImg = pt;
           editHandle = handle;
           editOriginItem = clonePlain(item);
+          liveEditItem = editOriginItem;
+          cachedCanvasRect = canvasEl.getBoundingClientRect();
           canvasEl.setPointerCapture(event.pointerId);
           redraw();
           return;
@@ -616,6 +644,29 @@
     }
 
     if (tool === "text") {
+      // Clicking an existing text box defaults to moving/resizing it (double-click to edit text).
+      const tol = 12 / Math.max(0.3, zoom);
+      for (let i = scene.items.length - 1; i >= 0; i--) {
+        const item = scene.items[i];
+        if (item.kind !== "text") continue;
+        const handle = hitTestItemHandle(item, pt, tol);
+        if (handle) {
+          selectedId = item.id;
+          dragMode = "edit";
+          dragStartImg = pt;
+          editHandle = handle;
+          editOriginItem = clonePlain(item);
+          liveEditItem = editOriginItem;
+          cachedCanvasRect = canvasEl.getBoundingClientRect();
+          canvasEl.setPointerCapture(event.pointerId);
+          redraw();
+          return;
+        }
+      }
+      // Avoid spawning a surprise new text box on the same click that just blurred/committed one.
+      if (performance.now() - justCommittedTextAt < 140) {
+        return;
+      }
       editingTextId = null;
       pendingTextPoint = pt;
       pendingTextValue = "";
@@ -626,7 +677,9 @@
     if (tool === "crop") {
       dragMode = "crop";
       dragStartImg = pt;
-      cropDraft = { x: pt.x, y: pt.y, width: 0, height: 0 };
+      liveCropDraft = { x: pt.x, y: pt.y, width: 0, height: 0 };
+      cropDraft = null;
+      cachedCanvasRect = canvasEl.getBoundingClientRect();
       canvasEl.setPointerCapture(event.pointerId);
       redraw();
       return;
@@ -636,17 +689,18 @@
     dragMode = "create";
     dragStartImg = pt;
     selectedId = null;
+    cachedCanvasRect = canvasEl.getBoundingClientRect();
     const id = newUuid();
 
     switch (tool) {
       case "arrow":
-        draftItem = { kind: "arrow", id, start: pt, end: pt, color: { ...activeColor }, stroke_width: strokeWidth };
+        liveDraftItem = { kind: "arrow", id, start: pt, end: pt, color: { ...activeColor }, stroke_width: strokeWidth };
         break;
       case "line":
-        draftItem = { kind: "line", id, start: pt, end: pt, color: { ...activeColor }, stroke_width: strokeWidth };
+        liveDraftItem = { kind: "line", id, start: pt, end: pt, color: { ...activeColor }, stroke_width: strokeWidth };
         break;
       case "rectangle":
-        draftItem = {
+        liveDraftItem = {
           kind: "rectangle",
           id,
           rect: { x: pt.x, y: pt.y, width: 0, height: 0 },
@@ -657,7 +711,7 @@
         };
         break;
       case "ellipse":
-        draftItem = {
+        liveDraftItem = {
           kind: "ellipse",
           id,
           rect: { x: pt.x, y: pt.y, width: 0, height: 0 },
@@ -667,10 +721,10 @@
         };
         break;
       case "freehand":
-        draftItem = { kind: "freehand", id, points: [pt], color: { ...activeColor }, stroke_width: strokeWidth };
+        liveDraftItem = { kind: "freehand", id, points: [pt], color: { ...activeColor }, stroke_width: strokeWidth };
         break;
       case "highlighter":
-        draftItem = {
+        liveDraftItem = {
           kind: "highlighter",
           id,
           points: [pt],
@@ -679,7 +733,7 @@
         };
         break;
       case "pixelate":
-        draftItem = {
+        liveDraftItem = {
           kind: "pixelate",
           id,
           rect: { x: pt.x, y: pt.y, width: 0, height: 0 },
@@ -687,7 +741,7 @@
         };
         break;
       case "blur":
-        draftItem = {
+        liveDraftItem = {
           kind: "blur",
           id,
           rect: { x: pt.x, y: pt.y, width: 0, height: 0 },
@@ -701,12 +755,42 @@
   }
 
   function handlePointerMove(event: PointerEvent) {
-    if (dragMode === "none" || !dragStartImg) return;
-    const pt = engine.clientToImagePoint(event.clientX, event.clientY, scene.crop);
+    if (dragMode === "none" || !dragStartImg) {
+      if ((tool === "select" || tool === "text") && !pendingTextPoint && scene.items.length > 0) {
+        const hoverPt = engine.clientToImagePoint(event.clientX, event.clientY, scene.crop);
+        if (hoverPt) {
+          const tol = 12 / Math.max(0.3, zoom);
+          let nextCursor: string | null = null;
+          for (let i = scene.items.length - 1; i >= 0; i--) {
+            const item = scene.items[i];
+            if (tool === "text" && item.kind !== "text") continue;
+            const handle = hitTestItemHandle(item, hoverPt, tol);
+            if (handle) {
+              nextCursor =
+                handle === "move"
+                  ? "move"
+                  : handle === "nw" || handle === "se"
+                    ? "nwse-resize"
+                    : handle === "ne" || handle === "sw"
+                      ? "nesw-resize"
+                      : "grab";
+              break;
+            }
+          }
+          if (hoverCanvasCursor !== nextCursor) {
+            hoverCanvasCursor = nextCursor;
+          }
+        }
+      } else if (hoverCanvasCursor !== null) {
+        hoverCanvasCursor = null;
+      }
+      return;
+    }
+    const pt = engine.clientToImagePoint(event.clientX, event.clientY, scene.crop, cachedCanvasRect);
     if (!pt) return;
 
     if (dragMode === "crop") {
-      cropDraft = {
+      liveCropDraft = {
         x: Math.min(dragStartImg.x, pt.x),
         y: Math.min(dragStartImg.y, pt.y),
         width: Math.abs(pt.x - dragStartImg.x),
@@ -717,37 +801,38 @@
     }
 
     if (dragMode === "edit" && editOriginItem && editHandle) {
-      const updated = resizeAnnotationItem(editOriginItem, editHandle, dragStartImg, pt);
-      scene = {
-        ...scene,
-        items: scene.items.map((it) => (it.id === updated.id ? updated : it)),
-      };
+      liveEditItem = resizeAnnotationItem(editOriginItem, editHandle, dragStartImg, pt);
       redraw();
       return;
     }
 
-    if (dragMode === "create" && draftItem) {
+    if (dragMode === "create" && liveDraftItem) {
       const box: NormalizedRect = {
         x: Math.min(dragStartImg.x, pt.x),
         y: Math.min(dragStartImg.y, pt.y),
         width: Math.abs(pt.x - dragStartImg.x),
         height: Math.abs(pt.y - dragStartImg.y),
       };
-      switch (draftItem.kind) {
+      switch (liveDraftItem.kind) {
         case "arrow":
         case "line":
-          draftItem = { ...draftItem, end: pt };
+          liveDraftItem.end = pt;
           break;
         case "rectangle":
         case "ellipse":
         case "pixelate":
         case "blur":
-          draftItem = { ...draftItem, rect: box };
+          liveDraftItem.rect = box;
           break;
         case "freehand":
-        case "highlighter":
-          draftItem = { ...draftItem, points: [...draftItem.points, pt] };
+        case "highlighter": {
+          const pts = liveDraftItem.points;
+          const prev = pts[pts.length - 1];
+          if (!prev || Math.hypot(pt.x - prev.x, pt.y - prev.y) >= 1.5) {
+            pts.push(pt);
+          }
           break;
+        }
       }
       redraw();
     }
@@ -759,11 +844,20 @@
       canvasEl.releasePointerCapture(event.pointerId);
     }
 
-    if (dragMode === "edit" && editOriginItem) {
-      commitScene(scene);
-    } else if (dragMode === "create" && draftItem) {
-      const item = draftItem;
-      draftItem = null;
+    if (dragMode === "crop") {
+      cropDraft = liveCropDraft ? { ...liveCropDraft } : null;
+      liveCropDraft = null;
+      redraw();
+    } else if (dragMode === "edit" && editOriginItem && liveEditItem) {
+      const finished = liveEditItem;
+      liveEditItem = null;
+      commitScene({
+        ...scene,
+        items: scene.items.map((it) => (it.id === finished.id ? finished : it)),
+      });
+    } else if (dragMode === "create" && liveDraftItem) {
+      const item = liveDraftItem;
+      liveDraftItem = null;
       const valid =
         item.kind === "arrow" || item.kind === "line"
           ? Math.hypot(item.end.x - item.start.x, item.end.y - item.start.y) >= 4
@@ -788,6 +882,8 @@
     dragStartImg = null;
     editHandle = null;
     editOriginItem = null;
+    liveEditItem = null;
+    cachedCanvasRect = null;
   }
 
   function handleKeyDown(event: KeyboardEvent) {
@@ -926,6 +1022,7 @@
       window.removeEventListener("keydown", handleKeyDown);
       window.removeEventListener("resize", onResize);
       if (toastTimer) clearTimeout(toastTimer);
+      if (pendingRafId !== null) cancelAnimationFrame(pendingRafId);
       engine.detach();
     };
   });
@@ -1096,31 +1193,40 @@
             onpointermove={handlePointerMove}
             onpointerup={handlePointerUp}
             ondblclick={handleCanvasDblClick}
-            style="width: {canvasSize.width > 0 ? Math.max(1, Math.round(canvasSize.width * zoom)) : 0}px; height: {canvasSize.height > 0 ? Math.max(1, Math.round(canvasSize.height * zoom)) : 0}px;"
-            class="block rounded-[4px] shadow-2xl {tool === 'select' ? 'cursor-default' : tool === 'text' ? 'cursor-text' : 'cursor-crosshair'}"
+            style="width: {canvasSize.width > 0 ? Math.max(1, Math.round(canvasSize.width * zoom)) : 0}px; height: {canvasSize.height > 0 ? Math.max(1, Math.round(canvasSize.height * zoom)) : 0}px; cursor: {hoverCanvasCursor ?? (tool === 'select' ? 'default' : tool === 'text' ? 'text' : 'crosshair')};"
+            class="block rounded-[4px] shadow-2xl"
           ></canvas>
 
-          <!-- Direct On-Image Resizable Inline Text Box -->
+          <!-- Direct On-Image Auto-Growing Resizable Inline Text Box -->
           {#if pendingTextPoint}
             {@const tx = (pendingTextPoint.x - cropX + layout.imgX) * zoom}
             {@const ty = (pendingTextPoint.y - cropY + layout.imgY) * zoom}
             {@const scaledFont = Math.max(11, fontSize * zoom)}
+            {@const padX = textPillBg ? Math.max(4, Math.round(9 * zoom)) : Math.max(2, Math.round(4 * zoom))}
+            {@const padY = textPillBg ? Math.max(2, Math.round(5 * zoom)) : Math.max(1, Math.round(2 * zoom))}
             <div
-              style="left: {Math.round(tx - (textPillBg ? 9 * zoom : 2))}px; top: {Math.round(ty - (textPillBg ? 5 * zoom : 2))}px;"
-              class="absolute z-20 inline-flex items-center"
+              style="left: {Math.round(tx - padX)}px; top: {Math.round(ty - padY)}px; background: {textPillBg ? 'rgba(16, 18, 24, 0.88)' : 'transparent'};"
+              class="absolute z-20 inline-grid items-center rounded-[7px] {textPillBg
+                ? 'border border-[var(--kaptu-border-accent)] shadow-lg'
+                : 'border border-dashed border-[var(--kaptu-border-accent)]'}"
             >
+              <!-- Invisible mirror span dynamically expands/shrinks border to exact Latin & CJK text width -->
+              <span
+                aria-hidden="true"
+                style="font-size: {scaledFont.toFixed(1)}px; line-height: 1.22; padding: {padY}px {padX}px;"
+                class="pointer-events-none invisible col-start-1 row-start-1 min-w-[28px] whitespace-pre font-semibold"
+              >{pendingTextValue || "Type…"}</span>
               <input
                 bind:this={textInputEl}
                 bind:value={pendingTextValue}
                 type="text"
                 placeholder="Type…"
-                size={Math.max(4, pendingTextValue.length + 1)}
                 onpointerdown={(e) => e.stopPropagation()}
                 onblur={() => {
                   if (!resizingInlineText) commitPendingText();
                 }}
-                style="font-size: {scaledFont.toFixed(1)}px; line-height: 1.2; color: {rgbaToCss(activeColor)}; background: {textPillBg ? 'rgba(16, 18, 24, 0.88)' : 'rgba(16, 18, 24, 0.25)'}; padding: {Math.max(2, Math.round(5 * zoom))}px {Math.max(4, Math.round(9 * zoom))}px;"
-                class="min-w-[60px] rounded-[7px] border border-[var(--kaptu-border-accent)] font-semibold outline-none shadow-lg"
+                style="font-size: {scaledFont.toFixed(1)}px; line-height: 1.22; color: {rgbaToCss(activeColor)}; padding: {padY}px {padX}px;"
+                class="col-start-1 row-start-1 w-full min-w-0 bg-transparent font-semibold outline-none"
               />
               <!-- Bottom-right drag handle to resize text size directly on the image -->
               <button
