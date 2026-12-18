@@ -6,14 +6,16 @@
 //! so overlays cover the Menu Bar and Dock 1-to-1 with zero ghosting or offset.
 
 mod input;
+mod ocr;
 
 use std::sync::Arc;
 
 pub use input::MacOsEventTapMonitor;
+pub use ocr::MacOsOcrBackend;
 
 use kaptu_core::{
-    CaptureBackend, CapturedFrame, ClipboardBackend, DisplayFrameMeta, KaptuError, OcrBackend,
-    OcrResult, OverlayHandle, OverlaySurface, PlatformServices, Result, WindowInfo, WindowLocator,
+    CaptureBackend, CapturedFrame, ClipboardBackend, DisplayFrameMeta, KaptuError, OverlayHandle,
+    OverlaySurface, PlatformServices, Result, WindowInfo, WindowLocator,
 };
 #[cfg(target_os = "macos")]
 use kaptu_core::{LogicalPoint, NormalizedRect, PhysicalRect, ScreenCorner};
@@ -683,17 +685,6 @@ impl ClipboardBackend for MacOsClipboardBackend {
     fn read_text(&self) -> Result<Option<String>> {
         Err(KaptuError::NotImplemented(
             "MacOsClipboardBackend is macOS-only",
-        ))
-    }
-}
-
-#[derive(Debug, Default)]
-pub struct MacOsOcrBackend;
-
-impl OcrBackend for MacOsOcrBackend {
-    fn recognize_rgba(&self, _width: u32, _height: u32, _rgba: &[u8]) -> Result<OcrResult> {
-        Err(KaptuError::NotImplemented(
-            "kaptu-macos: Apple Vision OCR (Milestone 4)",
         ))
     }
 }

@@ -182,6 +182,18 @@ export interface CaptureCompleteResult {
   quick_access_item: QuickAccessItem | null;
 }
 
+export interface OcrCompleteResult {
+  text: string;
+  char_count: number;
+  copied: boolean;
+}
+
+export interface OcrToastPayload {
+  ok: boolean;
+  title: string;
+  preview: string;
+}
+
 export interface RgbaColor {
   r: number;
   g: number;

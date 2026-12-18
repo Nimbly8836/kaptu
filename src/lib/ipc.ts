@@ -12,6 +12,7 @@ import type {
   KaptuConfig,
   ModifierStyle,
   NormalizedRect,
+  OcrCompleteResult,
   PackZipResult,
   QuickAccessItem,
   RecordingCompleteResult,
@@ -149,6 +150,24 @@ export async function confirmCapture(
     openEditor: options?.openEditor ?? false,
     openPin: options?.openPin ?? false,
   });
+}
+
+export async function confirmOcrCapture(selection: NormalizedRect): Promise<OcrCompleteResult> {
+  if (!isTauriRuntime()) {
+    return {
+      text: "",
+      char_count: 0,
+      copied: false,
+    };
+  }
+  return invoke<OcrCompleteResult>("confirm_ocr_capture", { selection });
+}
+
+export async function dismissOcrToast(): Promise<void> {
+  if (!isTauriRuntime()) {
+    return;
+  }
+  await invoke("dismiss_ocr_toast");
 }
 
 export async function cancelCapture(): Promise<void> {

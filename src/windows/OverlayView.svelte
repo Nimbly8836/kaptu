@@ -36,6 +36,7 @@
     cancelCapture,
     captureWithDelay,
     confirmCapture,
+    confirmOcrCapture,
     copyText,
     frameUrl,
     freezeActiveCapture,
@@ -305,6 +306,10 @@
       await beginRecordingOnSelection(localRect);
       return;
     }
+    if (mode === "ocr" && !options?.openEditor && !options?.openPin && !options?.save) {
+      await extractTextFromSelection(localRect);
+      return;
+    }
     busy = true;
     try {
       const globalRect = toGlobalRect(localRect);
@@ -324,6 +329,23 @@
       engine.setSelection(null);
       engine.setFrameImage(null);
       engine.setShowLoupe(false);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function extractTextFromSelection(localRect: NormalizedRect) {
+    if (busy || localRect.width < 2 || localRect.height < 2) return;
+    busy = true;
+    try {
+      await confirmOcrCapture(toGlobalRect(localRect));
+      selection = null;
+      activeHandle = null;
+      engine.setSelection(null);
+      engine.setFrameImage(null);
+      engine.setShowLoupe(false);
+    } catch {
+      // Failure details are presented via the selection-anchored OCR toast.
     } finally {
       busy = false;
     }
@@ -550,6 +572,12 @@
     if (!mod && key === "p" && activeRect) {
       event.preventDefault();
       void finalizeSelection(activeRect, { openPin: true });
+      return;
+    }
+
+    if (!mod && key === "o" && activeRect) {
+      event.preventDefault();
+      void extractTextFromSelection(activeRect);
       return;
     }
 
@@ -1191,20 +1219,6 @@
 
       <button
         type="button"
-        onclick={() => {
-          mode = "ocr";
-          engine.setShowLoupe(false);
-        }}
-        class="flex min-w-[44px] flex-col items-center justify-center gap-0.5 rounded-[9px] px-2 py-1.5 transition-colors {mode === 'ocr'
-          ? 'bg-white/[0.11] text-[var(--kaptu-text-primary)]'
-          : 'text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]'}"
-      >
-        <ScanText size={15} />
-        <span class="text-[10px] leading-none font-medium">OCR</span>
-      </button>
-
-      <button
-        type="button"
         onclick={() => void enterColorPickerMode()}
         title="Screen Color Picker (C)"
         class="flex min-w-[44px] flex-col items-center justify-center gap-0.5 rounded-[9px] px-2 py-1.5 transition-colors {mode === 'color'
@@ -1322,6 +1336,17 @@
             <ArrowDownToLine size={13} />
             <span>Start Scroll</span>
           </button>
+        {:else if mode === "ocr"}
+          <button
+            type="button"
+            disabled={busy}
+            onclick={() => selection && extractTextFromSelection(selection)}
+            title="Extract text & copy to clipboard (Enter / O)"
+            class="flex items-center gap-1.5 rounded-[7px] bg-[var(--kaptu-accent)] px-3 py-1 text-xs font-semibold text-slate-950 shadow-[var(--kaptu-accent-glow)] transition-opacity hover:opacity-90 active:scale-95 disabled:opacity-50"
+          >
+            <ScanText size={13} />
+            <span>Copy Text</span>
+          </button>
         {:else}
           <button
             type="button"
@@ -1365,6 +1390,17 @@
             class="flex h-7 w-7 items-center justify-center rounded-[7px] text-[var(--kaptu-text-secondary)] transition-colors hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]"
           >
             <Pin size={14} />
+          </button>
+
+          <button
+            type="button"
+            disabled={busy}
+            onclick={() => selection && extractTextFromSelection(selection)}
+            title="Extract Text / OCR (O)"
+            aria-label="Extract text (OCR)"
+            class="flex h-7 w-7 items-center justify-center rounded-[7px] text-[var(--kaptu-text-secondary)] transition-colors hover:bg-[var(--kaptu-accent-soft)] hover:text-[var(--kaptu-accent)] active:scale-95"
+          >
+            <ScanText size={14} />
           </button>
         {/if}
       {:else if delaySecs > 0}

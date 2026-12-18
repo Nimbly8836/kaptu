@@ -12,11 +12,13 @@
     Grid3x3,
     Pencil,
     Pin,
+    ScanText,
     Timer,
     X,
   } from "@lucide/svelte";
   import {
     cancelDelayedCapture,
+    dismissOcrToast,
     frameUrl,
     getConfig,
     openGallery,
@@ -27,7 +29,7 @@
     quickAccessOpenPin,
     quickAccessSave,
   } from "../lib/ipc";
-  import type { QuickAccessItem } from "../lib/types";
+  import type { OcrToastPayload, QuickAccessItem } from "../lib/types";
 
   let items = $state<QuickAccessItem[]>([]);
   let activeIndex = $state(0);
@@ -35,6 +37,7 @@
   let copiedId = $state<string | null>(null);
   let savedId = $state<string | null>(null);
   let countdown = $state<number | null>(null);
+  let ocrToast = $state<OcrToastPayload | null>(null);
   let autoDismissSecs = $state(0);
   let hovered = $state(false);
 
@@ -169,6 +172,7 @@
   onMount(() => {
     let unlistenItems: (() => void) | null = null;
     let unlistenCountdown: (() => void) | null = null;
+    let unlistenOcrToast: (() => void) | null = null;
     let dismissInterval: ReturnType<typeof setInterval> | null = null;
 
     window.addEventListener("keydown", handleKeyDown);
@@ -185,10 +189,13 @@
         unlistenCountdown = await listen<number | null>("kaptu://countdown", (event) => {
           countdown = event.payload;
         });
+        unlistenOcrToast = await listen<OcrToastPayload | null>("kaptu://ocr-toast", (event) => {
+          ocrToast = event.payload;
+        });
       }
 
       dismissInterval = setInterval(() => {
-        if (hovered || countdown !== null || autoDismissSecs <= 0 || items.length === 0) return;
+        if (hovered || countdown !== null || ocrToast !== null || autoDismissSecs <= 0 || items.length === 0) return;
         const newest = items[0];
         if (newest && Date.now() - newest.created_at_unix_ms >= autoDismissSecs * 1000) {
           void quickAccessDismiss(newest.id);
@@ -200,6 +207,7 @@
       window.removeEventListener("keydown", handleKeyDown);
       if (unlistenItems) unlistenItems();
       if (unlistenCountdown) unlistenCountdown();
+      if (unlistenOcrToast) unlistenOcrToast();
       if (dismissInterval) clearInterval(dismissInterval);
       if (wheelResetTimer) clearTimeout(wheelResetTimer);
     };
@@ -231,6 +239,43 @@
         class="rounded-full px-2.5 py-1 text-[11px] text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]"
       >
         Cancel
+      </button>
+    </div>
+  {:else if ocrToast !== null}
+    <div
+      role="status"
+      in:fly={{ y: 8, duration: 140 }}
+      out:fade={{ duration: 110 }}
+      class="kaptu-hud flex h-full w-full items-center gap-2.5 rounded-[13px] border px-3 py-2 shadow-2xl {ocrToast.ok
+        ? 'border-[var(--kaptu-border-accent)]'
+        : 'border-rose-400/35'}"
+    >
+      <div
+        class="flex h-8 w-8 shrink-0 items-center justify-center rounded-[9px] {ocrToast.ok
+          ? 'bg-[var(--kaptu-accent-soft)] text-[var(--kaptu-accent)]'
+          : 'bg-rose-500/15 text-rose-400'}"
+      >
+        {#if ocrToast.ok}
+          <Check size={15} />
+        {:else}
+          <ScanText size={15} />
+        {/if}
+      </div>
+      <div class="min-w-0 flex-1">
+        <div class="truncate text-xs font-semibold text-[var(--kaptu-text-primary)]">
+          {ocrToast.title}
+        </div>
+        <div class="truncate text-[11px] text-[var(--kaptu-text-secondary)]">
+          {ocrToast.preview}
+        </div>
+      </div>
+      <button
+        type="button"
+        onclick={() => void dismissOcrToast()}
+        aria-label="Dismiss OCR notification"
+        class="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[var(--kaptu-text-muted)] transition-colors hover:bg-white/10 hover:text-[var(--kaptu-text-primary)]"
+      >
+        <X size={13} />
       </button>
     </div>
   {:else if currentItem}

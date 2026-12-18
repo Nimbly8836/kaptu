@@ -282,10 +282,70 @@ impl ClipboardBackend for WindowsClipboardBackend {
 #[derive(Debug, Default)]
 pub struct WindowsOcrBackend;
 
+#[cfg(target_os = "windows")]
+impl OcrBackend for WindowsOcrBackend {
+    fn recognize_rgba(&self, width: u32, height: u32, rgba: &[u8]) -> Result<OcrResult> {
+        use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
+        use windows::Media::Ocr::OcrEngine;
+        use windows::Storage::Streams::DataWriter;
+
+        if width == 0 || height == 0 || rgba.is_empty() {
+            return Err(KaptuError::Ocr(
+                "cannot run OCR on an empty image".to_string(),
+            ));
+        }
+
+        let writer = DataWriter::new().map_err(|e| KaptuError::Ocr(e.to_string()))?;
+        writer
+            .WriteBytes(rgba)
+            .map_err(|e| KaptuError::Ocr(e.to_string()))?;
+        let buffer = writer
+            .DetachBuffer()
+            .map_err(|e| KaptuError::Ocr(e.to_string()))?;
+
+        let bitmap = SoftwareBitmap::CreateCopyFromBuffer(
+            &buffer,
+            BitmapPixelFormat::Rgba8,
+            width as i32,
+            height as i32,
+        )
+        .map_err(|e| KaptuError::Ocr(format!("SoftwareBitmap creation failed: {e}")))?;
+
+        let engine = OcrEngine::TryCreateFromUserProfileLanguages()
+            .map_err(|e| KaptuError::Ocr(format!("Windows.Media.Ocr engine unavailable: {e}")))?;
+
+        let ocr_result = engine
+            .RecognizeAsync(&bitmap)
+            .map_err(|e| KaptuError::Ocr(format!("Windows OCR start failed: {e}")))?
+            .join()
+            .map_err(|e| KaptuError::Ocr(format!("Windows OCR failed: {e}")))?;
+
+        let lines_vec = ocr_result
+            .Lines()
+            .map_err(|e| KaptuError::Ocr(e.to_string()))?;
+        let mut lines = Vec::new();
+        for line in lines_vec {
+            if let Ok(text) = line.Text() {
+                let s = text.to_string();
+                if !s.trim().is_empty() {
+                    lines.push(s);
+                }
+            }
+        }
+
+        Ok(OcrResult {
+            text: lines.join("\n"),
+            language: Some("user-profile".to_string()),
+            confidence: None,
+        })
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
 impl OcrBackend for WindowsOcrBackend {
     fn recognize_rgba(&self, _width: u32, _height: u32, _rgba: &[u8]) -> Result<OcrResult> {
         Err(KaptuError::NotImplemented(
-            "kaptu-windows: Windows.Media.Ocr (Milestone 4)",
+            "WindowsOcrBackend is Windows-only",
         ))
     }
 }

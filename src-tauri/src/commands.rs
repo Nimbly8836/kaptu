@@ -11,8 +11,9 @@ use tauri::{AppHandle, State};
 use uuid::Uuid;
 
 use crate::capture_flow::{
-    ActiveCapture, CaptureCompleteResult, cancel_capture as flow_cancel_capture,
+    ActiveCapture, CaptureCompleteResult, OcrCompleteResult, cancel_capture as flow_cancel_capture,
     cancel_delayed_capture as flow_cancel_delayed_capture, confirm_capture as flow_confirm_capture,
+    confirm_ocr_capture as flow_confirm_ocr_capture,
     freeze_active_capture as flow_freeze_active_capture, handle_action, reveal_overlay_for_session,
     schedule_delayed_capture,
 };
@@ -127,6 +128,21 @@ pub async fn confirm_capture(
     })
     .await
     .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+pub async fn confirm_ocr_capture(
+    app: AppHandle,
+    selection: NormalizedRect,
+) -> Result<OcrCompleteResult, String> {
+    tauri::async_runtime::spawn_blocking(move || flow_confirm_ocr_capture(&app, selection))
+        .await
+        .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+pub fn dismiss_ocr_toast(app: AppHandle) {
+    quick_access::dismiss_ocr_toast(&app);
 }
 
 #[tauri::command]

@@ -1,10 +1,11 @@
 use std::fs;
 use std::sync::RwLock;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use chrono::Utc;
 use kaptu_core::{DisplayFrameMeta, NormalizedRect, QuickAccessItem};
+use serde::Serialize;
 use tauri::{AppHandle, Emitter, LogicalSize, Manager, Size, WebviewUrl, WebviewWindowBuilder};
 #[cfg(not(target_os = "linux"))]
 use tauri::{LogicalPosition, Position};
@@ -20,7 +21,18 @@ const QUICK_ACCESS_WIDTH: f64 = 292.0;
 const QUICK_ACCESS_CARD_HEIGHT: f64 = 184.0;
 const COUNTDOWN_WIDTH: f64 = 200.0;
 const COUNTDOWN_HEIGHT: f64 = 52.0;
+const OCR_TOAST_WIDTH: f64 = 340.0;
+const OCR_TOAST_HEIGHT: f64 = 74.0;
 const MAX_QUICK_ACCESS_ITEMS: usize = 20;
+
+static OCR_TOAST_SEQ: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Debug, Clone, Serialize)]
+pub struct OcrToastPayload {
+    pub ok: bool,
+    pub title: String,
+    pub preview: String,
+}
 
 #[derive(Debug, Clone, Copy)]
 struct QuickAccessPlacement {
@@ -332,6 +344,108 @@ pub fn set_countdown(
             }
             show_quick_access_non_activating(&window, &state, true);
         } else if !state.quick_access.has_visible_cards() {
+            let handle = overlay_handle_for_window(&window);
+            let _ = state.services.overlay.hide_overlay(&handle);
+            let _ = window.hide();
+        } else {
+            let _ = window.set_size(Size::Logical(LogicalSize::new(
+                QUICK_ACCESS_WIDTH,
+                QUICK_ACCESS_CARD_HEIGHT,
+            )));
+            position_corner_window(
+                &window,
+                place.corner,
+                QUICK_ACCESS_WIDTH,
+                QUICK_ACCESS_CARD_HEIGHT,
+                f64::from(place.margin_x),
+                f64::from(place.margin_y),
+            );
+            show_quick_access_non_activating(&window, &state, place.always_on_top);
+        }
+    });
+}
+
+/// Show a compact, selection-anchored non-focus-stealing OCR result toast that auto-dismisses
+/// after ~3.2s (or immediately when clicked) and restores Quick Access if it was visible.
+pub fn show_ocr_toast(
+    app: &AppHandle,
+    payload: OcrToastPayload,
+    anchor: Option<(DisplayFrameMeta, NormalizedRect)>,
+) {
+    let seq = OCR_TOAST_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
+    let state = app.state::<AppState>();
+    let place = placement_from_state(&state);
+    let app_handle = app.clone();
+
+    let _ = app.run_on_main_thread(move || {
+        let Some(window) = app_handle.get_webview_window("quick-access") else {
+            return;
+        };
+        let state = app_handle.state::<AppState>();
+        let _ = window.emit("kaptu://countdown", None::<u32>);
+        let _ = window.emit("kaptu://ocr-toast", Some(&payload));
+        let _ = window.set_size(Size::Logical(LogicalSize::new(
+            OCR_TOAST_WIDTH,
+            OCR_TOAST_HEIGHT,
+        )));
+
+        #[cfg(not(target_os = "linux"))]
+        {
+            if let Some((display, sel)) = &anchor {
+                let (tx, ty) =
+                    compute_floating_bar_position(display, *sel, OCR_TOAST_WIDTH, OCR_TOAST_HEIGHT);
+                let handle = overlay_handle_for_window(&window);
+                let positioned = state
+                    .services
+                    .overlay
+                    .position_floating_window(&handle, tx, ty, OCR_TOAST_WIDTH, OCR_TOAST_HEIGHT)
+                    .unwrap_or(false);
+                if !positioned {
+                    let _ = window.set_position(Position::Logical(LogicalPosition::new(tx, ty)));
+                }
+            } else {
+                position_corner_window(
+                    &window,
+                    place.corner,
+                    OCR_TOAST_WIDTH,
+                    OCR_TOAST_HEIGHT,
+                    f64::from(place.margin_x),
+                    f64::from(place.margin_y),
+                );
+            }
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let _ = (&anchor, &place);
+        }
+        show_quick_access_non_activating(&window, &state, true);
+    });
+
+    let app_for_timer = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(3200));
+        if OCR_TOAST_SEQ.load(Ordering::SeqCst) == seq {
+            dismiss_ocr_toast(&app_for_timer);
+        }
+    });
+}
+
+/// Dismiss any active OCR result toast and cleanly restore Quick Access (or hide the window).
+pub fn dismiss_ocr_toast(app: &AppHandle) {
+    OCR_TOAST_SEQ.fetch_add(1, Ordering::SeqCst);
+    let state = app.state::<AppState>();
+    state.quick_access.set_suspended(false);
+    let place = placement_from_state(&state);
+    let app_handle = app.clone();
+
+    let _ = app.run_on_main_thread(move || {
+        let Some(window) = app_handle.get_webview_window("quick-access") else {
+            return;
+        };
+        let state = app_handle.state::<AppState>();
+        let _ = window.emit("kaptu://ocr-toast", None::<OcrToastPayload>);
+
+        if !state.quick_access.has_visible_cards() {
             let handle = overlay_handle_for_window(&window);
             let _ = state.services.overlay.hide_overlay(&handle);
             let _ = window.hide();

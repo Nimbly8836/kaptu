@@ -38,6 +38,13 @@ pub struct CaptureCompleteResult {
     pub quick_access_item: Option<QuickAccessItem>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct OcrCompleteResult {
+    pub text: String,
+    pub char_count: usize,
+    pub copied: bool,
+}
+
 /// Select the target display for a capture trigger
 /// (cursor's display -> focused window's display -> primary -> first).
 fn pick_target_display(
@@ -689,6 +696,127 @@ pub fn confirm_capture(
         saved_path,
         quick_access_item,
     })
+}
+
+/// Crop the selected region (frozen or live), run the OS `OcrBackend`, copy extracted UTF-8
+/// text to the clipboard, and display a compact selection-anchored confirmation toast.
+pub fn confirm_ocr_capture(
+    app: &AppHandle,
+    selection: NormalizedRect,
+) -> Result<OcrCompleteResult, String> {
+    let state = app.state::<AppState>();
+
+    let active = state
+        .active_capture
+        .write()
+        .map_err(|_| "failed to lock active capture".to_string())?
+        .take()
+        .ok_or_else(|| "no active capture session".to_string())?;
+
+    state.frames.remove(&active.session.session_id.to_string());
+
+    if active.frame.is_none() {
+        hide_overlay_window_sync(app);
+    } else {
+        hide_overlay_window(app);
+    }
+
+    if let Ok(mut last) = state.last_selection.write() {
+        *last = Some(selection);
+    }
+
+    let display = active.session.display.clone();
+    let (phys_rect, cropped_rgba) = match active.frame {
+        Some(frozen_frame) => frozen_frame
+            .crop_logical(selection)
+            .map_err(|err| err.to_string())?,
+        None => {
+            std::thread::sleep(Duration::from_millis(120));
+            state
+                .services
+                .capture
+                .capture_region(&display.id, selection)
+                .map_err(|err| err.to_string())?
+        }
+    };
+
+    match state
+        .services
+        .ocr
+        .recognize_rgba(phys_rect.width, phys_rect.height, &cropped_rgba)
+    {
+        Ok(ocr) => {
+            let text = ocr.text.trim().to_string();
+            if text.is_empty() {
+                quick_access::show_ocr_toast(
+                    app,
+                    quick_access::OcrToastPayload {
+                        ok: false,
+                        title: "No text detected".to_string(),
+                        preview: "Select a clearer text area and try again.".to_string(),
+                    },
+                    Some((display, selection)),
+                );
+                return Ok(OcrCompleteResult {
+                    text,
+                    char_count: 0,
+                    copied: false,
+                });
+            }
+
+            state
+                .services
+                .clipboard
+                .write_text(&text)
+                .map_err(|err| err.to_string())?;
+
+            let char_count = text.chars().count();
+            let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            let preview: String = if collapsed.chars().count() > 90 {
+                let mut s: String = collapsed.chars().take(90).collect();
+                s.push('…');
+                s
+            } else {
+                collapsed
+            };
+
+            quick_access::show_ocr_toast(
+                app,
+                quick_access::OcrToastPayload {
+                    ok: true,
+                    title: format!("Copied {char_count} chars"),
+                    preview,
+                },
+                Some((display, selection)),
+            );
+
+            info!(
+                width = phys_rect.width,
+                height = phys_rect.height,
+                char_count,
+                "OCR capture completed"
+            );
+
+            Ok(OcrCompleteResult {
+                text,
+                char_count,
+                copied: true,
+            })
+        }
+        Err(err) => {
+            let msg = err.to_string();
+            quick_access::show_ocr_toast(
+                app,
+                quick_access::OcrToastPayload {
+                    ok: false,
+                    title: "OCR failed".to_string(),
+                    preview: msg.clone(),
+                },
+                Some((display, selection)),
+            );
+            Err(msg)
+        }
+    }
 }
 
 /// Immediately capture the active display without opening the interactive drag flow.
