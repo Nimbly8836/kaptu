@@ -58,7 +58,7 @@
     _node: Element,
     params: { dir: 1 | -1; outgoing?: boolean; duration?: number },
   ) {
-    const duration = params.duration ?? (params.outgoing ? 150 : 200);
+    const duration = params.duration ?? (params.outgoing ? 150 : 195);
     const travel = params.outgoing ? -params.dir * 34 : params.dir * 40;
     return {
       duration,
@@ -218,7 +218,7 @@
 <main
   onpointerenter={() => (hovered = true)}
   onpointerleave={() => (hovered = false)}
-  class="flex h-full w-full flex-col justify-end gap-2 p-1.5"
+  class="flex h-full w-full flex-col justify-end gap-2 p-1"
 >
   <!-- Live Scrolling Capture Control Bar -->
   {#if scrollProgress}
@@ -288,48 +288,49 @@
     </div>
   {/if}
 
-  <!-- Ergonomic Quick Access Carousel: Enlarged Action Buttons Distributed Around All 4 Sides -->
+  <!-- Minimalist Single-Card Preview: Zero Chrome at Rest; Enlarged Controls Reveal Inside Image on Hover -->
   {#if currentItem}
-    <section
+    <article
       aria-label="Quick Access preview"
       onwheel={handleWheel}
       in:fly={{ y: 14, duration: 170, easing: cubicOut }}
       out:fade={{ duration: 120 }}
-      class="grid h-full min-h-[212px] w-full flex-1 grid-cols-[38px_1fr_38px] grid-rows-[32px_1fr_38px] items-center justify-items-center gap-1.5"
+      class="group relative flex h-full min-h-[164px] w-full flex-1 items-center justify-center overflow-hidden rounded-[13px] border border-[var(--kaptu-border-strong)] bg-[#101218] shadow-[0_12px_30px_rgba(0,0,0,0.48)]"
     >
-      <!-- TOP BAR: Dimensions + Photo Counter + Close -->
-      <div class="col-span-3 flex h-full w-full items-center justify-between px-1">
-        <div class="kaptu-hud flex items-center gap-2 rounded-full px-2.5 py-1">
-          <span class="kaptu-mono-nums text-[10.5px] font-medium text-[var(--kaptu-text-primary)]">
-            {currentItem.width} × {currentItem.height}
-          </span>
-          {#if items.length > 1}
-            <span class="h-3 w-px bg-white/15"></span>
-            <span class="kaptu-mono-nums text-[10.5px] font-semibold text-[var(--kaptu-accent)]">
-              {activeIndex + 1} / {items.length}
-            </span>
-          {/if}
-        </div>
-
+      <!-- Animated Vertical Photo Carousel -->
+      {#key currentItem.id}
         <button
           type="button"
-          onclick={() => void handleDismiss(currentItem.id)}
-          title="Close Quick Access (Esc)"
-          aria-label="Close Quick Access"
-          class="kaptu-hud flex h-8 w-8 items-center justify-center rounded-full text-[var(--kaptu-text-secondary)] transition-all hover:scale-105 hover:bg-[rgba(244,63,94,0.22)] hover:text-[var(--kaptu-danger)] active:scale-95"
+          in:photoSlide={{ dir: switchDirection, outgoing: false, duration: 195 }}
+          out:photoSlide={{ dir: switchDirection, outgoing: true, duration: 150 }}
+          onclick={() => void handleOpenGallery()}
+          title="Click to open 3×3 Gallery · Scroll to switch photos"
+          aria-label="Open 3×3 Capture Gallery"
+          class="absolute inset-0 flex h-full w-full items-center justify-center p-1.5"
         >
-          <X size={16} />
+          <img
+            src={frameUrl(currentItem.frame_key)}
+            alt="Captured screenshot"
+            draggable="false"
+            class="pointer-events-none max-h-full max-w-full rounded-[8px] object-contain transition-transform duration-200 group-hover:scale-[1.015]"
+          />
         </button>
-      </div>
+      {/key}
 
-      <!-- LEFT RAIL: Copy & Save -->
-      <div class="flex flex-col items-center justify-center gap-2">
+      <!-- Hover-Only Inside-Image Controls Layer (completely hidden at rest) -->
+      <div
+        class="pointer-events-none absolute inset-0 z-10 bg-black/38 opacity-0 transition-opacity duration-150 group-hover:opacity-100"
+      >
+        <!-- TOP-LEFT: Copy -->
         <button
           type="button"
-          onclick={() => void handleCopy(currentItem.id)}
+          onclick={(e) => {
+            e.stopPropagation();
+            void handleCopy(currentItem.id);
+          }}
           title="Copy PNG"
           aria-label="Copy PNG"
-          class="kaptu-hud flex h-9 w-9 items-center justify-center rounded-[11px] transition-all hover:scale-105 hover:border-[var(--kaptu-border-accent)] hover:bg-[rgba(34,37,46,0.96)] active:scale-95 {copiedId === currentItem.id
+          class="pointer-events-auto absolute top-2.5 left-2.5 flex h-9 w-9 items-center justify-center rounded-[10px] border border-white/18 bg-[rgba(16,18,24,0.78)] shadow-md transition-all hover:scale-105 hover:border-[var(--kaptu-border-accent)] hover:bg-[rgba(22,25,33,0.94)] active:scale-95 {copiedId === currentItem.id
             ? 'border-[var(--kaptu-success)] text-[var(--kaptu-success)]'
             : 'text-[var(--kaptu-text-primary)]'}"
         >
@@ -340,12 +341,102 @@
           {/if}
         </button>
 
+        <!-- TOP-CENTER: Subtle Dimension & Index Pill -->
+        <div
+          class="kaptu-mono-nums absolute top-3 left-1/2 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-white/12 bg-[rgba(14,16,22,0.72)] px-2.5 py-0.5 text-[10px] font-medium text-white/90"
+        >
+          <span>{currentItem.width}×{currentItem.height}</span>
+          {#if items.length > 1}
+            <span class="text-white/30">·</span>
+            <span class="font-semibold text-[var(--kaptu-accent)]">
+              {activeIndex + 1}/{items.length}
+            </span>
+          {/if}
+        </div>
+
+        <!-- TOP-RIGHT: Close -->
         <button
           type="button"
-          onclick={() => void handleSave(currentItem.id)}
+          onclick={(e) => {
+            e.stopPropagation();
+            void handleDismiss(currentItem.id);
+          }}
+          title="Close (Esc)"
+          aria-label="Close Quick Access"
+          class="pointer-events-auto absolute top-2.5 right-2.5 flex h-9 w-9 items-center justify-center rounded-[10px] border border-white/18 bg-[rgba(16,18,24,0.78)] text-white/85 shadow-md transition-all hover:scale-105 hover:border-[rgba(244,63,94,0.6)] hover:bg-[rgba(244,63,94,0.28)] hover:text-white active:scale-95"
+        >
+          <X size={17} />
+        </button>
+
+        <!-- CENTER ROW: 3 Large Primary Actions (Annotate, Pin, 3×3 Gallery) -->
+        <div
+          class="pointer-events-auto absolute top-1/2 left-1/2 flex -translate-x-1/2 -translate-y-1/2 items-center gap-2.5"
+        >
+          <button
+            type="button"
+            onclick={(e) => {
+              e.stopPropagation();
+              void handleAnnotate(currentItem.id);
+            }}
+            title="Annotate & Beautify"
+            aria-label="Annotate and Beautify"
+            class="flex h-10 w-10 items-center justify-center rounded-[11px] border border-white/20 bg-[rgba(16,18,24,0.82)] text-[var(--kaptu-text-primary)] shadow-lg transition-all hover:scale-108 hover:border-[var(--kaptu-border-accent)] hover:bg-[rgba(24,28,38,0.95)] active:scale-95"
+          >
+            <Pencil size={18} />
+          </button>
+
+          <button
+            type="button"
+            onclick={(e) => {
+              e.stopPropagation();
+              void handlePin(currentItem.id);
+            }}
+            title="Pin to Screen"
+            aria-label="Pin to Screen"
+            class="flex h-10 w-10 items-center justify-center rounded-[11px] border border-white/20 bg-[rgba(16,18,24,0.82)] text-[var(--kaptu-text-primary)] shadow-lg transition-all hover:scale-108 hover:border-[var(--kaptu-border-accent)] hover:bg-[rgba(24,28,38,0.95)] active:scale-95"
+          >
+            <Pin size={18} />
+          </button>
+
+          <button
+            type="button"
+            onclick={(e) => {
+              e.stopPropagation();
+              void handleOpenGallery();
+            }}
+            title="Open 3×3 Capture Gallery"
+            aria-label="Open 3×3 Capture Gallery"
+            class="flex h-10 w-10 items-center justify-center rounded-[11px] border border-[rgba(56,189,248,0.38)] bg-[rgba(16,18,24,0.82)] text-[var(--kaptu-accent)] shadow-lg transition-all hover:scale-108 hover:border-[var(--kaptu-border-accent)] hover:bg-[rgba(56,189,248,0.2)] active:scale-95"
+          >
+            <Grid3x3 size={18} />
+          </button>
+        </div>
+
+        <!-- MIDDLE-RIGHT: Vertical Position Indicator -->
+        {#if items.length > 1}
+          <div
+            class="absolute top-1/2 right-3 flex -translate-y-1/2 flex-col items-center gap-1 rounded-full border border-white/12 bg-[rgba(14,16,22,0.72)] px-1 py-1.5"
+          >
+            {#each items.slice(0, 6) as dotItem, idx (dotItem.id)}
+              <span
+                class="w-1 rounded-full transition-all duration-150 {idx === activeIndex || (activeIndex >= 6 && idx === 5)
+                  ? 'h-3.5 bg-[var(--kaptu-accent)]'
+                  : 'h-1 bg-white/38'}"
+              ></span>
+            {/each}
+          </div>
+        {/if}
+
+        <!-- BOTTOM-LEFT: Save -->
+        <button
+          type="button"
+          onclick={(e) => {
+            e.stopPropagation();
+            void handleSave(currentItem.id);
+          }}
           title="Save PNG"
           aria-label="Save PNG"
-          class="kaptu-hud flex h-9 w-9 items-center justify-center rounded-[11px] transition-all hover:scale-105 hover:border-[var(--kaptu-border-accent)] hover:bg-[rgba(34,37,46,0.96)] active:scale-95 {savedId === currentItem.id
+          class="pointer-events-auto absolute bottom-2.5 left-2.5 flex h-9 w-9 items-center justify-center rounded-[10px] border border-white/18 bg-[rgba(16,18,24,0.78)] shadow-md transition-all hover:scale-105 hover:border-[var(--kaptu-border-accent)] hover:bg-[rgba(22,25,33,0.94)] active:scale-95 {savedId === currentItem.id
             ? 'border-[var(--kaptu-success)] text-[var(--kaptu-success)]'
             : 'text-[var(--kaptu-text-primary)]'}"
         >
@@ -355,104 +446,41 @@
             <Download size={17} />
           {/if}
         </button>
-      </div>
 
-      <!-- CENTER VIEWPORT: Animated Vertical Photo Carousel -->
-      <div
-        class="group relative h-full w-full overflow-hidden rounded-[13px] border border-[var(--kaptu-border-strong)] bg-[#101218] shadow-[var(--kaptu-shadow-hud)]"
-      >
-        {#key currentItem.id}
-          <button
-            type="button"
-            in:photoSlide={{ dir: switchDirection, outgoing: false, duration: 195 }}
-            out:photoSlide={{ dir: switchDirection, outgoing: true, duration: 150 }}
-            onclick={() => void handleOpenGallery()}
-            title="Click to open 3×3 Gallery · Scroll to switch photos"
-            aria-label="Open 3×3 Capture Gallery"
-            class="absolute inset-0 flex h-full w-full items-center justify-center p-1.5"
-          >
-            <img
-              src={frameUrl(currentItem.frame_key)}
-              alt="Captured screenshot"
-              draggable="false"
-              class="pointer-events-none max-h-full max-w-full rounded-[7px] object-contain transition-transform duration-200 group-hover:scale-[1.02]"
-            />
-          </button>
-        {/key}
-
+        <!-- BOTTOM-RIGHT: Up / Down Photo Switcher -->
         {#if items.length > 1}
-          <!-- Compact Vertical Position Dots inside right edge of viewport -->
           <div
-            class="pointer-events-none absolute top-1/2 right-1.5 z-10 flex -translate-y-1/2 flex-col gap-1 rounded-full bg-black/45 px-1 py-1.5 opacity-75 transition-opacity group-hover:opacity-100"
+            class="pointer-events-auto absolute right-2.5 bottom-2.5 flex items-center gap-0.5 rounded-[10px] border border-white/18 bg-[rgba(16,18,24,0.8)] p-0.5 shadow-md"
           >
-            {#each items.slice(0, 6) as dotItem, idx (dotItem.id)}
-              <span
-                class="w-1 rounded-full transition-all duration-150 {idx === activeIndex || (activeIndex >= 6 && idx === 5)
-                  ? 'h-3 bg-[var(--kaptu-accent)]'
-                  : 'h-1 bg-white/35'}"
-              ></span>
-            {/each}
+            <button
+              type="button"
+              disabled={!canPrev}
+              onclick={(e) => {
+                e.stopPropagation();
+                stepPhoto(-1);
+              }}
+              title="Previous (newer) screenshot (↑)"
+              aria-label="Previous screenshot"
+              class="flex h-8 w-8 items-center justify-center rounded-[8px] text-[var(--kaptu-text-primary)] transition-colors hover:bg-white/12 active:scale-95 disabled:pointer-events-none disabled:opacity-28"
+            >
+              <ChevronUp size={17} />
+            </button>
+            <button
+              type="button"
+              disabled={!canNext}
+              onclick={(e) => {
+                e.stopPropagation();
+                stepPhoto(1);
+              }}
+              title="Next (older) screenshot (↓)"
+              aria-label="Next screenshot"
+              class="flex h-8 w-8 items-center justify-center rounded-[8px] text-[var(--kaptu-text-primary)] transition-colors hover:bg-white/12 active:scale-95 disabled:pointer-events-none disabled:opacity-28"
+            >
+              <ChevronDown size={17} />
+            </button>
           </div>
         {/if}
       </div>
-
-      <!-- RIGHT RAIL: Up / Down Photo Switching -->
-      <div class="flex flex-col items-center justify-center gap-2">
-        <button
-          type="button"
-          disabled={!canPrev}
-          onclick={() => stepPhoto(-1)}
-          title="Previous (newer) screenshot (↑)"
-          aria-label="Previous screenshot"
-          class="kaptu-hud flex h-9 w-9 items-center justify-center rounded-[11px] text-[var(--kaptu-text-primary)] transition-all hover:scale-105 hover:border-[var(--kaptu-border-accent)] hover:bg-[rgba(34,37,46,0.96)] active:scale-95 disabled:pointer-events-none disabled:opacity-25"
-        >
-          <ChevronUp size={19} />
-        </button>
-
-        <button
-          type="button"
-          disabled={!canNext}
-          onclick={() => stepPhoto(1)}
-          title="Next (older) screenshot (↓)"
-          aria-label="Next screenshot"
-          class="kaptu-hud flex h-9 w-9 items-center justify-center rounded-[11px] text-[var(--kaptu-text-primary)] transition-all hover:scale-105 hover:border-[var(--kaptu-border-accent)] hover:bg-[rgba(34,37,46,0.96)] active:scale-95 disabled:pointer-events-none disabled:opacity-25"
-        >
-          <ChevronDown size={19} />
-        </button>
-      </div>
-
-      <!-- BOTTOM RAIL: Annotate, Pin, 3×3 Gallery -->
-      <div class="col-span-3 flex items-center justify-center gap-2.5">
-        <button
-          type="button"
-          onclick={() => void handleAnnotate(currentItem.id)}
-          title="Annotate & Beautify"
-          aria-label="Annotate and Beautify"
-          class="kaptu-hud flex h-9 w-9 items-center justify-center rounded-[11px] text-[var(--kaptu-text-primary)] transition-all hover:scale-105 hover:border-[var(--kaptu-border-accent)] hover:bg-[rgba(34,37,46,0.96)] active:scale-95"
-        >
-          <Pencil size={17} />
-        </button>
-
-        <button
-          type="button"
-          onclick={() => void handlePin(currentItem.id)}
-          title="Pin to Screen"
-          aria-label="Pin to Screen"
-          class="kaptu-hud flex h-9 w-9 items-center justify-center rounded-[11px] text-[var(--kaptu-text-primary)] transition-all hover:scale-105 hover:border-[var(--kaptu-border-accent)] hover:bg-[rgba(34,37,46,0.96)] active:scale-95"
-        >
-          <Pin size={17} />
-        </button>
-
-        <button
-          type="button"
-          onclick={() => void handleOpenGallery()}
-          title="Open 3×3 Capture Gallery"
-          aria-label="Open 3×3 Capture Gallery"
-          class="kaptu-hud flex h-9 w-9 items-center justify-center rounded-[11px] text-[var(--kaptu-accent)] transition-all hover:scale-105 hover:border-[var(--kaptu-border-accent)] hover:bg-[var(--kaptu-accent-soft)] active:scale-95"
-        >
-          <Grid3x3 size={17} />
-        </button>
-      </div>
-    </section>
+    </article>
   {/if}
 </main>

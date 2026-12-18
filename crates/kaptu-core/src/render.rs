@@ -46,6 +46,58 @@ fn system_font() -> Option<&'static fontdue::Font> {
     .as_ref()
 }
 
+/// Cached system CJK fallback font so Chinese / Japanese / Korean annotations
+/// export crisply on macOS, Linux, and Windows instead of missing-glyph tofu boxes.
+fn cjk_fallback_font() -> Option<&'static fontdue::Font> {
+    static CJK_FONT: OnceLock<Option<fontdue::Font>> = OnceLock::new();
+    CJK_FONT
+        .get_or_init(|| {
+            const CJK_CANDIDATES: &[&str] = &[
+                // macOS
+                "/System/Library/Fonts/PingFang.ttc",
+                "/System/Library/Fonts/STHeiti Medium.ttc",
+                "/System/Library/Fonts/STHeiti Light.ttc",
+                "/System/Library/Fonts/Hiragino Sans GB.ttc",
+                "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+                // Linux (Arch / Omarchy / Debian / Fedora)
+                "/usr/share/fonts/noto-cjk/NotoSansCJK-Medium.ttc",
+                "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+                "/usr/share/fonts/noto-cjk/NotoSansCJK-Bold.ttc",
+                "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+                "/usr/share/fonts/wenquanyi/wqy-zenhei/wqy-zenhei.ttc",
+                "/usr/share/fonts/wqy-zenhei/wqy-zenhei.ttc",
+                // Windows
+                "C:\\Windows\\Fonts\\msyhbd.ttc",
+                "C:\\Windows\\Fonts\\msyh.ttc",
+                "C:\\Windows\\Fonts\\simhei.ttf",
+            ];
+            for path in CJK_CANDIDATES {
+                if let Ok(bytes) = std::fs::read(path)
+                    && let Ok(font) =
+                        fontdue::Font::from_bytes(bytes, fontdue::FontSettings::default())
+                {
+                    return Some(font);
+                }
+            }
+            None
+        })
+        .as_ref()
+}
+
+fn font_for_char(ch: char) -> Option<&'static fontdue::Font> {
+    if let Some(primary) = system_font()
+        && primary.lookup_glyph_index(ch) != 0
+    {
+        return Some(primary);
+    }
+    if let Some(cjk) = cjk_fallback_font()
+        && cjk.lookup_glyph_index(ch) != 0
+    {
+        return Some(cjk);
+    }
+    system_font().or_else(cjk_fallback_font)
+}
+
 /// Encode an RGBA8 buffer to uncompressed top-down 32-bit BMP bytes.
 ///
 /// Used exclusively for zero-latency in-memory `kaptu://frame/{id}` streaming
@@ -838,13 +890,14 @@ fn draw_polyline(
 }
 
 fn measure_text(text: &str, font_size: f32) -> (f32, f32) {
-    if let Some(font) = system_font() {
+    if let Some(primary) = system_font().or_else(cjk_fallback_font) {
         let mut width = 0.0f32;
         for ch in text.chars() {
+            let font = font_for_char(ch).unwrap_or(primary);
             let (metrics, _) = font.rasterize(ch, font_size);
             width += metrics.advance_width;
         }
-        let line_h = font
+        let line_h = primary
             .horizontal_line_metrics(font_size)
             .map(|m| m.new_line_size)
             .unwrap_or(font_size * 1.2);
@@ -877,7 +930,7 @@ fn draw_text_top_left(
     font_size: f32,
     color: RgbaColor,
 ) {
-    let Some(font) = system_font() else {
+    let Some(primary_font) = system_font().or_else(cjk_fallback_font) else {
         // Minimal geometric fallback if no system font exists (e.g. stripped container).
         if let Some(rect) = rounded_rect_path(
             start_x,
@@ -897,7 +950,7 @@ fn draw_text_top_left(
         return;
     };
 
-    let ascent = font
+    let ascent = primary_font
         .horizontal_line_metrics(font_size)
         .map(|m| m.ascent)
         .unwrap_or(font_size * 0.8);
@@ -909,6 +962,7 @@ fn draw_text_top_left(
 
     let mut pen_x = start_x;
     for ch in text.chars() {
+        let font = font_for_char(ch).unwrap_or(primary_font);
         let (metrics, bitmap) = font.rasterize(ch, font_size);
         let gx0 = (pen_x + metrics.xmin as f32).round() as i32;
         let gy0 = (baseline_y - metrics.height as f32 - metrics.ymin as f32).round() as i32;

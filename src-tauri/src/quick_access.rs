@@ -12,8 +12,8 @@ use crate::commands::AppState;
 use crate::platform::{overlay_handle_for_window, position_corner_window};
 use crate::scroll_flow::ScrollProgress;
 
-const QUICK_ACCESS_WIDTH: f64 = 336.0;
-const QUICK_ACCESS_CARD_HEIGHT: f64 = 236.0;
+const QUICK_ACCESS_WIDTH: f64 = 292.0;
+const QUICK_ACCESS_CARD_HEIGHT: f64 = 184.0;
 const MAX_QUICK_ACCESS_ITEMS: usize = 20;
 
 #[derive(Debug, Clone, Copy)]
