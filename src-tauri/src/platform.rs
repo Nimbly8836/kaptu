@@ -47,7 +47,7 @@ pub fn position_corner_window(
 ) {
     #[cfg(not(target_os = "linux"))]
     {
-        use tauri::{LogicalPosition, Position};
+        use tauri::{LogicalPosition, Manager, Position};
 
         let monitor = window
             .primary_monitor()
@@ -80,7 +80,9 @@ pub fn position_corner_window(
         };
 
         let handle = overlay_handle_for_window(window);
-        let positioned = tauri::Manager::state::<crate::commands::AppState>(window.app_handle())
+        let positioned = window
+            .app_handle()
+            .state::<crate::commands::AppState>()
             .services
             .overlay
             .position_floating_window(&handle, x, y, width, height)
