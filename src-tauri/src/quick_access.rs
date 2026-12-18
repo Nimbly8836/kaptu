@@ -506,15 +506,17 @@ pub fn open_editor_for_item(app: &AppHandle, id: Uuid) -> Result<(), String> {
     }
 
     let url = format!("index.html?view=editor&frames={}", item.frame_key);
-    WebviewWindowBuilder::new(app, &label, WebviewUrl::App(url.into()))
+    let win = WebviewWindowBuilder::new(app, &label, WebviewUrl::App(url.into()))
         .title("Kaptu Editor")
         .inner_size(1120.0, 740.0)
         .min_inner_size(760.0, 520.0)
         .decorations(false)
         .transparent(true)
         .shadow(false)
+        .accept_first_mouse(true)
         .build()
         .map_err(|err| err.to_string())?;
+    crate::platform::configure_frameless_closable_window(&win);
     Ok(())
 }
 
@@ -534,7 +536,7 @@ pub fn open_pin_for_item(app: &AppHandle, id: Uuid) -> Result<(), String> {
     let win_h = ((item.height as f64) * scale).clamp(120.0, 540.0);
 
     let url = format!("index.html?view=pin&frame={}", item.frame_key);
-    WebviewWindowBuilder::new(app, &label, WebviewUrl::App(url.into()))
+    let win = WebviewWindowBuilder::new(app, &label, WebviewUrl::App(url.into()))
         .title("Kaptu Pin")
         .inner_size(win_w, win_h)
         .always_on_top(true)
@@ -542,7 +544,9 @@ pub fn open_pin_for_item(app: &AppHandle, id: Uuid) -> Result<(), String> {
         .transparent(true)
         .shadow(false)
         .skip_taskbar(true)
+        .accept_first_mouse(true)
         .build()
         .map_err(|err| err.to_string())?;
+    crate::platform::configure_frameless_closable_window(&win);
     Ok(())
 }

@@ -34,7 +34,9 @@ use crate::commands::{
 };
 use crate::gallery::prewarm_gallery_window;
 use crate::ipc_server::{spawn_ipc_listener, try_send_action_to_running_instance};
-use crate::platform::{build_platform_services, ensure_display_env};
+use crate::platform::{
+    build_platform_services, configure_frameless_closable_window, ensure_display_env,
+};
 use crate::protocol::{FrameStore, handle_kaptu_uri};
 use crate::quick_access::{QuickAccessStore, prewarm_quick_access_window};
 
@@ -125,8 +127,8 @@ pub fn run_with_launch_mode(mode: LaunchMode) {
         .register_uri_scheme_protocol("kaptu", move |_ctx, request| {
             handle_kaptu_uri(&protocol_frames, Some(&protocol_history), request)
         })
-        .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
+        .on_window_event(|window, event| match event {
+            WindowEvent::CloseRequested { api, .. } => {
                 let label = window.label();
                 if matches!(label, "main" | "overlay" | "quick-access" | "gallery") {
                     api.prevent_close();
@@ -143,10 +145,25 @@ pub fn run_with_launch_mode(mode: LaunchMode) {
                     }
                 }
             }
+            WindowEvent::Resized(_) => {
+                let label = window.label();
+                let is_app_window = matches!(label, "main" | "gallery")
+                    || label.starts_with("editor-")
+                    || label.starts_with("pin-");
+                if is_app_window
+                    && let Some(webview_win) = window.app_handle().get_webview_window(label)
+                {
+                    configure_frameless_closable_window(&webview_win);
+                }
+            }
+            _ => {}
         })
         .setup(move |app| {
             let app_handle = app.handle().clone();
 
+            if let Some(main_win) = app.get_webview_window("main") {
+                configure_frameless_closable_window(&main_win);
+            }
             prewarm_overlay_window(&app_handle);
             prewarm_quick_access_window(&app_handle);
             prewarm_gallery_window(&app_handle);

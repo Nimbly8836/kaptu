@@ -537,6 +537,55 @@ impl OverlaySurface for MacOsOverlaySurface {
         win.setFrame_display(frame, true);
         Ok(true)
     }
+
+    fn configure_frameless_closable(&self, handle: &OverlayHandle) -> Result<()> {
+        use objc2_app_kit::{
+            NSResponder, NSWindowButton, NSWindowStyleMask, NSWindowTitleVisibility,
+        };
+        use objc2_foundation::{NSPoint, NSRect, NSSize};
+
+        let win = Self::ns_window(handle)?;
+        let current = win.styleMask();
+        let desired = current
+            | NSWindowStyleMask::Titled
+            | NSWindowStyleMask::Closable
+            | NSWindowStyleMask::FullSizeContentView;
+        let style_changed = desired != current;
+        if style_changed {
+            win.setStyleMask(desired);
+            win.setOpaque(false);
+            win.setHasShadow(false);
+        }
+        win.setTitlebarAppearsTransparent(true);
+        win.setTitleVisibility(NSWindowTitleVisibility::Hidden);
+
+        // Keep the native CloseButton enabled & unhidden in the Accessibility tree so
+        // `yabai -m window --close` (`AXCloseButton` -> `AXPress`) works cleanly, while
+        // making it visually invisible and parked off-canvas so it never steals header clicks.
+        if let Some(close_btn) = win.standardWindowButton(NSWindowButton::CloseButton) {
+            close_btn.setHidden(false);
+            close_btn.setEnabled(true);
+            close_btn.setAlphaValue(0.0);
+            close_btn.setFrame(NSRect::new(
+                NSPoint::new(-200.0, 0.0),
+                NSSize::new(1.0, 1.0),
+            ));
+        }
+        for kind in [
+            NSWindowButton::MiniaturizeButton,
+            NSWindowButton::ZoomButton,
+        ] {
+            if let Some(btn) = win.standardWindowButton(kind) {
+                btn.setHidden(true);
+            }
+        }
+
+        if style_changed && let Some(content) = win.contentView() {
+            let responder: &NSResponder = &content;
+            let _ = win.makeFirstResponder(Some(responder));
+        }
+        Ok(())
+    }
 }
 
 #[cfg(not(target_os = "macos"))]

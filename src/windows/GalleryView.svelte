@@ -38,6 +38,7 @@
     galleryStitchCollage,
   } from "../lib/ipc";
   import type { HistoryRecord } from "../lib/types";
+  import { computeWheelZoom } from "../lib/zoom";
 
   const PAGE_SIZE = 9;
   const COLS = 3;
@@ -248,7 +249,7 @@
   }
 
   function setZoomClamped(nextZoom: number) {
-    const clamped = Math.max(0.25, Math.min(6, Math.round(nextZoom * 100) / 100));
+    const clamped = Math.max(0.25, Math.min(6, Math.round(nextZoom * 10000) / 10000));
     previewZoom = clamped;
     if (clamped <= 1) {
       previewPan = { x: 0, y: 0 };
@@ -266,8 +267,12 @@
 
   function handlePreviewWheel(event: WheelEvent) {
     event.preventDefault();
-    const factor = event.deltaY < 0 ? 1.15 : 1 / 1.15;
-    setZoomClamped(previewZoom * factor);
+    const nextZoom = computeWheelZoom(previewZoom, event, {
+      minZoom: 0.25,
+      maxZoom: 6,
+      mode: "gallery",
+    });
+    setZoomClamped(nextZoom);
   }
 
   function handlePreviewPointerDown(event: PointerEvent) {
@@ -409,8 +414,14 @@
       }
     })();
 
+    const preventNativeGesture = (e: Event) => e.preventDefault();
+    window.addEventListener("gesturestart", preventNativeGesture, { passive: false });
+    window.addEventListener("gesturechange", preventNativeGesture, { passive: false });
+
     return () => {
       window.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("gesturestart", preventNativeGesture);
+      window.removeEventListener("gesturechange", preventNativeGesture);
       if (unlisten) unlisten();
       if (toastTimer) clearTimeout(toastTimer);
     };

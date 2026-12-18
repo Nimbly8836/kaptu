@@ -104,6 +104,13 @@ pub trait OverlaySurface: Send + Sync {
     ) -> Result<bool> {
         Ok(false)
     }
+
+    /// Ensure a frameless application window (Editor, Gallery, Settings, Pin) remains
+    /// recognizable and closable by native window managers (e.g. `yabai -m window --close`
+    /// via `AXCloseButton` on macOS) without displaying native window chrome or traffic lights.
+    fn configure_frameless_closable(&self, _handle: &OverlayHandle) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// Trait 4/5: Read and write PNG image bytes and UTF-8 text via the native clipboard.

@@ -10,7 +10,28 @@
   import type { ScrollProgress } from "../lib/types";
 
   let progress = $state<ScrollProgress | null>(null);
+  let finishing = $state(false);
   const isTauri = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+  async function handleFinish() {
+    if (finishing) return;
+    finishing = true;
+    try {
+      await finishScrollingCapture();
+    } finally {
+      finishing = false;
+    }
+  }
+
+  async function handleCancel() {
+    if (finishing) return;
+    finishing = true;
+    try {
+      await cancelScrollingCapture();
+    } finally {
+      finishing = false;
+    }
+  }
 
   onMount(() => {
     let unlisten: (() => void) | null = null;
@@ -19,6 +40,9 @@
       if (isTauri()) {
         unlisten = await listen<ScrollProgress | null>("kaptu://scroll-progress", (event) => {
           progress = event.payload;
+          if (!event.payload) {
+            finishing = false;
+          }
         });
       }
     })();
@@ -59,20 +83,22 @@
       <div class="flex shrink-0 items-center gap-1">
         <button
           type="button"
-          onclick={() => void finishScrollingCapture()}
+          disabled={finishing}
+          onclick={() => void handleFinish()}
           title="Finish & stitch scrolling capture"
-          class="flex h-7 items-center gap-1 rounded-full bg-[var(--kaptu-accent)] px-3 text-xs font-semibold text-slate-950 transition-opacity hover:opacity-90 active:scale-95"
+          class="flex h-7 items-center gap-1 rounded-full bg-[var(--kaptu-accent)] px-3 text-xs font-semibold text-slate-950 transition-opacity hover:opacity-90 active:scale-95 disabled:opacity-60"
         >
           <Check size={12} />
-          <span>Done</span>
+          <span>{finishing ? "Saving…" : "Done"}</span>
         </button>
 
         <button
           type="button"
-          onclick={() => void cancelScrollingCapture()}
+          disabled={finishing}
+          onclick={() => void handleCancel()}
           title="Cancel scrolling capture"
           aria-label="Cancel scrolling capture"
-          class="flex h-7 w-7 items-center justify-center rounded-full text-[var(--kaptu-text-muted)] transition-colors hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]"
+          class="flex h-7 w-7 items-center justify-center rounded-full text-[var(--kaptu-text-muted)] transition-colors hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)] disabled:opacity-40"
         >
           <X size={13} />
         </button>

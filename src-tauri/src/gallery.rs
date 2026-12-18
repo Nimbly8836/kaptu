@@ -8,6 +8,7 @@ use tracing::info;
 use uuid::Uuid;
 
 use crate::commands::AppState;
+use crate::platform::configure_frameless_closable_window;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct PackZipResult {
@@ -25,6 +26,7 @@ pub struct BatchSaveResult {
 /// (no full-screen overlay or dark backdrop — only capture mode uses full-screen overlays).
 pub fn prewarm_gallery_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("gallery") {
+        configure_frameless_closable_window(&window);
         let _ = window.center();
     }
 }
@@ -263,15 +265,17 @@ pub fn open_editor_for_records(app: &AppHandle, ids: &[Uuid]) -> Result<(), Stri
     let query = frame_keys.join(",");
     let url = format!("index.html?view=editor&frames={query}");
 
-    WebviewWindowBuilder::new(app, &label, WebviewUrl::App(url.into()))
+    let win = WebviewWindowBuilder::new(app, &label, WebviewUrl::App(url.into()))
         .title("Kaptu Editor")
         .inner_size(1120.0, 740.0)
         .min_inner_size(760.0, 520.0)
         .decorations(false)
         .transparent(true)
         .shadow(false)
+        .accept_first_mouse(true)
         .build()
         .map_err(|err| err.to_string())?;
+    configure_frameless_closable_window(&win);
     Ok(())
 }
 
@@ -297,7 +301,7 @@ pub fn open_pin_for_record(app: &AppHandle, id: Uuid) -> Result<(), String> {
     let win_h = ((rec.height as f64) * scale).clamp(120.0, 540.0);
 
     let url = format!("index.html?view=pin&frame={}", rec.frame_key);
-    WebviewWindowBuilder::new(app, &label, WebviewUrl::App(url.into()))
+    let win = WebviewWindowBuilder::new(app, &label, WebviewUrl::App(url.into()))
         .title("Kaptu Pin")
         .inner_size(win_w, win_h)
         .always_on_top(true)
@@ -305,7 +309,9 @@ pub fn open_pin_for_record(app: &AppHandle, id: Uuid) -> Result<(), String> {
         .transparent(true)
         .shadow(false)
         .skip_taskbar(true)
+        .accept_first_mouse(true)
         .build()
         .map_err(|err| err.to_string())?;
+    configure_frameless_closable_window(&win);
     Ok(())
 }

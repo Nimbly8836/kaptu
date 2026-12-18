@@ -37,6 +37,7 @@
     type ItemHandle,
   } from "../engine/annotation-engine";
   import { HistoryStack, clonePlain } from "../engine/history";
+  import { computeWheelZoom } from "../lib/zoom";
   import {
     ANNOTATION_SWATCHES,
     BACKGROUND_PRESETS,
@@ -1179,6 +1180,10 @@
     window.addEventListener("keydown", handleKeyDown);
     const onResize = () => fitZoomToStage();
     window.addEventListener("resize", onResize);
+    // Prevent macOS WKWebView native page pinch-zoom so canvas zoom stays smooth & crisp.
+    const preventNativeGesture = (e: Event) => e.preventDefault();
+    window.addEventListener("gesturestart", preventNativeGesture, { passive: false });
+    window.addEventListener("gesturechange", preventNativeGesture, { passive: false });
 
     void Promise.all([getConfig(), getUiPlatformInfo()]).then(([cfg, info]) => {
       modifierStyle = info.modifier_style;
@@ -1199,6 +1204,8 @@
     return () => {
       window.removeEventListener("keydown", handleKeyDown);
       window.removeEventListener("resize", onResize);
+      window.removeEventListener("gesturestart", preventNativeGesture);
+      window.removeEventListener("gesturechange", preventNativeGesture);
       if (toastTimer) clearTimeout(toastTimer);
       if (pendingRafId !== null) cancelAnimationFrame(pendingRafId);
       engine.detach();
@@ -1354,8 +1361,33 @@
       onwheel={(e) => {
         if (e.ctrlKey || e.metaKey) {
           e.preventDefault();
-          const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
-          zoom = Math.max(0.15, Math.min(4, Math.round(zoom * factor * 100) / 100));
+          const prevZoom = zoom;
+          const nextZoom = computeWheelZoom(prevZoom, e, {
+            minZoom: 0.15,
+            maxZoom: 4,
+            mode: "editor",
+          });
+          if (nextZoom === prevZoom) return;
+          const stage = stageEl;
+          let targetLeft: number | null = null;
+          let targetTop: number | null = null;
+          if (stage) {
+            const rect = stage.getBoundingClientRect();
+            const cursorX = e.clientX - rect.left;
+            const cursorY = e.clientY - rect.top;
+            const ratio = nextZoom / prevZoom;
+            targetLeft = (stage.scrollLeft + cursorX) * ratio - cursorX;
+            targetTop = (stage.scrollTop + cursorY) * ratio - cursorY;
+          }
+          zoom = nextZoom;
+          if (stage && targetLeft !== null && targetTop !== null) {
+            const sl = targetLeft;
+            const st = targetTop;
+            requestAnimationFrame(() => {
+              stage.scrollLeft = sl;
+              stage.scrollTop = st;
+            });
+          }
         }
       }}
       class="relative flex flex-1 overflow-auto bg-[#0d0f14] p-6"

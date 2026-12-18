@@ -9,6 +9,7 @@ use uuid::Uuid;
 
 use crate::commands::AppState;
 use crate::gallery;
+use crate::platform::configure_frameless_closable_window;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct EditorExportResult {
@@ -129,7 +130,7 @@ pub fn export_pin(
     let win_h = ((h as f64) * scale).clamp(120.0, 560.0);
 
     let url = format!("index.html?view=pin&frame={pin_frame_key}");
-    WebviewWindowBuilder::new(app, &label, WebviewUrl::App(url.into()))
+    let win = WebviewWindowBuilder::new(app, &label, WebviewUrl::App(url.into()))
         .title("Kaptu Pin")
         .inner_size(win_w, win_h)
         .always_on_top(true)
@@ -137,8 +138,10 @@ pub fn export_pin(
         .transparent(true)
         .shadow(false)
         .skip_taskbar(true)
+        .accept_first_mouse(true)
         .build()
         .map_err(|err| err.to_string())?;
+    configure_frameless_closable_window(&win);
 
     info!(frame_key, w, h, "pinned annotated capture");
     Ok(EditorExportResult {

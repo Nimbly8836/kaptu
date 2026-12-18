@@ -23,6 +23,7 @@
         "decorations": false,
         "transparent": true,
         "shadow": false,
+        "acceptFirstMouse": true,
         "visible": false
       },
       {
@@ -37,6 +38,7 @@
         "shadow": false,
         "resizable": false,
         "skipTaskbar": true,
+        "acceptFirstMouse": true,
         "visible": false
       },
       {
@@ -52,6 +54,7 @@
         "resizable": false,
         "focus": false,
         "skipTaskbar": true,
+        "acceptFirstMouse": true,
         "visible": false
       },
       {
@@ -68,6 +71,7 @@
         "shadow": false,
         "resizable": true,
         "skipTaskbar": false,
+        "acceptFirstMouse": true,
         "visible": false
       }
     ],

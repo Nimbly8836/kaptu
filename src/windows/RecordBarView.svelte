@@ -18,7 +18,18 @@
   import type { RecordingProgress } from "../lib/types";
 
   let progress = $state<RecordingProgress | null>(null);
+  let stopping = $state(false);
   const isTauri = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+  async function handleStop() {
+    if (stopping) return;
+    stopping = true;
+    try {
+      await stopRecording();
+    } finally {
+      stopping = false;
+    }
+  }
 
   function formatElapsed(ms: number): string {
     const totalSec = Math.floor(ms / 1000);
@@ -34,6 +45,9 @@
       if (isTauri()) {
         unlisten = await listen<RecordingProgress | null>("kaptu://recording-progress", (event) => {
           progress = event.payload;
+          if (!event.payload) {
+            stopping = false;
+          }
         });
       }
     })();
@@ -115,12 +129,13 @@
 
         <button
           type="button"
-          onclick={() => void stopRecording()}
+          disabled={stopping}
+          onclick={() => void handleStop()}
           title="Stop recording & save"
-          class="ml-0.5 flex h-7 items-center gap-1.5 rounded-full bg-rose-500 px-3 text-xs font-semibold text-white transition-opacity hover:opacity-90 active:scale-95"
+          class="ml-0.5 flex h-7 items-center gap-1.5 rounded-full bg-rose-500 px-3 text-xs font-semibold text-white transition-opacity hover:opacity-90 active:scale-95 disabled:opacity-60"
         >
           <Square size={10} class="fill-current" />
-          <span>Stop</span>
+          <span>{stopping ? "Saving…" : "Stop"}</span>
         </button>
       </div>
     </div>

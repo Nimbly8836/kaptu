@@ -97,6 +97,27 @@ pub fn position_corner_window(
     }
 }
 
+/// Ensure a normal frameless application window (`main`, `gallery`, `editor-*`, `pin-*`)
+/// stays closable by native tiling window managers (such as `yabai -m window --close` on
+/// macOS) without showing native titlebar chrome or traffic lights.
+pub fn configure_frameless_closable_window(window: &WebviewWindow) {
+    use tauri::Manager;
+
+    let app = window.app_handle().clone();
+    let label = window.label().to_string();
+    let _ = window.app_handle().run_on_main_thread(move || {
+        let Some(win) = app.get_webview_window(&label) else {
+            return;
+        };
+        let handle = overlay_handle_for_window(&win);
+        let _ = app
+            .state::<crate::commands::AppState>()
+            .services
+            .overlay
+            .configure_frameless_closable(&handle);
+    });
+}
+
 /// Assemble the OS-specific 5-trait backend bundle.
 ///
 /// This is the sole OS branching point inside the Tauri host.

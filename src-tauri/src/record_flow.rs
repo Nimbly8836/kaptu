@@ -253,6 +253,7 @@ fn show_record_bar_window(
             .resizable(false)
             .focused(false)
             .skip_taskbar(true)
+            .accept_first_mouse(true)
             .build()
             .ok()
         };
