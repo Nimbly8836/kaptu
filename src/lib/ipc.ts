@@ -343,6 +343,11 @@ export async function cancelScrollingCapture(): Promise<void> {
   await invoke("cancel_scrolling_capture");
 }
 
+export async function getScrollProgress(): Promise<ScrollProgress | null> {
+  if (!isTauriRuntime()) return null;
+  return invoke<ScrollProgress | null>("get_scroll_progress");
+}
+
 export async function startRecording(spec: RecordingSpec): Promise<RecordingProgress> {
   return invoke<RecordingProgress>("start_recording", { spec });
 }

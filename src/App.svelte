@@ -6,6 +6,7 @@
   import PinView from "./windows/PinView.svelte";
   import QuickAccessView from "./windows/QuickAccessView.svelte";
   import RecordBarView from "./windows/RecordBarView.svelte";
+  import ScrollBarView from "./windows/ScrollBarView.svelte";
   import ScrollFrameView from "./windows/ScrollFrameView.svelte";
   import SettingsView from "./windows/SettingsView.svelte";
 
@@ -25,6 +26,8 @@
   <InputHudView />
 {:else if view === "record-bar"}
   <RecordBarView />
+{:else if view === "scroll-bar"}
+  <ScrollBarView />
 {:else if view === "editor"}
   <EditorView />
 {:else if view === "pin"}

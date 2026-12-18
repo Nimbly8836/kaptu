@@ -2,18 +2,28 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use kaptu_core::{CaptureMode, NormalizedRect, ScrollStitchOutcome, ScrollStitcher};
+use kaptu_core::{
+    CaptureMode, DisplayFrameMeta, NormalizedRect, ScreenCorner, ScrollStitchOutcome,
+    ScrollStitcher,
+};
 use serde::Serialize;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
+#[cfg(not(target_os = "linux"))]
+use tauri::{LogicalPosition, Position};
 use tracing::{info, warn};
 
 use crate::capture_flow::{CaptureCompleteResult, hide_overlay_window_sync};
 use crate::commands::AppState;
+use crate::platform::overlay_handle_for_window;
+use crate::record_flow::compute_floating_bar_position;
 use crate::{gallery, quick_access, record_flow};
 
-/// Live progress snapshot emitted to the floating Quick Access control bar while scrolling.
+const SCROLL_BAR_WIDTH: f64 = 408.0;
+const SCROLL_BAR_HEIGHT: f64 = 58.0;
+
+/// Live progress snapshot emitted to the selection-following draggable `scroll-bar` pill.
 #[derive(Debug, Clone, Serialize)]
 pub struct ScrollProgress {
     pub active: bool,
@@ -26,26 +36,117 @@ pub struct ScrollProgress {
 pub struct ActiveScroll {
     pub stop_flag: Arc<AtomicBool>,
     pub stitcher: Arc<Mutex<ScrollStitcher>>,
+    pub last_progress: Arc<Mutex<ScrollProgress>>,
 }
 
-/// Show the scrolling capture dashed border inside the single yabai/Hyprland-safe `input-hud` layer.
+/// Show the scrolling capture dashed border inside the single yabai/Hyprland-safe `input-hud` layer,
+/// excluded from screen capture (`NSWindowSharingNone` on macOS) so it never leaks into pixels.
 fn show_scroll_frame_window(
     app: &AppHandle,
-    display: &kaptu_core::DisplayFrameMeta,
+    display: &DisplayFrameMeta,
     selection: NormalizedRect,
 ) {
-    record_flow::show_hud_layer(app, display, false, false, Some(selection), "#38bdf8");
+    record_flow::show_hud_layer(app, display, false, false, Some(selection), "#38bdf8", true);
 }
 
 fn close_scroll_frame_window(app: &AppHandle) {
     record_flow::hide_hud_layer(app);
 }
 
+/// Show the freely draggable, selection-following `scroll-bar` pill strictly OUTSIDE `selection`
+/// (excluded from OS capture and presented non-activating so scrolling never loses focus).
+fn show_scroll_bar_window(
+    app: &AppHandle,
+    display: &DisplayFrameMeta,
+    selection: NormalizedRect,
+    progress: &ScrollProgress,
+) {
+    let app_handle = app.clone();
+    let (bar_x, bar_y) =
+        compute_floating_bar_position(display, selection, SCROLL_BAR_WIDTH, SCROLL_BAR_HEIGHT);
+    let payload = progress.clone();
+
+    let _ = app.run_on_main_thread(move || {
+        let win = if let Some(existing) = app_handle.get_webview_window("scroll-bar") {
+            Some(existing)
+        } else {
+            WebviewWindowBuilder::new(
+                &app_handle,
+                "scroll-bar",
+                WebviewUrl::App("index.html?view=scroll-bar".into()),
+            )
+            .title("Kaptu Scrolling")
+            .inner_size(SCROLL_BAR_WIDTH, SCROLL_BAR_HEIGHT)
+            .decorations(false)
+            .transparent(true)
+            .shadow(false)
+            .always_on_top(true)
+            .resizable(false)
+            .focused(false)
+            .skip_taskbar(true)
+            .build()
+            .ok()
+        };
+
+        if let Some(window) = win {
+            let state = app_handle.state::<AppState>();
+            let handle = overlay_handle_for_window(&window);
+            let _ = state.services.overlay.set_capture_excluded(&handle, true);
+            let _ = state.services.overlay.configure_floating_panel(
+                &handle,
+                ScreenCorner::TopRight,
+                24,
+                24,
+            );
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = window.set_position(Position::Logical(LogicalPosition::new(bar_x, bar_y)));
+            }
+            #[cfg(target_os = "linux")]
+            {
+                let _ = (bar_x, bar_y);
+            }
+            let _ = window.emit("kaptu://scroll-progress", &payload);
+            let handled = state
+                .services
+                .overlay
+                .show_passive_overlay(&handle, None, false)
+                .unwrap_or(false);
+            if !handled {
+                let _ = window.show();
+            }
+        }
+    });
+}
+
+fn emit_scroll_bar_progress(app: &AppHandle, progress: Option<&ScrollProgress>) {
+    let app_handle = app.clone();
+    let payload = progress.cloned();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(window) = app_handle.get_webview_window("scroll-bar") {
+            let _ = window.emit("kaptu://scroll-progress", &payload);
+            if payload.is_none() {
+                let state = app_handle.state::<AppState>();
+                let handle = overlay_handle_for_window(&window);
+                let _ = state.services.overlay.hide_overlay(&handle);
+                let _ = window.hide();
+            }
+        }
+    });
+}
+
+/// Read current scrolling progress (fetched by `ScrollBarView` on first mount).
+pub fn current_scroll_progress(state: &AppState) -> Option<ScrollProgress> {
+    let guard = state.active_scroll.read().ok()?;
+    let active = guard.as_ref()?;
+    active.last_progress.lock().ok().map(|p| p.clone())
+}
+
 /// Begin an interactive Scrolling Capture over `selection`.
 ///
-/// Hides the capture overlay so the underlying app is 100% live and scrollable,
-/// captures frames every ~150ms, incrementally stitches them in `kaptu-core::scroll`,
-/// and streams live stitched height to the floating corner control bar.
+/// Suspends the corner Quick Access preview, hides the capture overlay synchronously so the
+/// underlying app is 100% live and scrollable, captures at ~15 FPS, incrementally stitches in
+/// `kaptu-core::scroll`, and streams live progress to the selection-following `scroll-bar` pill.
 pub fn start_scrolling_capture(
     app: &AppHandle,
     selection: NormalizedRect,
@@ -57,8 +158,9 @@ pub fn start_scrolling_capture(
     // Cancel any existing scroll session cleanly first.
     cancel_scrolling_capture(app);
 
-    // Clear active capture session and synchronously orderOut the overlay scrim
-    // BEFORE grabbing `first_frame` so the dark overlay tint is NEVER baked into frame 1.
+    // Hide Quick Access and synchronously orderOut the overlay scrim BEFORE grabbing `first_frame`
+    // so neither the dark overlay tint nor corner cards ever appear in frame 1.
+    quick_access::suspend_for_activity(app);
     {
         let state = app.state::<AppState>();
         if let Ok(mut guard) = state.active_capture.write()
@@ -100,21 +202,23 @@ pub fn start_scrolling_capture(
         width: stitcher.width(),
         height: stitcher.total_height(),
         frames: stitcher.frames_stitched(),
-        hint: "Scroll down smoothly, then click Done".to_string(),
+        hint: "Scroll down smoothly".to_string(),
     };
 
     let stop_flag = Arc::new(AtomicBool::new(false));
     let stitcher_arc = Arc::new(Mutex::new(stitcher));
+    let progress_arc = Arc::new(Mutex::new(initial.clone()));
 
     if let Ok(mut guard) = state.active_scroll.write() {
         *guard = Some(ActiveScroll {
             stop_flag: stop_flag.clone(),
             stitcher: stitcher_arc.clone(),
+            last_progress: progress_arc.clone(),
         });
     }
 
     show_scroll_frame_window(app, &target, selection);
-    quick_access::set_scroll_progress(app, Some(initial.clone()));
+    show_scroll_bar_window(app, &target, selection, &initial);
 
     let app_handle = app.clone();
     let display_id = target.id.clone();
@@ -122,8 +226,10 @@ pub fn start_scrolling_capture(
     std::thread::Builder::new()
         .name("kaptu-scroll-stitcher".to_string())
         .spawn(move || {
+            let target_interval = Duration::from_millis(60);
+            let mut consecutive_no_overlap = 0u32;
             while !stop_flag.load(Ordering::SeqCst) {
-                std::thread::sleep(Duration::from_millis(120));
+                let tick = Instant::now();
                 if stop_flag.load(Ordering::SeqCst) {
                     break;
                 }
@@ -133,6 +239,9 @@ pub fn start_scrolling_capture(
                     Ok(f) => f,
                     Err(err) => {
                         warn!(error = %err, "scroll capture_display error");
+                        if let Some(rem) = target_interval.checked_sub(tick.elapsed()) {
+                            std::thread::sleep(rem);
+                        }
                         continue;
                     }
                 };
@@ -140,6 +249,9 @@ pub fn start_scrolling_capture(
                     Ok((_, rgba)) => rgba,
                     Err(err) => {
                         warn!(error = %err, "scroll crop_logical error");
+                        if let Some(rem) = target_interval.checked_sub(tick.elapsed()) {
+                            std::thread::sleep(rem);
+                        }
                         continue;
                     }
                 };
@@ -150,28 +262,38 @@ pub fn start_scrolling_capture(
                     };
                     match s.push_frame(&cropped) {
                         Ok(ScrollStitchOutcome::Appended { total_height, .. }) => {
+                            consecutive_no_overlap = 0;
                             Some(ScrollProgress {
                                 active: true,
                                 width: s.width(),
                                 height: total_height,
                                 frames: s.frames_stitched(),
-                                hint: "Stitching smoothly…".to_string(),
+                                hint: "Stitching…".to_string(),
                             })
                         }
-                        Ok(ScrollStitchOutcome::NoOverlap) => Some(ScrollProgress {
-                            active: true,
-                            width: s.width(),
-                            height: s.total_height(),
-                            frames: s.frames_stitched(),
-                            hint: "Scroll a bit slower for overlap".to_string(),
-                        }),
+                        Ok(ScrollStitchOutcome::NoOverlap) => {
+                            consecutive_no_overlap += 1;
+                            if consecutive_no_overlap == 2
+                                || consecutive_no_overlap.is_multiple_of(8)
+                            {
+                                Some(ScrollProgress {
+                                    active: true,
+                                    width: s.width(),
+                                    height: s.total_height(),
+                                    frames: s.frames_stitched(),
+                                    hint: "Scroll slower to reconnect".to_string(),
+                                })
+                            } else {
+                                None
+                            }
+                        }
                         Ok(ScrollStitchOutcome::MaxHeightReached { total_height }) => {
                             Some(ScrollProgress {
                                 active: true,
                                 width: s.width(),
                                 height: total_height,
                                 frames: s.frames_stitched(),
-                                hint: "Max height reached — click Done".to_string(),
+                                hint: "Max height reached".to_string(),
                             })
                         }
                         Ok(ScrollStitchOutcome::Unchanged) | Err(_) => None,
@@ -179,7 +301,14 @@ pub fn start_scrolling_capture(
                 };
 
                 if let Some(progress) = progress_update {
-                    quick_access::set_scroll_progress(&app_handle, Some(progress));
+                    if let Ok(mut slot) = progress_arc.lock() {
+                        *slot = progress.clone();
+                    }
+                    emit_scroll_bar_progress(&app_handle, Some(&progress));
+                }
+
+                if let Some(rem) = target_interval.checked_sub(tick.elapsed()) {
+                    std::thread::sleep(rem);
                 }
             }
         })
@@ -198,7 +327,7 @@ pub fn start_scrolling_capture(
 /// record into History (3×3 Gallery), and present in Quick Access.
 pub fn finish_scrolling_capture(app: &AppHandle) -> Result<CaptureCompleteResult, String> {
     close_scroll_frame_window(app);
-    quick_access::set_scroll_progress(app, None);
+    emit_scroll_bar_progress(app, None);
 
     let state = app.state::<AppState>();
     let active = state
@@ -286,11 +415,17 @@ pub fn finish_scrolling_capture(app: &AppHandle) -> Result<CaptureCompleteResult
 /// Abort the active Scrolling Capture and free all frame buffers immediately.
 pub fn cancel_scrolling_capture(app: &AppHandle) {
     close_scroll_frame_window(app);
-    quick_access::set_scroll_progress(app, None);
+    emit_scroll_bar_progress(app, None);
     let state = app.state::<AppState>();
-    if let Ok(mut guard) = state.active_scroll.write()
+    let was_active = if let Ok(mut guard) = state.active_scroll.write()
         && let Some(active) = guard.take()
     {
         active.stop_flag.store(true, Ordering::SeqCst);
+        true
+    } else {
+        false
+    };
+    if was_active {
+        quick_access::resume_after_activity(app);
     }
 }

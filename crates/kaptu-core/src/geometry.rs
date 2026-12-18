@@ -95,13 +95,26 @@ impl NormalizedRect {
         let rel_x = clipped.x - display.logical_x;
         let rel_y = clipped.y - display.logical_y;
 
-        let scale = display.scale_factor.max(0.1);
-        let x0 = (rel_x * scale).floor().max(0.0) as u32;
-        let y0 = (rel_y * scale).floor().max(0.0) as u32;
-        let x1 = ((rel_x + clipped.width) * scale)
+        // Compute independent X/Y scale ratios so fractional HiDPI displays (e.g. macOS scaled
+        // Retina or Linux 1.25x/1.5x) never drift by 1px near the bottom/right edges.
+        let fallback_scale = display.scale_factor.max(0.1);
+        let scale_x = if display.logical_width > 0.0 && display.physical_width > 0 {
+            (display.physical_width as f64 / display.logical_width).max(0.1)
+        } else {
+            fallback_scale
+        };
+        let scale_y = if display.logical_height > 0.0 && display.physical_height > 0 {
+            (display.physical_height as f64 / display.logical_height).max(0.1)
+        } else {
+            fallback_scale
+        };
+
+        let x0 = (rel_x * scale_x).floor().max(0.0) as u32;
+        let y0 = (rel_y * scale_y).floor().max(0.0) as u32;
+        let x1 = ((rel_x + clipped.width) * scale_x)
             .round()
             .clamp(0.0, display.physical_width as f64) as u32;
-        let y1 = ((rel_y + clipped.height) * scale)
+        let y1 = ((rel_y + clipped.height) * scale_y)
             .round()
             .clamp(0.0, display.physical_height as f64) as u32;
 
@@ -330,6 +343,33 @@ mod tests {
                 2, 2, 128, 255, 3, 2, 128, 255, // row y=2
                 2, 3, 128, 255, 3, 3, 128, 255, // row y=3
             ]
+        );
+    }
+
+    #[test]
+    fn fractional_scaled_display_maps_full_bounds_without_drift() {
+        let display = DisplayFrameMeta {
+            id: "scaled-retina".to_string(),
+            name: "MacBook Scaled".to_string(),
+            logical_x: -1728.0,
+            logical_y: 0.0,
+            logical_width: 1728.0,
+            logical_height: 1117.0,
+            physical_width: 3456,
+            physical_height: 2234,
+            scale_factor: 2.0,
+            is_primary: false,
+        };
+        let full = display.logical_rect();
+        let phys = full.to_physical_in_display(&display).unwrap();
+        assert_eq!(
+            phys,
+            PhysicalRect {
+                x: 0,
+                y: 0,
+                width: 3456,
+                height: 2234,
+            }
         );
     }
 }

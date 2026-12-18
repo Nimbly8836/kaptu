@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Result;
 use crate::config::ScreenCorner;
-use crate::geometry::{CapturedFrame, DisplayFrameMeta, WindowInfo};
+use crate::geometry::{CapturedFrame, DisplayFrameMeta, LogicalPoint, WindowInfo};
 
 /// Opaque native handle descriptor passed from the Tauri host to [`OverlaySurface`].
 ///
@@ -33,6 +33,12 @@ pub trait CaptureBackend: Send + Sync {
 /// Trait 2/5: Enumerate visible windows in normalized logical coordinates for hover snapping.
 pub trait WindowLocator: Send + Sync {
     fn list_visible_windows(&self) -> Result<Vec<WindowInfo>>;
+
+    /// Return the current global cursor position in normalized logical desktop coordinates
+    /// (used to target the monitor under the pointer in multi-monitor setups).
+    fn cursor_position(&self) -> Option<LogicalPoint> {
+        None
+    }
 }
 
 /// Trait 3/5: Configure and control full-screen overlay and floating corner panels
@@ -63,6 +69,13 @@ pub trait OverlaySurface: Send + Sync {
         _click_through: bool,
     ) -> Result<bool> {
         Ok(false)
+    }
+
+    /// Control whether this window is excluded from OS screen capture streams
+    /// (e.g. `NSWindowSharingNone` on macOS so scrolling/recording HUD bars are
+    /// visible to the user but NEVER baked into captured screenshots or recordings).
+    fn set_capture_excluded(&self, _handle: &OverlayHandle, _excluded: bool) -> Result<()> {
+        Ok(())
     }
 }
 

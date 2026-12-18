@@ -33,6 +33,7 @@
     AnnotationCanvasEngine,
     hitTestItemHandle,
     resizeAnnotationItem,
+    translateAnnotationItem,
     type ItemHandle,
   } from "../engine/annotation-engine";
   import { HistoryStack, clonePlain } from "../engine/history";
@@ -50,6 +51,7 @@
     editorExportSave,
     frameUrl,
     getConfig,
+    getUiPlatformInfo,
   } from "../lib/ipc";
   import type {
     AnnotationItem,
@@ -60,6 +62,7 @@
     ExportFormat,
     ExportSpec,
     LogicalPoint,
+    ModifierStyle,
     NormalizedRect,
     RgbaColor,
   } from "../lib/types";
@@ -142,6 +145,8 @@
   let blurRadius = $state(14);
   let exportFormat = $state<ExportFormat>("png");
   let jpegQuality = $state(92);
+  let modifierStyle = $state<ModifierStyle>("ctrl");
+  let modKeycap = $derived(modifierStyle === "meta" ? "⌘" : "Ctrl+");
 
   // Viewport zoom & interaction state
   let zoom = $state(1);
@@ -340,8 +345,16 @@
     if (layout.canvasW <= 1 || layout.canvasH <= 1) return;
     const availW = Math.max(100, stageEl.clientWidth - 48);
     const availH = Math.max(100, stageEl.clientHeight - 48);
-    const fit = Math.min(availW / layout.canvasW, availH / layout.canvasH, 1);
+    const isTallScroll = layout.canvasH / Math.max(1, layout.canvasW) > 2.0;
+    const fit = isTallScroll
+      ? Math.min(availW / layout.canvasW, 1)
+      : Math.min(availW / layout.canvasW, availH / layout.canvasH, 1);
     zoom = Math.max(0.1, Math.round(fit * 100) / 100);
+    if (isTallScroll) {
+      requestAnimationFrame(() => {
+        if (stageEl) stageEl.scrollTop = 0;
+      });
+    }
   }
 
   function switchDoc(nextIndex: number) {
@@ -406,11 +419,63 @@
     }
   }
 
-  function applyColorToSelected(color: RgbaColor) {
-    activeColor = { ...color };
+  function syncInspectorFromItem(item: AnnotationItem | null) {
+    if (!item) return;
+    switch (item.kind) {
+      case "arrow":
+      case "line":
+      case "freehand":
+        activeColor = { ...item.color };
+        strokeWidth = Math.round(item.stroke_width);
+        break;
+      case "highlighter":
+        activeColor = { ...item.color };
+        strokeWidth = Math.max(2, Math.round(item.stroke_width / 4));
+        break;
+      case "rectangle":
+        activeColor = { ...item.stroke_color };
+        strokeWidth = Math.round(item.stroke_width);
+        rectCornerRadius = Math.round(item.corner_radius);
+        break;
+      case "ellipse":
+        activeColor = { ...item.stroke_color };
+        strokeWidth = Math.round(item.stroke_width);
+        break;
+      case "counter":
+        activeColor = { ...item.color };
+        break;
+      case "text":
+        activeColor = { ...item.color };
+        fontSize = Math.round(item.font_size);
+        textPillBg = item.background_color !== null;
+        break;
+      case "pixelate":
+        pixelateBlockSize = Math.round(item.block_size);
+        break;
+      case "blur":
+        blurRadius = Math.round(item.radius);
+        break;
+    }
+  }
+
+  function updateSelectedLive(
+    updater: (item: AnnotationItem) => AnnotationItem,
+    commit: boolean,
+  ) {
     if (!selectedId) return;
-    const nextItems = scene.items.map((item) => {
-      if (item.id !== selectedId) return item;
+    const nextItems = scene.items.map((item) => (item.id === selectedId ? updater(item) : item));
+    const nextScene = { ...scene, items: nextItems };
+    if (commit) {
+      commitScene(nextScene);
+    } else {
+      scene = nextScene;
+      redraw();
+    }
+  }
+
+  function applyColorToSelected(color: RgbaColor, commit = true) {
+    activeColor = { ...color };
+    updateSelectedLive((item) => {
       switch (item.kind) {
         case "arrow":
         case "line":
@@ -425,50 +490,71 @@
         default:
           return item;
       }
-    });
-    commitScene({ ...scene, items: nextItems });
+    }, commit);
   }
 
-  function applyStrokeToSelected(width: number) {
+  function applyStrokeToSelected(width: number, commit = false) {
     userAdjustedStyle = true;
     strokeWidth = width;
-    if (!selectedId) return;
-    const nextItems = scene.items.map((item) => {
-      if (item.id !== selectedId) return item;
+    updateSelectedLive((item) => {
       if (
         item.kind === "arrow" ||
         item.kind === "line" ||
         item.kind === "rectangle" ||
         item.kind === "ellipse" ||
-        item.kind === "freehand" ||
-        item.kind === "highlighter"
+        item.kind === "freehand"
       ) {
         return { ...item, stroke_width: width };
       }
+      if (item.kind === "highlighter") {
+        return { ...item, stroke_width: Math.max(14, width * 4) };
+      }
       return item;
-    });
-    commitScene({ ...scene, items: nextItems });
+    }, commit);
   }
 
-  function applyFontSizeToSelected(size: number) {
+  function applyFontSizeToSelected(size: number, commit = false) {
     userAdjustedStyle = true;
     fontSize = size;
-    if (!selectedId) return;
-    const nextItems = scene.items.map((item) =>
-      item.id === selectedId && item.kind === "text" ? { ...item, font_size: size } : item,
+    updateSelectedLive(
+      (item) => (item.kind === "text" ? { ...item, font_size: size } : item),
+      commit,
     );
-    commitScene({ ...scene, items: nextItems });
   }
 
   function applyTextPillToSelected(enabled: boolean) {
     textPillBg = enabled;
-    if (!selectedId) return;
-    const nextItems = scene.items.map((item) =>
-      item.id === selectedId && item.kind === "text"
-        ? { ...item, background_color: enabled ? { r: 16, g: 18, b: 24, a: 220 } : null }
-        : item,
+    updateSelectedLive(
+      (item) =>
+        item.kind === "text"
+          ? { ...item, background_color: enabled ? { r: 16, g: 18, b: 24, a: 220 } : null }
+          : item,
+      true,
     );
-    commitScene({ ...scene, items: nextItems });
+  }
+
+  function applyPixelateBlockToSelected(size: number, commit = false) {
+    pixelateBlockSize = size;
+    updateSelectedLive(
+      (item) => (item.kind === "pixelate" ? { ...item, block_size: size } : item),
+      commit,
+    );
+  }
+
+  function applyBlurRadiusToSelected(radius: number, commit = false) {
+    blurRadius = radius;
+    updateSelectedLive(
+      (item) => (item.kind === "blur" ? { ...item, radius } : item),
+      commit,
+    );
+  }
+
+  function duplicateSelected() {
+    if (!selectedItem) return;
+    const copy = translateAnnotationItem({ ...clonePlain(selectedItem), id: newUuid() }, 20, 20);
+    selectedId = copy.id;
+    commitScene({ ...scene, items: [...scene.items, copy] });
+    showToast("Duplicated annotation");
   }
 
   function startInlineTextResize(event: PointerEvent) {
@@ -611,6 +697,7 @@
         const handle = hitTestItemHandle(item, pt, 12 / Math.max(0.3, zoom));
         if (handle) {
           selectedId = item.id;
+          syncInspectorFromItem(item);
           dragMode = "edit";
           dragStartImg = pt;
           editHandle = handle;
@@ -625,6 +712,24 @@
       selectedId = null;
       redraw();
       return;
+    }
+
+    // Power-user ergonomic shortcut: grabbing an endpoint/corner handle of the currently
+    // selected annotation adjusts it immediately without needing to switch to Select (V).
+    if (selectedItem && tool !== "crop") {
+      const tol = 12 / Math.max(0.3, zoom);
+      const handle = hitTestItemHandle(selectedItem, pt, tol);
+      if (handle && handle !== "move") {
+        dragMode = "edit";
+        dragStartImg = pt;
+        editHandle = handle;
+        editOriginItem = clonePlain(selectedItem);
+        liveEditItem = editOriginItem;
+        cachedCanvasRect = canvasEl.getBoundingClientRect();
+        canvasEl.setPointerCapture(event.pointerId);
+        redraw();
+        return;
+      }
     }
 
     if (tool === "counter") {
@@ -652,6 +757,7 @@
         const handle = hitTestItemHandle(item, pt, tol);
         if (handle) {
           selectedId = item.id;
+          syncInspectorFromItem(item);
           dragMode = "edit";
           dragStartImg = pt;
           editHandle = handle;
@@ -756,27 +862,37 @@
 
   function handlePointerMove(event: PointerEvent) {
     if (dragMode === "none" || !dragStartImg) {
-      if ((tool === "select" || tool === "text") && !pendingTextPoint && scene.items.length > 0) {
+      if (!pendingTextPoint && scene.items.length > 0 && tool !== "crop") {
         const hoverPt = engine.clientToImagePoint(event.clientX, event.clientY, scene.crop);
         if (hoverPt) {
           const tol = 12 / Math.max(0.3, zoom);
           let nextCursor: string | null = null;
-          for (let i = scene.items.length - 1; i >= 0; i--) {
-            const item = scene.items[i];
-            if (tool === "text" && item.kind !== "text") continue;
-            const handle = hitTestItemHandle(item, hoverPt, tol);
-            if (handle) {
-              nextCursor =
-                handle === "move"
-                  ? "move"
-                  : handle === "nw" || handle === "se"
-                    ? "nwse-resize"
-                    : handle === "ne" || handle === "sw"
-                      ? "nesw-resize"
-                      : "grab";
-              break;
+          const cursorFor = (handle: ItemHandle) =>
+            handle === "move"
+              ? "move"
+              : handle === "nw" || handle === "se"
+                ? "nwse-resize"
+                : handle === "ne" || handle === "sw"
+                  ? "nesw-resize"
+                  : "grab";
+
+          if (tool === "select" || tool === "text") {
+            for (let i = scene.items.length - 1; i >= 0; i--) {
+              const item = scene.items[i];
+              if (tool === "text" && item.kind !== "text") continue;
+              const handle = hitTestItemHandle(item, hoverPt, tol);
+              if (handle) {
+                nextCursor = cursorFor(handle);
+                break;
+              }
+            }
+          } else if (selectedItem) {
+            const handle = hitTestItemHandle(selectedItem, hoverPt, tol);
+            if (handle && handle !== "move") {
+              nextCursor = cursorFor(handle);
             }
           }
+
           if (hoverCanvasCursor !== nextCursor) {
             hoverCanvasCursor = nextCursor;
           }
@@ -807,16 +923,39 @@
     }
 
     if (dragMode === "create" && liveDraftItem) {
-      const box: NormalizedRect = {
-        x: Math.min(dragStartImg.x, pt.x),
-        y: Math.min(dragStartImg.y, pt.y),
-        width: Math.abs(pt.x - dragStartImg.x),
-        height: Math.abs(pt.y - dragStartImg.y),
-      };
+      let targetPt = pt;
+      if (event.shiftKey && (liveDraftItem.kind === "arrow" || liveDraftItem.kind === "line")) {
+        // Snap angle to nearest 45° increment for crisp horizontal, vertical, or diagonal pointers.
+        const dx = pt.x - dragStartImg.x;
+        const dy = pt.y - dragStartImg.y;
+        const len = Math.hypot(dx, dy);
+        const snappedAngle = Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) * (Math.PI / 4);
+        targetPt = {
+          x: dragStartImg.x + Math.cos(snappedAngle) * len,
+          y: dragStartImg.y + Math.sin(snappedAngle) * len,
+        };
+      }
+
+      let bx = Math.min(dragStartImg.x, targetPt.x);
+      let by = Math.min(dragStartImg.y, targetPt.y);
+      let bw = Math.abs(targetPt.x - dragStartImg.x);
+      let bh = Math.abs(targetPt.y - dragStartImg.y);
+      if (
+        event.shiftKey &&
+        (liveDraftItem.kind === "rectangle" || liveDraftItem.kind === "ellipse")
+      ) {
+        const side = Math.max(bw, bh);
+        bw = side;
+        bh = side;
+        bx = targetPt.x < dragStartImg.x ? dragStartImg.x - side : dragStartImg.x;
+        by = targetPt.y < dragStartImg.y ? dragStartImg.y - side : dragStartImg.y;
+      }
+      const box: NormalizedRect = { x: bx, y: by, width: bw, height: bh };
+
       switch (liveDraftItem.kind) {
         case "arrow":
         case "line":
-          liveDraftItem.end = pt;
+          liveDraftItem.end = targetPt;
           break;
         case "rectangle":
         case "ellipse":
@@ -923,8 +1062,46 @@
       void handleExportSave();
       return;
     }
+    if (mod && event.key.toLowerCase() === "d" && selectedId) {
+      event.preventDefault();
+      duplicateSelected();
+      return;
+    }
+    if (mod && event.key.toLowerCase() === "w") {
+      event.preventDefault();
+      void closeWindow();
+      return;
+    }
+    if (mod && (event.key === "=" || event.key === "+")) {
+      event.preventDefault();
+      zoom = Math.min(4, Math.round(zoom * 1.2 * 100) / 100);
+      return;
+    }
+    if (mod && event.key === "-") {
+      event.preventDefault();
+      zoom = Math.max(0.15, Math.round((zoom / 1.2) * 100) / 100);
+      return;
+    }
+    if (mod && event.key === "0") {
+      event.preventDefault();
+      fitZoomToStage();
+      return;
+    }
 
     if (event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement) {
+      return;
+    }
+
+    if (selectedItem && event.key.startsWith("Arrow")) {
+      event.preventDefault();
+      const step = event.shiftKey ? 10 : 1;
+      const dx = event.key === "ArrowLeft" ? -step : event.key === "ArrowRight" ? step : 0;
+      const dy = event.key === "ArrowUp" ? -step : event.key === "ArrowDown" ? step : 0;
+      const moved = translateAnnotationItem(selectedItem, dx, dy);
+      commitScene({
+        ...scene,
+        items: scene.items.map((it) => (it.id === moved.id ? moved : it)),
+      });
       return;
     }
 
@@ -1003,7 +1180,8 @@
     const onResize = () => fitZoomToStage();
     window.addEventListener("resize", onResize);
 
-    void getConfig().then((cfg) => {
+    void Promise.all([getConfig(), getUiPlatformInfo()]).then(([cfg, info]) => {
+      modifierStyle = info.modifier_style;
       activeColor = { ...cfg.annotation.color };
       strokeWidth = Math.max(6, cfg.annotation.stroke_width);
       fontSize = Math.max(24, cfg.annotation.font_size);
@@ -1056,7 +1234,7 @@
         type="button"
         disabled={!canUndo}
         onclick={undo}
-        title="Undo (Ctrl+Z)"
+        title={`Undo (${modKeycap}Z)`}
         aria-label="Undo"
         class="flex h-7 w-7 items-center justify-center rounded-[var(--kaptu-radius-sm)] text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)] disabled:opacity-30"
       >
@@ -1066,7 +1244,7 @@
         type="button"
         disabled={!canRedo}
         onclick={redo}
-        title="Redo (Ctrl+Shift+Z)"
+        title={`Redo (${modKeycap}Shift+Z)`}
         aria-label="Redo"
         class="flex h-7 w-7 items-center justify-center rounded-[var(--kaptu-radius-sm)] text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)] disabled:opacity-30"
       >
@@ -1120,7 +1298,7 @@
         type="button"
         disabled={exporting || !activeFrameKey}
         onclick={() => void handleExportCopy()}
-        title="Render in Rust & Copy PNG (Ctrl+C)"
+        title={`Render in Rust & Copy PNG (${modKeycap}C)`}
         class="flex items-center gap-1.5 rounded-[var(--kaptu-radius-sm)] bg-[var(--kaptu-accent)] px-3 py-1.5 text-xs font-semibold text-slate-950 shadow-[var(--kaptu-accent-glow)] transition-opacity hover:opacity-90 active:scale-[0.97] disabled:opacity-40"
       >
         <Copy size={13} />
@@ -1130,7 +1308,7 @@
         type="button"
         disabled={exporting || !activeFrameKey}
         onclick={() => void handleExportSave()}
-        title="Render in Rust & Save (Ctrl+S)"
+        title={`Render in Rust & Save (${modKeycap}S)`}
         class="flex items-center gap-1 rounded-[var(--kaptu-radius-sm)] border border-[var(--kaptu-border-subtle)] bg-white/[0.02] px-2.5 py-1.5 text-xs text-[var(--kaptu-text-primary)] hover:bg-[var(--kaptu-surface-hover)] active:scale-[0.97] disabled:opacity-40"
       >
         <Download size={13} />
@@ -1180,13 +1358,13 @@
           zoom = Math.max(0.15, Math.min(4, Math.round(zoom * factor * 100) / 100));
         }
       }}
-      class="relative flex flex-1 items-center justify-center overflow-auto bg-[#0d0f14] p-6"
+      class="relative flex flex-1 overflow-auto bg-[#0d0f14] p-6"
     >
       {#if activeFrameKey}
         {@const layout = engine.getLayout()}
         {@const cropX = scene.crop ? Math.max(0, Math.floor(scene.crop.x)) : 0}
         {@const cropY = scene.crop ? Math.max(0, Math.floor(scene.crop.y)) : 0}
-        <div class="relative inline-block shrink-0">
+        <div class="relative m-auto inline-block shrink-0">
           <canvas
             bind:this={canvasEl}
             onpointerdown={handlePointerDown}
@@ -1351,7 +1529,8 @@
               <input
                 type="color"
                 value={rgbaToHex(activeColor)}
-                oninput={(e) => applyColorToSelected(hexToRgba((e.currentTarget as HTMLInputElement).value))}
+                oninput={(e) => applyColorToSelected(hexToRgba((e.currentTarget as HTMLInputElement).value), false)}
+                onchange={(e) => applyColorToSelected(hexToRgba((e.currentTarget as HTMLInputElement).value), true)}
                 class="h-5 w-6 cursor-pointer rounded border-0 bg-transparent"
               />
             </div>
@@ -1383,7 +1562,8 @@
               max="28"
               step="1"
               value={strokeWidth}
-              oninput={(e) => applyStrokeToSelected(Number((e.currentTarget as HTMLInputElement).value))}
+              oninput={(e) => applyStrokeToSelected(Number((e.currentTarget as HTMLInputElement).value), false)}
+              onchange={(e) => applyStrokeToSelected(Number((e.currentTarget as HTMLInputElement).value), true)}
               class="accent-[var(--kaptu-accent)]"
             />
           </label>
@@ -1401,7 +1581,8 @@
                 max="120"
                 step="1"
                 value={fontSize}
-                oninput={(e) => applyFontSizeToSelected(Number((e.currentTarget as HTMLInputElement).value))}
+                oninput={(e) => applyFontSizeToSelected(Number((e.currentTarget as HTMLInputElement).value), false)}
+                onchange={(e) => applyFontSizeToSelected(Number((e.currentTarget as HTMLInputElement).value), true)}
                 class="accent-[var(--kaptu-accent)]"
               />
             </label>
@@ -1445,7 +1626,9 @@
                 min="6"
                 max="32"
                 step="2"
-                bind:value={pixelateBlockSize}
+                value={pixelateBlockSize}
+                oninput={(e) => applyPixelateBlockToSelected(Number((e.currentTarget as HTMLInputElement).value), false)}
+                onchange={(e) => applyPixelateBlockToSelected(Number((e.currentTarget as HTMLInputElement).value), true)}
                 class="accent-[var(--kaptu-accent)]"
               />
             </label>
@@ -1460,7 +1643,9 @@
                 min="4"
                 max="32"
                 step="1"
-                bind:value={blurRadius}
+                value={blurRadius}
+                oninput={(e) => applyBlurRadiusToSelected(Number((e.currentTarget as HTMLInputElement).value), false)}
+                onchange={(e) => applyBlurRadiusToSelected(Number((e.currentTarget as HTMLInputElement).value), true)}
                 class="accent-[var(--kaptu-accent)]"
               />
             </label>

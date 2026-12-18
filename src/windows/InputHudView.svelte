@@ -161,16 +161,16 @@
 </script>
 
 <main class="pointer-events-none relative h-full w-full overflow-hidden">
-  <!-- Hollow Dashed Capture/Recording Border (drawn 4px OUTSIDE selection, yabai/Hyprland safe) -->
+  <!-- Hollow Dashed Capture/Recording Border (drawn 6px OUTSIDE selection, zero inward shadow bleed) -->
   {#if borderRect && borderRect.width > 0 && borderRect.height > 0}
-    {@const pad = 4}
+    {@const pad = 6}
     {@const bx = borderRect.x - displayOrigin.x - pad}
     {@const by = borderRect.y - displayOrigin.y - pad}
     {@const bw = borderRect.width + pad * 2}
     {@const bh = borderRect.height + pad * 2}
     <div
       style="left: {Math.round(bx)}px; top: {Math.round(by)}px; width: {Math.round(bw)}px; height: {Math.round(bh)}px; border-color: {borderColor};"
-      class="pointer-events-none fixed rounded-[6px] border-2 border-dashed shadow-[0_0_14px_rgba(0,0,0,0.45)]"
+      class="pointer-events-none fixed rounded-[6px] border-2 border-dashed"
     ></div>
   {/if}
 
@@ -186,10 +186,15 @@
     </div>
   {/each}
 
-  <!-- CleanShot X-style Floating Keystroke Pill Stack -->
+  <!-- CleanShot X-style Floating Keystroke Pill Stack (anchored inside recorded region when set) -->
   {#if showKeystrokes && keyBubbles.length > 0}
+    {@const keyStyle =
+      borderRect && borderRect.width > 80 && borderRect.height > 80
+        ? `left: ${Math.round(borderRect.x - displayOrigin.x + borderRect.width * 0.5)}px; top: ${Math.round(Math.max(24, borderRect.y - displayOrigin.y + borderRect.height - 64))}px;`
+        : "left: 50%; bottom: 48px;"}
     <div
-      class="pointer-events-none fixed bottom-12 left-1/2 flex -translate-x-1/2 items-center gap-2.5"
+      style={keyStyle}
+      class="pointer-events-none fixed flex -translate-x-1/2 items-center gap-2.5"
     >
       {#each keyBubbles as bubble (bubble.id)}
         <div

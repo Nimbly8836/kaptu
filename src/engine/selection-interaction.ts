@@ -85,6 +85,13 @@ export function cursorForHandle(handle: SelectionHandle, windowMode: boolean): s
   }
 }
 
+export interface SelectionDragOptions {
+  /** Hold Shift to lock 1:1 square aspect ratio while creating or corner-resizing. */
+  lockSquare?: boolean;
+  /** Hold Alt/Option to expand symmetrically from the drag origin while creating. */
+  fromCenter?: boolean;
+}
+
 /**
  * Compute updated selection geometry for a drag operation (`create`, `move`, or 8-way resize),
  * clamped cleanly inside the display viewport.
@@ -95,6 +102,7 @@ export function applySelectionDrag(
   startPoint: LogicalPoint,
   currentPoint: LogicalPoint,
   bounds: ViewportBounds,
+  options?: SelectionDragOptions,
 ): NormalizedRect {
   const cx = clamp(currentPoint.x, 0, bounds.width);
   const cy = clamp(currentPoint.y, 0, bounds.height);
@@ -102,11 +110,35 @@ export function applySelectionDrag(
   if (handle === "create") {
     const sx = clamp(startPoint.x, 0, bounds.width);
     const sy = clamp(startPoint.y, 0, bounds.height);
+    let dx = cx - sx;
+    let dy = cy - sy;
+
+    if (options?.lockSquare) {
+      const side = Math.max(Math.abs(dx), Math.abs(dy));
+      dx = dx < 0 ? -side : side;
+      dy = dy < 0 ? -side : side;
+    }
+
+    if (options?.fromCenter) {
+      const halfW = Math.min(Math.abs(dx), sx, bounds.width - sx);
+      const halfH = Math.min(Math.abs(dy), sy, bounds.height - sy);
+      const finalHalfW = options?.lockSquare ? Math.min(halfW, halfH) : halfW;
+      const finalHalfH = options?.lockSquare ? finalHalfW : halfH;
+      return {
+        x: sx - finalHalfW,
+        y: sy - finalHalfH,
+        width: finalHalfW * 2,
+        height: finalHalfH * 2,
+      };
+    }
+
+    const ex = clamp(sx + dx, 0, bounds.width);
+    const ey = clamp(sy + dy, 0, bounds.height);
     return {
-      x: Math.min(sx, cx),
-      y: Math.min(sy, cy),
-      width: Math.abs(cx - sx),
-      height: Math.abs(cy - sy),
+      x: Math.min(sx, ex),
+      y: Math.min(sy, ey),
+      width: Math.abs(ex - sx),
+      height: Math.abs(ey - sy),
     };
   }
 
@@ -132,6 +164,17 @@ export function applySelectionDrag(
   if (handle.includes("e")) right = cx;
   if (handle.includes("n")) top = cy;
   if (handle.includes("s")) bottom = cy;
+
+  if (
+    options?.lockSquare &&
+    (handle === "nw" || handle === "ne" || handle === "se" || handle === "sw")
+  ) {
+    const side = Math.max(Math.abs(right - left), Math.abs(bottom - top));
+    if (handle.includes("w")) left = right - side;
+    else right = left + side;
+    if (handle.includes("n")) top = bottom - side;
+    else bottom = top + side;
+  }
 
   const x0 = clamp(Math.min(left, right), 0, bounds.width);
   const x1 = clamp(Math.max(left, right), 0, bounds.width);

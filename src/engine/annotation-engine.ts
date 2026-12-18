@@ -361,7 +361,10 @@ export function resizeAnnotationItem(
  * Uses strictly Canvas 2D (zero WebGL) and mirrors `crates/kaptu-core/src/render.rs`
  * so live interactive previews match Rust exports pixel-for-pixel.
  */
-const MAX_PREVIEW_DIM = 2048;
+// Cap interactive Canvas 2D backing store by total pixel area (~8MP) + WebKit 16384px axis limit
+// instead of a single max-axis cap, so tall scrolling screenshots stay razor-sharp and readable!
+const MAX_PREVIEW_PIXELS = 8_000_000;
+const MAX_CANVAS_AXIS = 16_384;
 
 export class AnnotationCanvasEngine {
   private canvas: HTMLCanvasElement | null = null;
@@ -567,8 +570,10 @@ export class AnnotationCanvasEngine {
     const layout = computeBeautifierLayout(imgW, imgH, bg);
     this.layout = layout;
 
-    const maxDim = Math.max(layout.canvasW, layout.canvasH);
-    const scale = maxDim > MAX_PREVIEW_DIM ? MAX_PREVIEW_DIM / maxDim : 1;
+    const area = layout.canvasW * layout.canvasH;
+    const areaScale = area > MAX_PREVIEW_PIXELS ? Math.sqrt(MAX_PREVIEW_PIXELS / area) : 1;
+    const axisScale = Math.min(1, MAX_CANVAS_AXIS / Math.max(layout.canvasW, layout.canvasH));
+    const scale = Math.min(1, areaScale, axisScale);
 
     const backingW = Math.max(1, Math.round(layout.canvasW * scale));
     const backingH = Math.max(1, Math.round(layout.canvasH * scale));

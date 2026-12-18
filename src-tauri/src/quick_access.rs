@@ -1,19 +1,25 @@
 use std::fs;
 use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use chrono::Utc;
-use kaptu_core::QuickAccessItem;
+use kaptu_core::{DisplayFrameMeta, NormalizedRect, QuickAccessItem};
 use tauri::{AppHandle, Emitter, LogicalSize, Manager, Size, WebviewUrl, WebviewWindowBuilder};
+#[cfg(not(target_os = "linux"))]
+use tauri::{LogicalPosition, Position};
 use tracing::{info, warn};
 use uuid::Uuid;
 
 use crate::commands::AppState;
 use crate::platform::{overlay_handle_for_window, position_corner_window};
-use crate::scroll_flow::ScrollProgress;
+#[cfg(not(target_os = "linux"))]
+use crate::record_flow::compute_floating_bar_position;
 
 const QUICK_ACCESS_WIDTH: f64 = 292.0;
 const QUICK_ACCESS_CARD_HEIGHT: f64 = 184.0;
+const COUNTDOWN_WIDTH: f64 = 200.0;
+const COUNTDOWN_HEIGHT: f64 = 52.0;
 const MAX_QUICK_ACCESS_ITEMS: usize = 20;
 
 #[derive(Debug, Clone, Copy)]
@@ -48,13 +54,13 @@ pub struct QuickAccessEntry {
 }
 
 /// Holds recent captures shown in the corner Quick Access carousel.
-/// Users can flip smoothly up/down through recent captures directly inside the corner card,
-/// while full history also persists in `HistoryStore` (3×3 Capture Gallery).
+/// Automatically suspends/hides while a capture overlay, scrolling capture, or
+/// screen recording is active so it never clutters the user's workspace.
 #[derive(Default)]
 pub struct QuickAccessStore {
     entries: RwLock<Vec<QuickAccessEntry>>,
     visible: AtomicBool,
-    scroll_bar_active: AtomicBool,
+    suspended: AtomicBool,
 }
 
 impl QuickAccessStore {
@@ -70,6 +76,7 @@ impl QuickAccessStore {
 
     pub fn push_front(&self, entry: QuickAccessEntry) -> Vec<QuickAccessEntry> {
         self.visible.store(true, Ordering::SeqCst);
+        self.suspended.store(false, Ordering::SeqCst);
         let mut evicted = Vec::new();
         if let Ok(mut guard) = self.entries.write() {
             guard.insert(0, entry);
@@ -118,19 +125,21 @@ impl QuickAccessStore {
 
     pub fn hide_panel(&self) {
         self.visible.store(false, Ordering::SeqCst);
+        self.suspended.store(false, Ordering::SeqCst);
+    }
+
+    pub fn set_suspended(&self, suspended: bool) {
+        self.suspended.store(suspended, Ordering::SeqCst);
+    }
+
+    pub fn is_suspended(&self) -> bool {
+        self.suspended.load(Ordering::Relaxed)
     }
 
     pub fn has_visible_cards(&self) -> bool {
         self.visible.load(Ordering::Relaxed)
+            && !self.suspended.load(Ordering::Relaxed)
             && self.entries.read().map(|g| !g.is_empty()).unwrap_or(false)
-    }
-
-    pub fn is_scroll_bar_active(&self) -> bool {
-        self.scroll_bar_active.load(Ordering::Relaxed)
-    }
-
-    pub fn set_scroll_bar_active(&self, active: bool) -> bool {
-        self.scroll_bar_active.swap(active, Ordering::SeqCst)
     }
 }
 
@@ -147,7 +156,6 @@ pub fn collect_carousel_items(state: &AppState) -> Vec<QuickAccessItem> {
         if items.len() >= MAX_QUICK_ACCESS_ITEMS {
             break;
         }
-        // Skip duplicates of captures already held in memory for this session.
         let is_dup = items.iter().any(|existing| {
             existing.id == rec.id
                 || (existing.width == rec.width
@@ -178,6 +186,7 @@ fn show_quick_access_non_activating(
 ) {
     let _ = window.set_always_on_top(always_on_top);
     let handle = overlay_handle_for_window(window);
+    let _ = state.services.overlay.set_capture_excluded(&handle, true);
     let handled_natively = state
         .services
         .overlay
@@ -197,6 +206,7 @@ pub fn prewarm_quick_access_window(app: &AppHandle) {
     let state = app.state::<AppState>();
     let place = placement_from_state(&state);
     let handle = overlay_handle_for_window(&window);
+    let _ = state.services.overlay.set_capture_excluded(&handle, true);
     if let Err(err) = state.services.overlay.configure_floating_panel(
         &handle,
         place.corner,
@@ -216,10 +226,48 @@ pub fn prewarm_quick_access_window(app: &AppHandle) {
     );
 }
 
-/// Show or hide a compact non-focus-stealing countdown badge inside the corner panel.
-pub fn set_countdown(app: &AppHandle, remaining: Option<u32>) {
+/// Temporarily hide Quick Access while a capture overlay, scrolling capture, or
+/// screen recording is active so it never distracts or lingers on screen.
+pub fn suspend_for_activity(app: &AppHandle) {
     let state = app.state::<AppState>();
-    let has_card = state.quick_access.has_visible_cards();
+    state.quick_access.set_suspended(true);
+
+    let (tx, rx) = std::sync::mpsc::sync_channel::<()>(1);
+    let app_handle = app.clone();
+    if app
+        .run_on_main_thread(move || {
+            if let Some(window) = app_handle.get_webview_window("quick-access") {
+                let state = app_handle.state::<AppState>();
+                let handle = overlay_handle_for_window(&window);
+                let _ = state.services.overlay.hide_overlay(&handle);
+                let _ = window.hide();
+            }
+            let _ = tx.send(());
+        })
+        .is_ok()
+    {
+        let _ = rx.recv_timeout(Duration::from_millis(120));
+    }
+}
+
+/// Restore Quick Access after an aborted capture/scroll or completed recording
+/// (only if the user previously had an open Quick Access card).
+pub fn resume_after_activity(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    state.quick_access.set_suspended(false);
+    if state.quick_access.has_visible_cards() {
+        sync_quick_access_window(app);
+    }
+}
+
+/// Show or hide a compact non-focus-stealing countdown badge anchored to the
+/// target capture selection (or top-center of the target display for fullscreen).
+pub fn set_countdown(
+    app: &AppHandle,
+    remaining: Option<u32>,
+    anchor: Option<(DisplayFrameMeta, Option<NormalizedRect>)>,
+) {
+    let state = app.state::<AppState>();
     let place = placement_from_state(&state);
     let app_handle = app.clone();
 
@@ -231,96 +279,61 @@ pub fn set_countdown(app: &AppHandle, remaining: Option<u32>) {
         let _ = window.emit("kaptu://countdown", remaining);
 
         if remaining.is_some() {
-            let height = if has_card {
-                QUICK_ACCESS_CARD_HEIGHT + 58.0
-            } else {
-                72.0
-            };
-            let _ = window.set_size(Size::Logical(LogicalSize::new(QUICK_ACCESS_WIDTH, height)));
+            let _ = window.set_size(Size::Logical(LogicalSize::new(
+                COUNTDOWN_WIDTH,
+                COUNTDOWN_HEIGHT,
+            )));
+            #[cfg(not(target_os = "linux"))]
+            {
+                if let Some((display, maybe_sel)) = &anchor {
+                    let (cx, cy) = if let Some(sel) = *maybe_sel {
+                        compute_floating_bar_position(
+                            display,
+                            sel,
+                            COUNTDOWN_WIDTH,
+                            COUNTDOWN_HEIGHT,
+                        )
+                    } else {
+                        (
+                            display.logical_x + (display.logical_width - COUNTDOWN_WIDTH) * 0.5,
+                            display.logical_y + 42.0,
+                        )
+                    };
+                    let _ = window.set_position(Position::Logical(LogicalPosition::new(cx, cy)));
+                } else {
+                    position_corner_window(
+                        &window,
+                        place.corner,
+                        COUNTDOWN_WIDTH,
+                        COUNTDOWN_HEIGHT,
+                        f64::from(place.margin_x),
+                        f64::from(place.margin_y),
+                    );
+                }
+            }
+            #[cfg(target_os = "linux")]
+            {
+                let _ = &anchor;
+            }
+            show_quick_access_non_activating(&window, &state, true);
+        } else if !state.quick_access.has_visible_cards() {
+            let handle = overlay_handle_for_window(&window);
+            let _ = state.services.overlay.hide_overlay(&handle);
+            let _ = window.hide();
+        } else {
+            let _ = window.set_size(Size::Logical(LogicalSize::new(
+                QUICK_ACCESS_WIDTH,
+                QUICK_ACCESS_CARD_HEIGHT,
+            )));
             position_corner_window(
                 &window,
                 place.corner,
                 QUICK_ACCESS_WIDTH,
-                height,
+                QUICK_ACCESS_CARD_HEIGHT,
                 f64::from(place.margin_x),
                 f64::from(place.margin_y),
             );
             show_quick_access_non_activating(&window, &state, place.always_on_top);
-        } else if !has_card {
-            let _ = window.hide();
-        } else {
-            let _ = window.set_size(Size::Logical(LogicalSize::new(
-                QUICK_ACCESS_WIDTH,
-                QUICK_ACCESS_CARD_HEIGHT,
-            )));
-            position_corner_window(
-                &window,
-                place.corner,
-                QUICK_ACCESS_WIDTH,
-                QUICK_ACCESS_CARD_HEIGHT,
-                f64::from(place.margin_x),
-                f64::from(place.margin_y),
-            );
-        }
-    });
-}
-
-/// Show, update, or hide the live Scrolling Capture control bar inside the corner floating panel.
-///
-/// Only resizes/presents the native window on state transitions (`hidden <-> active`) and uses
-/// non-activating presentation on macOS so scrolling inside the target app is NEVER interrupted.
-pub fn set_scroll_progress(app: &AppHandle, progress: Option<ScrollProgress>) {
-    let state = app.state::<AppState>();
-    let is_active = progress.is_some();
-    let was_active = state.quick_access.set_scroll_bar_active(is_active);
-    let has_card = state.quick_access.has_visible_cards();
-    let place = placement_from_state(&state);
-    let app_handle = app.clone();
-
-    let _ = app.run_on_main_thread(move || {
-        let Some(window) = app_handle.get_webview_window("quick-access") else {
-            return;
-        };
-        let state = app_handle.state::<AppState>();
-        let _ = window.emit("kaptu://scroll-progress", &progress);
-
-        // Steady-state frame progress update: emit event only, never touch NSWindow geometry/focus!
-        if is_active && was_active {
-            return;
-        }
-
-        if is_active {
-            let width = QUICK_ACCESS_WIDTH;
-            let height = if has_card {
-                QUICK_ACCESS_CARD_HEIGHT + 96.0
-            } else {
-                96.0
-            };
-            let _ = window.set_size(Size::Logical(LogicalSize::new(width, height)));
-            position_corner_window(
-                &window,
-                place.corner,
-                width,
-                height,
-                f64::from(place.margin_x),
-                f64::from(place.margin_y),
-            );
-            show_quick_access_non_activating(&window, &state, true);
-        } else if !has_card {
-            let _ = window.hide();
-        } else {
-            let _ = window.set_size(Size::Logical(LogicalSize::new(
-                QUICK_ACCESS_WIDTH,
-                QUICK_ACCESS_CARD_HEIGHT,
-            )));
-            position_corner_window(
-                &window,
-                place.corner,
-                QUICK_ACCESS_WIDTH,
-                QUICK_ACCESS_CARD_HEIGHT,
-                f64::from(place.margin_x),
-                f64::from(place.margin_y),
-            );
         }
     });
 }
@@ -328,8 +341,7 @@ pub fn set_scroll_progress(app: &AppHandle, progress: Option<ScrollProgress>) {
 fn sync_quick_access_window(app: &AppHandle) {
     let state = app.state::<AppState>();
     let items = collect_carousel_items(&state);
-    let has_card = !items.is_empty();
-    let scroll_active = state.quick_access.is_scroll_bar_active();
+    let has_card = !items.is_empty() && !state.quick_access.is_suspended();
     let place = placement_from_state(&state);
     let app_handle = app.clone();
 
@@ -340,24 +352,22 @@ fn sync_quick_access_window(app: &AppHandle) {
         let state = app_handle.state::<AppState>();
         let _ = window.emit("kaptu://quick-access-updated", &items);
 
-        if !has_card && !scroll_active {
+        if !has_card {
+            let handle = overlay_handle_for_window(&window);
+            let _ = state.services.overlay.hide_overlay(&handle);
             let _ = window.hide();
             return;
         }
 
-        let height = if has_card && scroll_active {
-            QUICK_ACCESS_CARD_HEIGHT + 96.0
-        } else if has_card {
-            QUICK_ACCESS_CARD_HEIGHT
-        } else {
-            96.0
-        };
-        let _ = window.set_size(Size::Logical(LogicalSize::new(QUICK_ACCESS_WIDTH, height)));
+        let _ = window.set_size(Size::Logical(LogicalSize::new(
+            QUICK_ACCESS_WIDTH,
+            QUICK_ACCESS_CARD_HEIGHT,
+        )));
         position_corner_window(
             &window,
             place.corner,
             QUICK_ACCESS_WIDTH,
-            height,
+            QUICK_ACCESS_CARD_HEIGHT,
             f64::from(place.margin_x),
             f64::from(place.margin_y),
         );

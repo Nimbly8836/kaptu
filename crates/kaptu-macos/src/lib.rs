@@ -11,12 +11,12 @@ use std::sync::Arc;
 
 pub use input::MacOsEventTapMonitor;
 
-#[cfg(target_os = "macos")]
-use kaptu_core::ScreenCorner;
 use kaptu_core::{
     CaptureBackend, CapturedFrame, ClipboardBackend, DisplayFrameMeta, KaptuError, OcrBackend,
     OcrResult, OverlayHandle, OverlaySurface, PlatformServices, Result, WindowInfo, WindowLocator,
 };
+#[cfg(target_os = "macos")]
+use kaptu_core::{LogicalPoint, ScreenCorner};
 
 #[derive(Debug, Default)]
 pub struct MacOsCaptureBackend;
@@ -143,14 +143,20 @@ pub struct MacOsWindowLocator;
 fn is_ignored_macos_window(app_name: &str, title: &str) -> bool {
     const IGNORED_APPS: &[&str] = &[
         "Dock",
+        "Dock Extra",
         "Window Server",
+        "WindowManager",
         "Wallpaper",
         "Control Center",
         "SystemUIServer",
         "Notification Center",
+        "NotificationCenter",
         "Spotlight",
         "TextInputMenuAgent",
+        "CursorUIViewService",
         "AutoFill",
+        "ScreenCapture",
+        "loginwindow",
         "Kaptu",
         "kaptu",
     ];
@@ -162,23 +168,74 @@ fn is_ignored_macos_window(app_name: &str, title: &str) -> bool {
     }
     matches!(
         title,
-        "Kaptu" | "Kaptu Overlay" | "Kaptu Quick Access" | "Kaptu Gallery"
+        "Kaptu"
+            | "Kaptu Overlay"
+            | "Kaptu Quick Access"
+            | "Kaptu Gallery"
+            | "Kaptu Input HUD"
+            | "Kaptu Recording"
+            | "Kaptu Scrolling"
+            | "Kaptu Editor"
+            | "Kaptu Pin"
     )
 }
 
 #[cfg(target_os = "macos")]
+fn macos_cursor_position() -> Option<LogicalPoint> {
+    use std::ffi::c_void;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct CGPoint {
+        x: f64,
+        y: f64,
+    }
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGEventCreate(source: *const c_void) -> *mut c_void;
+        fn CGEventGetLocation(event: *mut c_void) -> CGPoint;
+    }
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFRelease(cf: *mut c_void);
+    }
+
+    // SAFETY: Creating a null-source CoreGraphics event queries the current global pointer
+    // location in top-left logical display coordinates, matching `xcap::Monitor`.
+    unsafe {
+        let ev = CGEventCreate(std::ptr::null());
+        if ev.is_null() {
+            return None;
+        }
+        let pt = CGEventGetLocation(ev);
+        CFRelease(ev);
+        if pt.x.is_finite() && pt.y.is_finite() {
+            Some(LogicalPoint { x: pt.x, y: pt.y })
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
 impl WindowLocator for MacOsWindowLocator {
+    fn cursor_position(&self) -> Option<LogicalPoint> {
+        macos_cursor_position()
+    }
+
     fn list_visible_windows(&self) -> Result<Vec<WindowInfo>> {
         let raw_windows =
             xcap::Window::all().map_err(|e| KaptuError::WindowLocator(e.to_string()))?;
         let mut out = Vec::new();
-        for win in raw_windows {
+        for (idx, win) in raw_windows.into_iter().enumerate() {
             if win.is_minimized().unwrap_or(false) {
                 continue;
             }
             let width = win.width().unwrap_or(0) as f64;
             let height = win.height().unwrap_or(0) as f64;
-            if width <= 20.0 || height <= 20.0 {
+            if width < 32.0 || height < 32.0 {
                 continue;
             }
             let title = win.title().unwrap_or_default();
@@ -193,16 +250,22 @@ impl WindowLocator for MacOsWindowLocator {
                 .and_then(|m| m.id().ok())
                 .map(|id| id.to_string());
 
-            // Skip untitled invisible desktop backdrop windows covering an entire display.
-            if title.is_empty()
-                && let Some(mon) = &monitor
-            {
+            // Skip desktop backdrop windows (untitled or Finder Desktop) covering an entire display.
+            let is_desktop_backdrop = title.is_empty()
+                || (app_id.eq_ignore_ascii_case("Finder")
+                    && matches!(title.as_str(), "Desktop" | "桌面"));
+            if is_desktop_backdrop && let Some(mon) = &monitor {
                 let mw = mon.width().unwrap_or(0) as f64;
                 let mh = mon.height().unwrap_or(0) as f64;
-                if mw > 0.0 && mh > 0.0 && width >= mw * 0.98 && height >= mh * 0.98 {
+                if mw > 0.0 && mh > 0.0 && width >= mw * 0.96 && height >= mh * 0.96 {
                     continue;
                 }
             }
+
+            // Preserve CoreGraphics front-to-back stacking order within the same window layer.
+            let layer = win.z().unwrap_or(0).clamp(-1000, 1000);
+            let stack_tiebreak = 10_000i32.saturating_sub(idx as i32);
+            let z_order = layer * 100_000 + stack_tiebreak;
 
             out.push(WindowInfo {
                 id: win.id().unwrap_or(0).to_string(),
@@ -215,7 +278,7 @@ impl WindowLocator for MacOsWindowLocator {
                     height,
                 },
                 display_id,
-                z_order: win.z().unwrap_or(0),
+                z_order,
                 is_focused: win.is_focused().unwrap_or(false),
             });
         }
@@ -378,6 +441,18 @@ impl OverlaySurface for MacOsOverlaySurface {
         // WITHOUT activating Kaptu or stealing keyboard/trackpad-scroll focus!
         win.orderFrontRegardless();
         Ok(true)
+    }
+
+    fn set_capture_excluded(&self, handle: &OverlayHandle, excluded: bool) -> Result<()> {
+        use objc2_app_kit::NSWindowSharingType;
+
+        let win = Self::ns_window(handle)?;
+        win.setSharingType(if excluded {
+            NSWindowSharingType::None
+        } else {
+            NSWindowSharingType::ReadOnly
+        });
+        Ok(())
     }
 }
 

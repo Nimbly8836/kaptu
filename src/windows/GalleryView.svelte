@@ -498,6 +498,7 @@
     <!-- Main Content: 3×3 Grid OR Quick Lightbox Preview -->
     <div class="relative flex-1 overflow-hidden p-4">
       {#if previewRecord}
+        {@const isTallPreview = previewRecord.height / Math.max(1, previewRecord.width) > 2.0}
         <!-- Zoomable Lightbox Preview -->
         <div
           transition:fade={{ duration: 120 }}
@@ -573,7 +574,12 @@
             bind:this={previewStageEl}
             role="application"
             aria-label="Zoomable screenshot preview — scroll to zoom, drag to pan, double-click to toggle 200%"
-            onwheel={handlePreviewWheel}
+            onwheel={(e) => {
+              if (isTallPreview && previewZoom <= 1.01 && !e.ctrlKey && !e.metaKey) {
+                return;
+              }
+              handlePreviewWheel(e);
+            }}
             onpointerdown={handlePreviewPointerDown}
             onpointermove={handlePreviewPointerMove}
             onpointerup={handlePreviewPointerUp}
@@ -584,18 +590,24 @@
                 setZoomClamped(2);
               }
             }}
-            class="kaptu-checker relative flex flex-1 items-center justify-center overflow-hidden rounded-[var(--kaptu-radius-md)] border border-[var(--kaptu-border-subtle)] p-4 {previewZoom > 1
+            class="kaptu-checker relative flex flex-1 rounded-[var(--kaptu-radius-md)] border border-[var(--kaptu-border-subtle)] p-4 {isTallPreview && previewZoom <= 1.01
+              ? 'items-start justify-center overflow-y-auto overflow-x-hidden'
+              : 'items-center justify-center overflow-hidden'} {previewZoom > 1
               ? previewPanning
                 ? 'cursor-grabbing'
                 : 'cursor-grab'
-              : 'cursor-zoom-in'}"
+              : isTallPreview
+                ? 'cursor-ns-resize'
+                : 'cursor-zoom-in'}"
           >
             <img
               src={frameUrl(previewRecord.frame_key)}
               alt="Full capture preview"
               draggable="false"
               style="transform: translate3d({previewPan.x}px, {previewPan.y}px, 0) scale({previewZoom});"
-              class="pointer-events-none max-h-full max-w-full rounded-[6px] object-contain shadow-2xl transition-transform {previewPanning ? 'duration-0' : 'duration-100'}"
+              class="pointer-events-none rounded-[6px] shadow-2xl transition-transform {isTallPreview && previewZoom <= 1.01
+                ? 'h-auto w-full max-w-[780px]'
+                : 'max-h-full max-w-full object-contain'} {previewPanning ? 'duration-0' : 'duration-100'}"
             />
 
             {#if focusedIndex > 0}

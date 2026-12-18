@@ -3,7 +3,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use kaptu_core::{KaptuError, NormalizedRect, Result, WindowInfo, WindowLocator};
+use kaptu_core::{KaptuError, LogicalPoint, NormalizedRect, Result, WindowInfo, WindowLocator};
 use serde::Deserialize;
 
 /// Hyprland IPC socket window geometry locator (`j/monitors`, `j/clients`).
@@ -47,6 +47,21 @@ struct HyprClient {
     title: String,
     #[serde(rename = "focusHistoryID", default)]
     focus_history_id: i32,
+}
+
+#[derive(Debug, Deserialize)]
+struct HyprCursorPos {
+    x: f64,
+    y: f64,
+}
+
+pub fn parse_hyprland_cursor_pos(json: &str) -> Option<LogicalPoint> {
+    let pos: HyprCursorPos = serde_json::from_str(json).ok()?;
+    if pos.x.is_finite() && pos.y.is_finite() {
+        Some(LogicalPoint { x: pos.x, y: pos.y })
+    } else {
+        None
+    }
 }
 
 /// Resolve the active Hyprland control socket path (`.socket.sock`).
@@ -150,8 +165,10 @@ pub fn parse_hyprland_windows(monitors_json: &str, clients_json: &str) -> Result
         .filter(|client| {
             client.mapped
                 && !client.hidden
-                && client.size[0] > 0.0
-                && client.size[1] > 0.0
+                && client.size[0] >= 24.0
+                && client.size[1] >= 24.0
+                && !client.class.eq_ignore_ascii_case("kaptu")
+                && !client.class.eq_ignore_ascii_case("app.kaptu.desktop")
                 && visible_workspaces.contains(&client.workspace.id)
         })
         .map(|client| {
@@ -188,6 +205,12 @@ impl WindowLocator for HyprlandWindowLocator {
         let monitors_json = query_hyprland_socket(&socket, "j/monitors")?;
         let clients_json = query_hyprland_socket(&socket, "j/clients")?;
         parse_hyprland_windows(&monitors_json, &clients_json)
+    }
+
+    fn cursor_position(&self) -> Option<LogicalPoint> {
+        let socket = resolve_hyprland_socket().ok()?;
+        let raw = query_hyprland_socket(&socket, "j/cursorpos").ok()?;
+        parse_hyprland_cursor_pos(&raw)
     }
 }
 
@@ -305,6 +328,18 @@ mod tests {
                 y: 48.0,
                 width: 1888.0,
                 height: 1016.0,
+            }
+        );
+    }
+
+    #[test]
+    fn parses_hyprland_cursor_position_json() {
+        let pt = parse_hyprland_cursor_pos(r#"{"x": 2140, "y": 512}"#).unwrap();
+        assert_eq!(
+            pt,
+            LogicalPoint {
+                x: 2140.0,
+                y: 512.0
             }
         );
     }

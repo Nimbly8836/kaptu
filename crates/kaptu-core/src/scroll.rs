@@ -4,6 +4,10 @@ use crate::{KaptuError, Result};
 /// Default maximum vertical height (in physical pixels) to keep memory bounded during long scrolls.
 pub const DEFAULT_MAX_SCROLL_HEIGHT: u32 = 24_000;
 
+/// Number of horizontal RGB samples stored per row in the fast cache-hot fingerprint.
+const SIG_SAMPLES: usize = 64;
+const SIG_STRIDE: usize = SIG_SAMPLES * 3;
+
 /// Outcome of attempting to stitch a newly captured scrolling frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScrollStitchOutcome {
@@ -17,11 +21,80 @@ pub enum ScrollStitchOutcome {
     MaxHeightReached { total_height: u32 },
 }
 
+fn build_row_fingerprints(width: usize, height: usize, rgba: &[u8]) -> (Vec<u8>, Vec<u32>) {
+    let stride = width * 4;
+    // Ignore outer 10% left/right edges so vertical scrollbars & floating corner badges never skew matches.
+    let x_start = width / 10;
+    let x_end = (width * 9) / 10;
+    let span = x_end.saturating_sub(x_start).max(1);
+
+    let mut xs = [0usize; SIG_SAMPLES];
+    for (i, slot) in xs.iter_mut().enumerate() {
+        *slot = x_start + (i * span.saturating_sub(1)) / (SIG_SAMPLES - 1).max(1);
+    }
+
+    let mut sig = vec![0u8; height * SIG_STRIDE];
+    let mut energy = vec![0u32; height];
+
+    for (y, e_slot) in energy.iter_mut().enumerate().take(height) {
+        let row_off = y * stride;
+        let sig_off = y * SIG_STRIDE;
+        let mut row_e = 0u32;
+        let mut prev_r = 0u8;
+        let mut prev_g = 0u8;
+        let mut prev_b = 0u8;
+
+        for (i, &x) in xs.iter().enumerate() {
+            let idx = row_off + x * 4;
+            let r = rgba[idx];
+            let g = rgba[idx + 1];
+            let b = rgba[idx + 2];
+            let dst = sig_off + i * 3;
+            sig[dst] = r;
+            sig[dst + 1] = g;
+            sig[dst + 2] = b;
+            if i > 0 {
+                row_e += u32::from(r.abs_diff(prev_r))
+                    + u32::from(g.abs_diff(prev_g))
+                    + u32::from(b.abs_diff(prev_b));
+            }
+            prev_r = r;
+            prev_g = g;
+            prev_b = b;
+        }
+        *e_slot = row_e;
+    }
+
+    // Add vertical edge gradient so horizontal dividers/rules also count as textured features.
+    for (y, e_slot) in energy.iter_mut().enumerate().take(height).skip(1) {
+        let cur = y * SIG_STRIDE;
+        let above = (y - 1) * SIG_STRIDE;
+        let mut ve = 0u32;
+        for k in 0..SIG_STRIDE {
+            ve += u32::from(sig[cur + k].abs_diff(sig[above + k]));
+        }
+        *e_slot += ve / 2;
+    }
+
+    (sig, energy)
+}
+
+#[inline]
+fn sig_row_mad(sig_a: &[u8], y_a: usize, sig_b: &[u8], y_b: usize) -> f64 {
+    let off_a = y_a * SIG_STRIDE;
+    let off_b = y_b * SIG_STRIDE;
+    let mut sum = 0u32;
+    for k in 0..SIG_STRIDE {
+        sum += u32::from(sig_a[off_a + k].abs_diff(sig_b[off_b + k]));
+    }
+    f64::from(sum) / (SIG_STRIDE as f64)
+}
+
 /// Pure-Rust, OS-agnostic incremental vertical image stitcher for Scrolling Capture.
 ///
-/// Automatically detects and preserves static sticky headers/footers while using
-/// texture-aware template selection and full-overlap verification so webpages with
-/// large blank margins, Retina subpixel text, and sticky bars stitch cleanly.
+/// Uses global texture-weighted full-overlap matching across the entire scrolling band
+/// plus clean-seam selection so webpages with blank white margins, sticky headers/footers,
+/// Retina subpixel text, and fast trackpad scrolling stitch seamlessly without broken seams.
 pub struct ScrollStitcher {
     width: u32,
     frame_height: u32,
@@ -31,6 +104,9 @@ pub struct ScrollStitcher {
     canvas: Vec<u8>,
     /// Most recently accepted raw frame (`width * frame_height * 4` bytes).
     last_frame: Vec<u8>,
+    /// Cached row fingerprints & texture energy for `last_frame`.
+    last_sig: Vec<u8>,
+    last_energy: Vec<u32>,
     /// Number of trailing rows currently occupied by a sticky/unchanged footer at the bottom of `canvas`.
     sticky_footer_rows: u32,
     frames_stitched: usize,
@@ -48,6 +124,8 @@ impl ScrollStitcher {
                 first_rgba.len()
             )));
         }
+        let (last_sig, last_energy) =
+            build_row_fingerprints(width as usize, height as usize, &first_rgba);
         let last_frame = first_rgba.clone();
         Ok(Self {
             width,
@@ -56,6 +134,8 @@ impl ScrollStitcher {
             max_height: DEFAULT_MAX_SCROLL_HEIGHT,
             canvas: first_rgba,
             last_frame,
+            last_sig,
+            last_energy,
             sticky_footer_rows: 0,
             frames_stitched: 1,
         })
@@ -95,35 +175,20 @@ impl ScrollStitcher {
         let w = self.width as usize;
         let h = self.frame_height as usize;
         let stride = w * 4;
-        // Sample ~128 horizontal columns across the middle ~84% (ignoring scrollbars on edges).
-        let x_start = w / 12;
-        let x_end = (w * 11) / 12;
-        let sample_span = x_end.saturating_sub(x_start).max(1);
-        let step_x = (sample_span / 128).max(1);
+
+        let (next_sig, next_energy) = build_row_fingerprints(w, h, next_rgba);
 
         // 1. Identify which rows actually changed between `last_frame` and `next_rgba`.
         let mut changed_rows = vec![false; h];
         let mut changed_count = 0usize;
         for (y, changed) in changed_rows.iter_mut().enumerate() {
-            let row_off = y * stride;
-            let mut diff_sum = 0u64;
-            let mut samples = 0u64;
-            let mut x = x_start;
-            while x < x_end {
-                let idx = row_off + x * 4;
-                diff_sum += u64::from(self.last_frame[idx].abs_diff(next_rgba[idx]));
-                diff_sum += u64::from(self.last_frame[idx + 1].abs_diff(next_rgba[idx + 1]));
-                diff_sum += u64::from(self.last_frame[idx + 2].abs_diff(next_rgba[idx + 2]));
-                samples += 3;
-                x += step_x;
-            }
-            if samples > 0 && (diff_sum as f64 / samples as f64) > 2.2 {
+            if sig_row_mad(&self.last_sig, y, &next_sig, y) > 2.2 {
                 *changed = true;
                 changed_count += 1;
             }
         }
 
-        if changed_count < (h / 50).max(2) {
+        if changed_count < (h / 60).max(3) {
             return Ok(ScrollStitchOutcome::Unchanged);
         }
 
@@ -136,202 +201,155 @@ impl ScrollStitcher {
             .unwrap_or(h);
 
         let band_h = scroll_bottom.saturating_sub(scroll_top);
-        if band_h < 20 {
+        let min_overlap = (band_h / 6).clamp(18, 80);
+        let max_dy = band_h.saturating_sub(min_overlap);
+        if band_h < 24 || max_dy < 3 {
             return Ok(ScrollStitchOutcome::NoOverlap);
         }
 
-        // 3. Compute horizontal texture energy per row in `last_frame` so we anchor the
-        //    template strip on visually rich content (text/UI/images) rather than blank margins.
-        let mut row_energy = vec![0u64; h];
-        for (y, slot) in row_energy
-            .iter_mut()
-            .enumerate()
-            .take(scroll_bottom)
-            .skip(scroll_top)
-        {
-            let row_off = y * stride;
-            let mut energy = 0u64;
-            let mut x = x_start + step_x;
-            while x < x_end {
-                let cur = row_off + x * 4;
-                let prev = row_off + (x - step_x) * 4;
-                energy += u64::from(self.last_frame[cur].abs_diff(self.last_frame[prev]));
-                energy += u64::from(self.last_frame[cur + 1].abs_diff(self.last_frame[prev + 1]));
-                energy += u64::from(self.last_frame[cur + 2].abs_diff(self.last_frame[prev + 2]));
-                x += step_x;
+        // Determine a texture threshold so blank/solid background rows cannot mask misaligned text!
+        let mut max_e = 0u32;
+        for &e in &self.last_energy[scroll_top..scroll_bottom] {
+            if e > max_e {
+                max_e = e;
             }
-            // Also include vertical gradient so horizontal rules/bars count as features.
-            if y > scroll_top {
-                let above_off = (y - 1) * stride;
-                let mut vx = x_start;
-                while vx < x_end {
-                    let cur = row_off + vx * 4;
-                    let abv = above_off + vx * 4;
-                    energy += u64::from(self.last_frame[cur].abs_diff(self.last_frame[abv]));
-                    energy +=
-                        u64::from(self.last_frame[cur + 1].abs_diff(self.last_frame[abv + 1]));
-                    energy +=
-                        u64::from(self.last_frame[cur + 2].abs_diff(self.last_frame[abv + 2]));
-                    vx += step_x;
-                }
-            }
-            *slot = energy;
         }
+        let tex_threshold = (max_e / 12).max(240);
 
-        let strip_h = (band_h / 4).clamp(16, 96).min(band_h.saturating_sub(8));
-        let margin = 2usize.min(band_h.saturating_sub(strip_h) / 2);
-        let max_ty = scroll_bottom.saturating_sub(strip_h + margin);
-        // Prefer lower 65% of scrolling band so we support large downward scroll displacements.
-        let min_ty = (scroll_top + band_h / 3).min(max_ty);
-
-        let mut template_y = max_ty;
-        let mut best_energy = 0u64;
-        let ty_step = (strip_h / 4).clamp(1, 8);
-        let mut cand_ty = max_ty;
-        loop {
-            let energy: u64 = row_energy[cand_ty..cand_ty + strip_h].iter().sum();
-            // Slight bias toward lower `cand_ty` (larger max_dy) when energy is comparable.
-            if energy > best_energy + best_energy / 8 || best_energy == 0 {
-                best_energy = energy;
-                template_y = cand_ty;
-            }
-            if cand_ty <= min_ty {
-                break;
-            }
-            cand_ty = cand_ty.saturating_sub(ty_step).max(min_ty);
-        }
-
-        let max_dy = template_y.saturating_sub(scroll_top);
-        if max_dy < 2 {
-            return Ok(ScrollStitchOutcome::NoOverlap);
-        }
-
-        let row_mad = |prev_y: usize, next_y: usize| -> f64 {
-            let prev_off = prev_y * stride;
-            let next_off = next_y * stride;
-            let mut sum = 0u64;
-            let mut count = 0u64;
-            let mut x = x_start;
-            while x < x_end {
-                let pi = prev_off + x * 4;
-                let ni = next_off + x * 4;
-                sum += u64::from(self.last_frame[pi].abs_diff(next_rgba[ni]));
-                sum += u64::from(self.last_frame[pi + 1].abs_diff(next_rgba[ni + 1]));
-                sum += u64::from(self.last_frame[pi + 2].abs_diff(next_rgba[ni + 2]));
-                count += 3;
-                x += step_x;
-            }
-            if count == 0 {
-                255.0
-            } else {
-                sum as f64 / count as f64
-            }
-        };
-
-        let strip_step_y = if strip_h >= 48 {
-            3
-        } else if strip_h >= 24 {
-            2
-        } else {
-            1
-        };
-
-        let score_strip = |dy: usize, coarse: bool| -> f64 {
-            let sy_step = if coarse { strip_step_y } else { 1 };
-            let mut sum = 0.0f64;
-            let mut rows = 0usize;
-            let mut r = 0;
-            while r < strip_h {
-                sum += row_mad(template_y + r, template_y - dy + r);
-                rows += 1;
-                r += sy_step;
-            }
-            if rows == 0 { 255.0 } else { sum / rows as f64 }
-        };
-
-        // Full-overlap verification across up to 24 evenly distributed rows of the entire
-        // scrolling overlap `[scroll_top + dy .. scroll_bottom]`.
-        let score_full_overlap = |dy: usize| -> f64 {
+        // Score a candidate downward displacement `dy` across the ENTIRE overlapping scrolling band
+        // `[scroll_top + dy .. scroll_bottom]`, returning `(combined_score, full_mad, textured_mad)`.
+        let score_overlap_sig = |dy: usize, max_samples: usize| -> (f64, f64, f64) {
             let overlap_h = scroll_bottom.saturating_sub(scroll_top + dy);
-            if overlap_h < 6 {
-                return 255.0;
+            if overlap_h < 8 {
+                return (255.0, 255.0, 255.0);
             }
-            let sample_rows = 24usize.min(overlap_h);
-            let mut sum = 0.0f64;
-            for i in 0..sample_rows {
-                let prev_y = scroll_top
-                    + dy
-                    + (i * overlap_h.saturating_sub(1)) / sample_rows.saturating_sub(1).max(1);
+            let step = (overlap_h / max_samples).max(1);
+            let mut full_sum = 0.0f64;
+            let mut full_cnt = 0usize;
+            let mut tex_sum = 0.0f64;
+            let mut tex_cnt = 0usize;
+
+            let mut prev_y = scroll_top + dy;
+            while prev_y < scroll_bottom {
                 let next_y = prev_y - dy;
-                sum += row_mad(prev_y, next_y);
+                let mad = sig_row_mad(&self.last_sig, prev_y, &next_sig, next_y);
+                full_sum += mad;
+                full_cnt += 1;
+                if self.last_energy[prev_y] >= tex_threshold || next_energy[next_y] >= tex_threshold
+                {
+                    tex_sum += mad;
+                    tex_cnt += 1;
+                }
+                prev_y += step;
             }
-            sum / sample_rows as f64
+
+            let full_mad = if full_cnt > 0 {
+                full_sum / full_cnt as f64
+            } else {
+                255.0
+            };
+            let tex_mad = if tex_cnt >= 3 {
+                tex_sum / tex_cnt as f64
+            } else {
+                full_mad
+            };
+            // Heavily weight textured rows so blank margins can NEVER fool the matcher.
+            let combined = tex_mad * 0.72 + full_mad * 0.28;
+            (combined, full_mad, tex_mad)
         };
 
-        // 4. Coarse search collecting up to 4 distinct local minima (handles repeating lists/rows).
-        let dy_step = if max_dy > 480 {
+        // 3. Global coarse search across ALL valid downward displacements `3..=max_dy`.
+        let dy_step = if max_dy > 640 {
             4
-        } else if max_dy > 160 {
+        } else if max_dy > 200 {
             2
         } else {
             1
         };
-        let mut top_candidates: Vec<(usize, f64)> = Vec::with_capacity(5);
-        let min_sep = (strip_h / 2).max(8);
+        let min_sep = (band_h / 16).clamp(8, 28);
+        let mut candidates: Vec<(usize, f64)> = Vec::with_capacity(7);
 
-        let mut dy = 2usize;
+        let mut dy = 3usize;
         while dy <= max_dy {
-            let mad = score_strip(dy, true);
-            if let Some(existing) = top_candidates
+            let (score, _, _) = score_overlap_sig(dy, 36);
+            if let Some(existing) = candidates
                 .iter_mut()
                 .find(|(c_dy, _)| c_dy.abs_diff(dy) < min_sep)
             {
-                if mad < existing.1 {
-                    *existing = (dy, mad);
+                if score < existing.1 {
+                    *existing = (dy, score);
                 }
             } else {
-                top_candidates.push((dy, mad));
-                top_candidates.sort_by(|a, b| a.1.total_cmp(&b.1));
-                if top_candidates.len() > 4 {
-                    top_candidates.pop();
+                candidates.push((dy, score));
+                candidates.sort_by(|a, b| a.1.total_cmp(&b.1));
+                if candidates.len() > 6 {
+                    candidates.pop();
                 }
             }
             dy += dy_step;
         }
 
-        // 5. Refine each candidate pixel-by-pixel and verify across the FULL overlap band.
+        // 4. Fine 1px refinement & dense verification across top candidates.
         let mut best_dy = 0usize;
+        let mut best_score = f64::MAX;
         let mut best_full_mad = f64::MAX;
-        for (cand_dy, _) in top_candidates {
-            let refine_lo = cand_dy.saturating_sub(dy_step + 1).max(2);
-            let refine_hi = (cand_dy + dy_step + 1).min(max_dy);
-            let mut local_best_dy = cand_dy;
-            let mut local_best_strip = f64::MAX;
-            for test_dy in refine_lo..=refine_hi {
-                let m = score_strip(test_dy, false);
-                if m < local_best_strip {
-                    local_best_strip = m;
-                    local_best_dy = test_dy;
+        let mut best_tex_mad = f64::MAX;
+
+        for (cand_dy, _) in candidates {
+            let lo = cand_dy.saturating_sub(dy_step + 1).max(3);
+            let hi = (cand_dy + dy_step + 1).min(max_dy);
+            for test_dy in lo..=hi {
+                let (score, full_mad, tex_mad) = score_overlap_sig(test_dy, 96);
+                if score < best_score {
+                    best_score = score;
+                    best_dy = test_dy;
+                    best_full_mad = full_mad;
+                    best_tex_mad = tex_mad;
                 }
-            }
-            let full_mad = score_full_overlap(local_best_dy);
-            if full_mad < best_full_mad {
-                best_full_mad = full_mad;
-                best_dy = local_best_dy;
             }
         }
 
-        // Reject low-confidence matches (e.g. user jumped pages or scrolled too fast).
-        // Threshold 18.0 tolerates macOS Retina subpixel font AA while rejecting mismatches.
-        if best_full_mad > 18.0 || best_dy < 2 {
+        // Strict verification on BOTH full overlap AND textured (text/UI) rows eliminates
+        // misaligned/broken seams on real webpages while tolerating macOS Retina subpixel AA.
+        if best_dy < 3 || best_full_mad > 11.0 || best_tex_mad > 14.0 {
             return Ok(ScrollStitchOutcome::NoOverlap);
         }
 
-        // 6. Append newly revealed rows seamlessly without duplicating sticky footers OR
-        //    dropping rows when a blank bottom margin scrolls into real content.
+        // 5. Find the cleanest seam row near `overlap_end` so transient bottom-edge artifacts
+        //    (e.g. fading scrollbars or hover glow) never create visible horizontal cuts.
         let footer_rows = h.saturating_sub(scroll_bottom);
         let prev_footer = self.sticky_footer_rows as usize;
-        let overlap_end = scroll_bottom.min(h.saturating_sub(prev_footer));
+        let mut overlap_end = scroll_bottom.min(h.saturating_sub(prev_footer));
+
+        let seam_search = (overlap_end.saturating_sub(scroll_top + best_dy) / 3).min(24);
+        if seam_search > 0 && overlap_end > best_dy {
+            let base_err = sig_row_mad(
+                &self.last_sig,
+                overlap_end - 1,
+                &next_sig,
+                overlap_end - 1 - best_dy,
+            );
+            if base_err > 10.0 {
+                let mut clean_end = overlap_end;
+                let mut clean_err = base_err;
+                for back in 1..=seam_search {
+                    let y = overlap_end - 1 - back;
+                    if y < scroll_top + best_dy {
+                        break;
+                    }
+                    let err = sig_row_mad(&self.last_sig, y, &next_sig, y - best_dy);
+                    if err < clean_err {
+                        clean_err = err;
+                        clean_end = y + 1;
+                    }
+                    if err <= 4.0 {
+                        break;
+                    }
+                }
+                overlap_end = clean_end;
+            }
+        }
+
         let remove_tail_rows = h
             .saturating_sub(overlap_end)
             .min(self.total_height as usize);
@@ -370,6 +388,8 @@ impl ScrollStitcher {
         }
 
         self.last_frame.copy_from_slice(next_rgba);
+        self.last_sig = next_sig;
+        self.last_energy = next_energy;
         self.frames_stitched += 1;
 
         Ok(ScrollStitchOutcome::Appended {
@@ -581,5 +601,33 @@ mod tests {
             stitcher.raw_rgba(),
             &doc[0..(view_h + 118) as usize * stride]
         );
+    }
+
+    #[test]
+    fn rejects_unrelated_jump_instead_of_producing_broken_seam() {
+        let w = 200u32;
+        let view_h = 160u32;
+        let doc = make_synthetic_doc(w, 400);
+
+        let f0 = slice_viewport(&doc, w, 0, view_h, 0, 0);
+        // Completely unrelated second page (inverted channels & distinct horizontal pattern).
+        let mut f_unrelated = vec![0u8; f0.len()];
+        for y in 0..view_h as usize {
+            for x in 0..w as usize {
+                let idx = (y * w as usize + x) * 4;
+                f_unrelated[idx] = ((x * 17 + y * 5) % 255) as u8;
+                f_unrelated[idx + 1] = ((x * 9 + y * 23) % 255) as u8;
+                f_unrelated[idx + 2] =
+                    (255u32.saturating_sub((x as u32 * 3 + y as u32) % 255)) as u8;
+                f_unrelated[idx + 3] = 255;
+            }
+        }
+
+        let mut stitcher = ScrollStitcher::new(w, view_h, f0).unwrap();
+        assert_eq!(
+            stitcher.push_frame(&f_unrelated).unwrap(),
+            ScrollStitchOutcome::NoOverlap
+        );
+        assert_eq!(stitcher.total_height(), view_h);
     }
 }

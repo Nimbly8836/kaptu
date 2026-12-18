@@ -35,6 +35,7 @@ export class CanvasEngine {
   private sourceCtx: CanvasRenderingContext2D | null = null;
   private rafId: number | null = null;
   private dirty = true;
+  private hudExclusionRect: NormalizedRect | null = null;
 
   public selection: SelectionState = {
     rect: null,
@@ -128,6 +129,10 @@ export class CanvasEngine {
     if (this.selection.showLoupe === show) return;
     this.selection.showLoupe = show;
     this.invalidate();
+  }
+
+  setHudExclusionRect(rect: NormalizedRect | null): void {
+    this.hudExclusionRect = rect;
   }
 
   /** Sample the exact physical RGB & HEX color under a logical viewport point. */
@@ -312,6 +317,32 @@ export class CanvasEngine {
       }
       ctx.stroke();
       ctx.restore();
+
+      // Compact floating W × H badge anchored cleanly above top-left of selection
+      // (flips inside top-left when selection touches top screen edge).
+      if (sel.width >= 16 && sel.height >= 16) {
+        const label = `${Math.round(sel.width)} × ${Math.round(sel.height)}`;
+        ctx.save();
+        ctx.font = '600 11px "JetBrains Mono", ui-monospace, monospace';
+        const textW = ctx.measureText(label).width;
+        const pillW = Math.ceil(textW + 14);
+        const pillH = 22;
+        const px = Math.max(8, Math.min((this.canvas?.clientWidth || right) - pillW - 8, left));
+        const py = top >= pillH + 10 ? top - pillH - 6 : top + 8;
+
+        ctx.fillStyle = "rgba(15, 16, 21, 0.88)";
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.16)";
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.roundRect(px, py, pillW, pillH, 6);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = "#f5f6fa";
+        ctx.textBaseline = "middle";
+        ctx.fillText(label, px + 7, py + pillH * 0.5 + 0.5);
+        ctx.restore();
+      }
       return;
     }
 
@@ -362,9 +393,27 @@ export class CanvasEngine {
     let bx = cursor.x + offset;
     let by = cursor.y + offset;
     if (bx + boxW > width - 12) bx = cursor.x - boxW - offset;
-    if (by + boxH > height - 88) by = cursor.y - boxH - offset;
-    bx = Math.max(12, bx);
-    by = Math.max(12, by);
+    if (by + boxH > height - 16) by = cursor.y - boxH - offset;
+    bx = Math.max(12, Math.min(width - boxW - 12, bx));
+    by = Math.max(12, Math.min(height - boxH - 12, by));
+
+    // Avoid overlapping the active HUD toolbar when magnifier is visible.
+    const hud = this.hudExclusionRect;
+    if (
+      hud &&
+      bx < hud.x + hud.width + 6 &&
+      bx + boxW > hud.x - 6 &&
+      by < hud.y + hud.height + 6 &&
+      by + boxH > hud.y - 6
+    ) {
+      const aboveHud = hud.y - boxH - 10;
+      const belowHud = hud.y + hud.height + 10;
+      if (aboveHud >= 12) {
+        by = aboveHud;
+      } else if (belowHud + boxH <= height - 12) {
+        by = belowHud;
+      }
+    }
 
     const halfGrid = Math.floor(gridCells / 2);
     const srcX = sample.physX - halfGrid;

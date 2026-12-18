@@ -95,6 +95,7 @@ pub fn show_hud_layer(
     show_mouse_clicks: bool,
     border_rect: Option<NormalizedRect>,
     border_color: &str,
+    exclude_from_capture: bool,
 ) {
     let app_handle = app.clone();
     #[cfg(not(target_os = "linux"))]
@@ -136,6 +137,10 @@ pub fn show_hud_layer(
         if let Some(window) = win {
             let state = app_handle.state::<AppState>();
             let handle = overlay_handle_for_window(&window);
+            let _ = state
+                .services
+                .overlay
+                .set_capture_excluded(&handle, exclude_from_capture);
             let _ = window.set_ignore_cursor_events(true);
             let _ = window.emit("kaptu://input-hud-config", &payload);
 
@@ -189,21 +194,23 @@ pub fn hide_hud_layer(app: &AppHandle) {
     });
 }
 
-/// Compute a smart initial position for the freely draggable `record-bar`
-/// strictly OUTSIDE `selection` (below -> above -> top-center) so it doesn't cover the recording.
-fn compute_record_bar_position(
+/// Compute a smart initial position for a freely draggable floating pill (`record-bar`,
+/// `scroll-bar`, or `countdown`) strictly OUTSIDE `selection` (`below -> above -> top-center`).
+pub fn compute_floating_bar_position(
     display: &DisplayFrameMeta,
     selection: NormalizedRect,
+    bar_w: f64,
+    bar_h: f64,
 ) -> (f64, f64) {
     let margin = 18.0;
-    let center_x = selection.x + selection.width * 0.5 - RECORD_BAR_WIDTH * 0.5;
+    let center_x = selection.x + selection.width * 0.5 - bar_w * 0.5;
     let min_x = display.logical_x + margin;
-    let max_x = (display.logical_x + display.logical_width - RECORD_BAR_WIDTH - margin).max(min_x);
+    let max_x = (display.logical_x + display.logical_width - bar_w - margin).max(min_x);
     let x = center_x.clamp(min_x, max_x);
 
     let below_y = selection.y + selection.height + 16.0;
-    let max_y = display.logical_y + display.logical_height - RECORD_BAR_HEIGHT - 24.0;
-    let above_y = selection.y - RECORD_BAR_HEIGHT - 16.0;
+    let max_y = display.logical_y + display.logical_height - bar_h - 24.0;
+    let above_y = selection.y - bar_h - 16.0;
     let min_y = display.logical_y + 38.0;
 
     let y = if below_y <= max_y {
@@ -224,7 +231,8 @@ fn show_record_bar_window(
     progress: &RecordingProgress,
 ) {
     let app_handle = app.clone();
-    let (bar_x, bar_y) = compute_record_bar_position(display, selection);
+    let (bar_x, bar_y) =
+        compute_floating_bar_position(display, selection, RECORD_BAR_WIDTH, RECORD_BAR_HEIGHT);
     let progress_payload = progress.clone();
 
     let _ = app.run_on_main_thread(move || {
@@ -252,6 +260,7 @@ fn show_record_bar_window(
         if let Some(window) = win {
             let state = app_handle.state::<AppState>();
             let handle = overlay_handle_for_window(&window);
+            let _ = state.services.overlay.set_capture_excluded(&handle, true);
             // On macOS, NSStatusWindowLevel + Stationary prevents yabai from tiling the floating pill;
             // on Linux, Layer::Top anchors it neatly without Hyprland tiling.
             let _ = state.services.overlay.configure_floating_panel(
@@ -269,7 +278,14 @@ fn show_record_bar_window(
                 let _ = (bar_x, bar_y);
             }
             let _ = window.emit("kaptu://recording-progress", &progress_payload);
-            let _ = window.show();
+            let handled = state
+                .services
+                .overlay
+                .show_passive_overlay(&handle, None, false)
+                .unwrap_or(false);
+            if !handled {
+                let _ = window.show();
+            }
         }
     });
 }
@@ -328,6 +344,7 @@ pub fn start_recording(app: &AppHandle, spec: RecordingSpec) -> Result<Recording
             .frames
             .remove(&prev.session.session_id.to_string());
     }
+    crate::quick_access::suspend_for_activity(app);
     crate::capture_flow::hide_overlay_window_sync(app);
     std::thread::sleep(Duration::from_millis(120));
 
@@ -359,6 +376,7 @@ pub fn start_recording(app: &AppHandle, spec: RecordingSpec) -> Result<Recording
     let mut hud_hint: Option<String> = None;
 
     // Single yabai/Hyprland-safe click-through overlay renders the dashed border + keystrokes + clicks.
+    // Exclude from capture only when neither keystrokes nor clicks are requested.
     show_hud_layer(
         app,
         &target,
@@ -366,6 +384,7 @@ pub fn start_recording(app: &AppHandle, spec: RecordingSpec) -> Result<Recording
         spec.show_mouse_clicks,
         Some(spec.selection),
         "#f43f5e",
+        !spec.show_keystrokes && !spec.show_mouse_clicks,
     );
 
     let input_guard = if spec.show_keystrokes || spec.show_mouse_clicks {
@@ -839,13 +858,16 @@ pub fn toggle_recording_pause(app: &AppHandle) -> Result<bool, String> {
     emit_record_bar_progress(app, Some(&progress));
 
     // Update border color cleanly (amber when paused, rose when actively recording).
+    let keys_on = active.show_keystrokes.load(Ordering::Relaxed);
+    let clicks_on = active.show_mouse_clicks.load(Ordering::Relaxed);
     show_hud_layer(
         app,
         &active.display,
-        active.show_keystrokes.load(Ordering::Relaxed),
-        active.show_mouse_clicks.load(Ordering::Relaxed),
+        keys_on,
+        clicks_on,
         Some(active.selection),
         if next_paused { "#fbbf24" } else { "#f43f5e" },
+        !keys_on && !clicks_on,
     );
 
     Ok(next_paused)
@@ -945,6 +967,8 @@ pub fn stop_recording(app: &AppHandle) -> Result<RecordingCompleteResult, String
         encoder = %active.encoder_name,
         "screen recording saved"
     );
+
+    crate::quick_access::resume_after_activity(app);
 
     Ok(RecordingCompleteResult {
         path: path_str,

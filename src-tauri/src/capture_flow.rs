@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use kaptu_core::render::{encode_rgba_to_bmp, encode_rgba_to_png};
 use kaptu_core::{
-    Action, CaptureMode, CaptureSession, CapturedFrame, DisplayFrameMeta, NormalizedRect,
-    QuickAccessItem, WindowInfo,
+    Action, CaptureMode, CaptureSession, CapturedFrame, DisplayFrameMeta, LogicalPoint,
+    NormalizedRect, QuickAccessItem, WindowInfo,
 };
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
@@ -38,11 +38,20 @@ pub struct CaptureCompleteResult {
     pub quick_access_item: Option<QuickAccessItem>,
 }
 
-/// Select the target display for a capture trigger (focused window's display -> primary -> first).
+/// Select the target display for a capture trigger
+/// (cursor's display -> focused window's display -> primary -> first).
 fn pick_target_display(
     displays: &[DisplayFrameMeta],
     windows: &[WindowInfo],
+    cursor: Option<LogicalPoint>,
 ) -> Option<DisplayFrameMeta> {
+    if let Some(pt) = cursor
+        && let Some(found) = displays
+            .iter()
+            .find(|d| d.logical_rect().contains_point(pt))
+    {
+        return Some(found.clone());
+    }
     if let Some(focused_display_id) = windows
         .iter()
         .find(|w| w.is_focused)
@@ -153,6 +162,9 @@ pub fn reveal_overlay_for_session(app: &AppHandle, session_id: Uuid) {
 /// - `true`: freezes the display into `FrameStore` (`kaptu://frame/{id}`) first, notifies the
 ///   hidden overlay to paint synchronously, then reveals with zero flicker.
 pub fn start_capture(app: &AppHandle, mode: CaptureMode) -> Result<CaptureSession, String> {
+    // Hide the corner Quick Access preview cleanly while capturing so it never clutters the screen.
+    quick_access::suspend_for_activity(app);
+
     let state = app.state::<AppState>();
     let freeze_screen = state
         .config
@@ -168,12 +180,13 @@ pub fn start_capture(app: &AppHandle, mode: CaptureMode) -> Result<CaptureSessio
         }
     };
 
+    let cursor = state.services.windows.cursor_position();
     let displays = state
         .services
         .capture
         .list_displays()
         .map_err(|err| err.to_string())?;
-    let target = pick_target_display(&displays, &all_windows)
+    let target = pick_target_display(&displays, &all_windows, cursor)
         .ok_or_else(|| "no active display found for capture".to_string())?;
 
     let session_id = Uuid::new_v4();
@@ -197,9 +210,17 @@ pub fn start_capture(app: &AppHandle, mode: CaptureMode) -> Result<CaptureSessio
     };
 
     let display_bounds = display_meta.logical_rect();
+    // Clip cross-monitor or partially off-screen windows cleanly into the active display.
     let visible_windows: Vec<WindowInfo> = all_windows
         .into_iter()
-        .filter(|win| win.rect.intersect(display_bounds).is_some())
+        .filter_map(|mut win| {
+            let clipped = win.rect.intersect(display_bounds)?;
+            if clipped.width < 24.0 || clipped.height < 24.0 {
+                return None;
+            }
+            win.rect = clipped;
+            Some(win)
+        })
         .collect();
 
     let last_selection = state.last_selection.read().ok().and_then(|guard| *guard);
@@ -335,8 +356,21 @@ pub fn schedule_delayed_capture(
     open_pin: bool,
 ) -> Result<(), String> {
     cancel_capture(app)?;
+    quick_access::suspend_for_activity(app);
 
     let state = app.state::<AppState>();
+    let displays = state.services.capture.list_displays().unwrap_or_default();
+    let cursor = state.services.windows.cursor_position();
+    let target_display = selection
+        .and_then(|sel| {
+            displays
+                .iter()
+                .find(|d| sel.intersect(d.logical_rect()).is_some())
+                .cloned()
+        })
+        .or_else(|| pick_target_display(&displays, &[], cursor));
+    let countdown_anchor = target_display.map(|d| (d, selection));
+
     state.countdown_cancel.store(false, Ordering::SeqCst);
     let cancel_flag = state.countdown_cancel.clone();
     let app_handle = app.clone();
@@ -344,21 +378,23 @@ pub fn schedule_delayed_capture(
     std::thread::spawn(move || {
         for remaining in (1..=delay_secs).rev() {
             if cancel_flag.load(Ordering::SeqCst) {
-                quick_access::set_countdown(&app_handle, None);
+                quick_access::set_countdown(&app_handle, None, None);
+                quick_access::resume_after_activity(&app_handle);
                 return;
             }
-            quick_access::set_countdown(&app_handle, Some(remaining));
+            quick_access::set_countdown(&app_handle, Some(remaining), countdown_anchor.clone());
             for _ in 0..10 {
                 std::thread::sleep(Duration::from_millis(100));
                 if cancel_flag.load(Ordering::SeqCst) {
-                    quick_access::set_countdown(&app_handle, None);
+                    quick_access::set_countdown(&app_handle, None, None);
+                    quick_access::resume_after_activity(&app_handle);
                     return;
                 }
             }
         }
 
         // Clear countdown badge and give compositor 100ms to unmap it before screencopy.
-        quick_access::set_countdown(&app_handle, None);
+        quick_access::set_countdown(&app_handle, None, None);
         std::thread::sleep(Duration::from_millis(100));
 
         if cancel_flag.load(Ordering::SeqCst) {
@@ -402,7 +438,8 @@ pub fn schedule_delayed_capture(
 pub fn cancel_delayed_capture(app: &AppHandle) {
     let state = app.state::<AppState>();
     state.countdown_cancel.store(true, Ordering::SeqCst);
-    quick_access::set_countdown(app, None);
+    quick_access::set_countdown(app, None, None);
+    quick_access::resume_after_activity(app);
 }
 
 /// Capture a fresh frame from the display containing `selection`, crop it, and finish delivery.
@@ -656,18 +693,22 @@ pub fn confirm_capture(
 
 /// Immediately capture the active display without opening the interactive drag flow.
 pub fn capture_fullscreen_now(app: &AppHandle) -> Result<CaptureCompleteResult, String> {
+    quick_access::suspend_for_activity(app);
+    std::thread::sleep(Duration::from_millis(40));
+
     let state = app.state::<AppState>();
     let all_windows = state
         .services
         .windows
         .list_visible_windows()
         .unwrap_or_default();
+    let cursor = state.services.windows.cursor_position();
     let displays = state
         .services
         .capture
         .list_displays()
         .map_err(|err| err.to_string())?;
-    let target = pick_target_display(&displays, &all_windows)
+    let target = pick_target_display(&displays, &all_windows, cursor)
         .ok_or_else(|| "no active display found".to_string())?;
 
     let frame = state
@@ -755,6 +796,7 @@ pub fn cancel_capture(app: &AppHandle) -> Result<(), String> {
     {
         state.frames.remove(&prev.session.session_id.to_string());
     }
+    quick_access::resume_after_activity(app);
     Ok(())
 }
 

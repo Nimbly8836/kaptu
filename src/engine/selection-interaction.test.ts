@@ -61,4 +61,27 @@ describe("selection-interaction", () => {
       height: 95,
     });
   });
+
+  test("applySelectionDrag supports Shift square lock and Alt center expansion", () => {
+    const origin = { x: 200, y: 200, width: 0, height: 0 };
+    const square = applySelectionDrag(
+      "create",
+      origin,
+      { x: 200, y: 200 },
+      { x: 340, y: 260 },
+      bounds,
+      { lockSquare: true },
+    );
+    expect(square).toEqual({ x: 200, y: 200, width: 140, height: 140 });
+
+    const centered = applySelectionDrag(
+      "create",
+      origin,
+      { x: 400, y: 300 },
+      { x: 460, y: 340 },
+      bounds,
+      { fromCenter: true },
+    );
+    expect(centered).toEqual({ x: 340, y: 260, width: 120, height: 80 });
+  });
 });

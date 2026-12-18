@@ -41,6 +41,7 @@
     freezeActiveCapture,
     getActiveSession,
     getConfig,
+    getUiPlatformInfo,
     overlayReady,
     startRecording,
     startScrollingCapture,
@@ -49,6 +50,7 @@
     CaptureMode,
     CaptureSession,
     LogicalPoint,
+    ModifierStyle,
     NormalizedRect,
     RecordingFormat,
     WindowInfo,
@@ -59,6 +61,9 @@
 
   let canvasEl: HTMLCanvasElement | undefined = $state();
   let hudEl: HTMLDivElement | undefined = $state();
+  let hudSize = $state({ w: 0, h: 0 });
+  let viewportSize = $state({ w: window.innerWidth, h: window.innerHeight });
+  let modifierStyle = $state<ModifierStyle>("ctrl");
   let session = $state<CaptureSession | null>(null);
   let mode = $state<OverlayMode>("all_in_one");
   let selection = $state<NormalizedRect | null>(null);
@@ -67,6 +72,9 @@
   let activeHandle = $state<SelectionHandle | null>(null);
   let dragStartPoint = $state<LogicalPoint | null>(null);
   let dragOriginRect = $state<NormalizedRect | null>(null);
+  let spaceHeld = false;
+  let spacePanAnchor: LogicalPoint | null = null;
+  let spacePanOrigin: NormalizedRect | null = null;
   let delaySecs = $state(0);
   let recordFormat = $state<RecordingFormat>("mp4");
   let recordShowKeys = $state(true);
@@ -80,10 +88,11 @@
   const engine = new CanvasEngine();
 
   const isTauri = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+  const modKeycap = $derived(modifierStyle === "meta" ? "⌘" : "Ctrl+");
 
   const viewportBounds = () => ({
-    width: canvasEl?.clientWidth || window.innerWidth,
-    height: canvasEl?.clientHeight || window.innerHeight,
+    width: canvasEl?.clientWidth || session?.display.logical_width || viewportSize.w || window.innerWidth,
+    height: canvasEl?.clientHeight || session?.display.logical_height || viewportSize.h || window.innerHeight,
   });
 
   function showToast(message: string) {
@@ -426,6 +435,38 @@
     }, 350);
   }
 
+  function clearSelectionOnly() {
+    dragStartPoint = null;
+    dragOriginRect = null;
+    activeHandle = null;
+    spacePanAnchor = null;
+    spacePanOrigin = null;
+    selection = null;
+    engine.selection.isInteracting = false;
+    engine.setSelection(null);
+    engine.setShowLoupe(mode === "color");
+  }
+
+  function selectFullDisplayRect() {
+    const bounds = viewportBounds();
+    const full: NormalizedRect = { x: 0, y: 0, width: bounds.width, height: bounds.height };
+    mode = "area";
+    hoveredWindow = null;
+    engine.setHoveredWindow(null, null);
+    engine.setShowLoupe(false);
+    selection = full;
+    engine.setSelection(full);
+    showToast(`Selected full display (${Math.round(full.width)} × ${Math.round(full.height)})`);
+  }
+
+  function handleKeyUp(event: KeyboardEvent) {
+    if (event.key === " ") {
+      spaceHeld = false;
+      spacePanAnchor = null;
+      spacePanOrigin = null;
+    }
+  }
+
   function handleKeyDown(event: KeyboardEvent) {
     if (event.target instanceof HTMLInputElement) {
       if (event.key === "Enter" && selection) {
@@ -438,15 +479,73 @@
       return;
     }
 
+    const mod = event.metaKey || event.ctrlKey;
+    const key = event.key.toLowerCase();
+
     if (event.key === "Escape") {
       event.preventDefault();
       void dismissOverlay();
       return;
     }
 
-    if (event.key === "Enter" && selection && selection.width >= 2 && selection.height >= 2) {
+    // Hold Space while actively dragging a new selection to pan/reposition it on the fly!
+    if (event.key === " " && activeHandle === "create" && selection) {
       event.preventDefault();
-      void finalizeSelection(selection);
+      if (!spaceHeld) {
+        spaceHeld = true;
+        spacePanAnchor = engine.selection.cursor ? { ...engine.selection.cursor } : null;
+        spacePanOrigin = { ...selection };
+      }
+      return;
+    }
+
+    const activeRect =
+      selection && selection.width >= 2 && selection.height >= 2
+        ? selection
+        : hoveredWindow
+          ? toLocalRect(hoveredWindow.rect)
+          : null;
+
+    if (event.key === "Enter" && activeRect) {
+      event.preventDefault();
+      void finalizeSelection(activeRect);
+      return;
+    }
+
+    if (mod && key === "a") {
+      event.preventDefault();
+      selectFullDisplayRect();
+      return;
+    }
+
+    if (mod && key === "c" && activeRect) {
+      event.preventDefault();
+      void finalizeSelection(activeRect, { copy: true, save: false });
+      return;
+    }
+
+    if (mod && key === "s" && activeRect) {
+      event.preventDefault();
+      void finalizeSelection(activeRect, { copy: false, save: true });
+      return;
+    }
+
+    if ((event.key === "Backspace" || event.key === "Delete") && selection) {
+      event.preventDefault();
+      clearSelectionOnly();
+      showToast("Selection cleared");
+      return;
+    }
+
+    if (!mod && key === "e" && activeRect) {
+      event.preventDefault();
+      void finalizeSelection(activeRect, { openEditor: true });
+      return;
+    }
+
+    if (!mod && key === "p" && activeRect) {
+      event.preventDefault();
+      void finalizeSelection(activeRect, { openPin: true });
       return;
     }
 
@@ -458,16 +557,17 @@
         hoveredWindow = null;
         engine.setHoveredWindow(null, null);
       }
+      showToast(mode === "window" ? "Window mode — click window (Shift+Click to adjust)" : "Area mode");
       return;
     }
 
-    if ((event.key === "r" || event.key === "R") && session?.last_selection) {
+    if (!mod && key === "r" && session?.last_selection) {
       event.preventDefault();
       restoreLastSelection();
       return;
     }
 
-    if (event.key === "c" || event.key === "C") {
+    if (!mod && key === "c") {
       event.preventDefault();
       if (mode === "color") {
         const cursor = engine.selection.cursor;
@@ -480,15 +580,19 @@
       return;
     }
 
-    if (event.key === "f" || event.key === "F") {
+    if (!mod && key === "f") {
       event.preventDefault();
       void triggerFreezeNow();
       return;
     }
 
-    if ((event.key === "t" || event.key === "T") && delaySecs > 0) {
+    if (!mod && key === "t") {
       event.preventDefault();
-      void runDelayedCaptureNow();
+      if (event.shiftKey && delaySecs > 0) {
+        void runDelayedCaptureNow();
+      } else {
+        cycleDelayTimer();
+      }
       return;
     }
 
@@ -511,13 +615,44 @@
     if (!canvasEl) return;
     engine.attach(canvasEl);
 
-    const onResize = () => engine.resizeToContainer();
+    const onResize = () => {
+      viewportSize = { w: window.innerWidth, h: window.innerHeight };
+      engine.resizeToContainer();
+    };
     window.addEventListener("resize", onResize);
     window.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("keyup", handleKeyUp);
+
+    const canvasObserver = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (entry) {
+        viewportSize = {
+          w: Math.round(entry.contentRect.width),
+          h: Math.round(entry.contentRect.height),
+        };
+      }
+      engine.resizeToContainer();
+    });
+    canvasObserver.observe(canvasEl);
+
+    const hudObserver = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (entry) {
+        const nextW = Math.ceil(entry.borderBoxSize?.[0]?.inlineSize ?? entry.contentRect.width);
+        const nextH = Math.ceil(entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect.height);
+        if (hudSize.w !== nextW || hudSize.h !== nextH) {
+          hudSize = { w: nextW, h: nextH };
+        }
+      }
+    });
+    if (hudEl) {
+      hudObserver.observe(hudEl);
+    }
 
     let unlisten: (() => void) | null = null;
     void (async () => {
-      const existing = await getActiveSession();
+      const [info, existing] = await Promise.all([getUiPlatformInfo(), getActiveSession()]);
+      modifierStyle = info.modifier_style;
       if (existing) {
         applySession(existing);
       }
@@ -531,6 +666,9 @@
     return () => {
       window.removeEventListener("resize", onResize);
       window.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("keyup", handleKeyUp);
+      canvasObserver.disconnect();
+      hudObserver.disconnect();
       if (unlisten) unlisten();
       if (toastTimer) clearTimeout(toastTimer);
       engine.detach();
@@ -550,7 +688,18 @@
     if (mode === "window" && !selection) {
       const hit = hitTestWindow(point);
       if (hit) {
-        void finalizeSelection(toLocalRect(hit.rect));
+        const local = toLocalRect(hit.rect);
+        if (event.shiftKey) {
+          // Shift+Click snaps window into an editable selection box for edge tweaking / annotate / record.
+          mode = "area";
+          hoveredWindow = null;
+          engine.setHoveredWindow(null, null);
+          selection = local;
+          engine.setSelection(local);
+          showToast("Snapped window — adjust edges or press Enter");
+        } else {
+          void finalizeSelection(local);
+        }
         return;
       }
     }
@@ -585,12 +734,38 @@
     }
 
     if (activeHandle && dragStartPoint && dragOriginRect) {
+      if (spaceHeld && activeHandle === "create" && spacePanOrigin && spacePanAnchor) {
+        const bounds = viewportBounds();
+        const dx = point.x - spacePanAnchor.x;
+        const dy = point.y - spacePanAnchor.y;
+        const maxX = Math.max(0, bounds.width - spacePanOrigin.width);
+        const maxY = Math.max(0, bounds.height - spacePanOrigin.height);
+        const next: NormalizedRect = {
+          x: Math.max(0, Math.min(maxX, spacePanOrigin.x + dx)),
+          y: Math.max(0, Math.min(maxY, spacePanOrigin.y + dy)),
+          width: spacePanOrigin.width,
+          height: spacePanOrigin.height,
+        };
+        // Shift dragStartPoint alongside the panned rectangle so releasing Space keeps sizing smoothly.
+        dragStartPoint = {
+          x: dragStartPoint.x + (next.x - (selection?.x ?? next.x)),
+          y: dragStartPoint.y + (next.y - (selection?.y ?? next.y)),
+        };
+        selection = next;
+        engine.setSelection(next);
+        return;
+      }
+
       const next = applySelectionDrag(
         activeHandle,
         dragOriginRect,
         dragStartPoint,
         point,
         viewportBounds(),
+        {
+          lockSquare: event.shiftKey,
+          fromCenter: event.altKey,
+        },
       );
       selection = next;
       engine.setSelection(next);
@@ -622,6 +797,9 @@
     activeHandle = null;
     dragStartPoint = null;
     dragOriginRect = null;
+    spaceHeld = false;
+    spacePanAnchor = null;
+    spacePanOrigin = null;
     engine.selection.isInteracting = false;
     engine.setShowLoupe(mode === "color");
 
@@ -641,7 +819,16 @@
       if (mode === "all_in_one") {
         const hit = hitTestWindow(clickPoint);
         if (hit) {
-          void finalizeSelection(toLocalRect(hit.rect));
+          const local = toLocalRect(hit.rect);
+          if (event.shiftKey) {
+            hoveredWindow = null;
+            engine.setHoveredWindow(null, null);
+            selection = local;
+            engine.setSelection(local);
+            showToast("Snapped window — adjust edges or press Enter");
+          } else {
+            void finalizeSelection(local);
+          }
         }
       }
       return;
@@ -654,31 +841,53 @@
     Boolean(selection && selection.width >= 4 && selection.height >= 4),
   );
 
-  // Follow directly beneath the active selection (clamped cleanly inside viewport;
-  // flips above or inside if selection reaches bottom edge), or centered at bottom when idle.
-  let hudStyle = $derived.by(() => {
+  // Follow directly beneath the active selection (live ResizeObserver bounds so HUD never
+  // clips off-screen; flips above or inside bottom when selection spans full height).
+  let hudRect = $derived.by<NormalizedRect>(() => {
     const bounds = viewportBounds();
-    const measuredW = hudEl?.offsetWidth || (hasSelection ? 640 : 440);
-    const measuredH = hudEl?.offsetHeight || 58;
+    const measuredW = hudSize.w > 0 ? hudSize.w : hasSelection ? 680 : 460;
+    const measuredH = hudSize.h > 0 ? hudSize.h : 58;
     const margin = 14;
 
     if (selection && selection.width >= 4 && selection.height >= 4) {
       const centerX = selection.x + selection.width * 0.5;
-      const left = Math.max(margin, Math.min(bounds.width - measuredW - margin, centerX - measuredW * 0.5));
+      const left = Math.max(
+        margin,
+        Math.min(bounds.width - measuredW - margin, centerX - measuredW * 0.5),
+      );
       let top = selection.y + selection.height + 14;
       if (top + measuredH > bounds.height - margin) {
         top = selection.y - measuredH - 14;
       }
       if (top < margin) {
-        top = Math.min(bounds.height - measuredH - margin, selection.y + selection.height - measuredH - 14);
+        top = Math.min(
+          bounds.height - measuredH - margin,
+          Math.max(margin, selection.y + selection.height - measuredH - 14),
+        );
       }
-      return `left: ${Math.round(left)}px; top: ${Math.round(top)}px;`;
+      return { x: Math.round(left), y: Math.round(top), width: measuredW, height: measuredH };
     }
 
-    const left = Math.max(margin, (bounds.width - measuredW) * 0.5);
+    const left = Math.max(margin, Math.min(bounds.width - measuredW - margin, (bounds.width - measuredW) * 0.5));
     const top = Math.max(margin, bounds.height - measuredH - 28);
-    return `left: ${Math.round(left)}px; top: ${Math.round(top)}px;`;
+    return { x: Math.round(left), y: Math.round(top), width: measuredW, height: measuredH };
   });
+
+  let hudStyle = $derived(`left: ${hudRect.x}px; top: ${hudRect.y}px;`);
+
+  $effect(() => {
+    engine.setHudExclusionRect(hudRect);
+  });
+
+  function handleContextMenu(event: MouseEvent) {
+    event.preventDefault();
+    if (selection) {
+      clearSelectionOnly();
+      showToast("Selection cleared");
+    } else {
+      void dismissOverlay();
+    }
+  }
 
   let activeCursor = $derived(
     mode === "color"
@@ -694,6 +903,7 @@
     onpointerdown={handlePointerDown}
     onpointermove={handlePointerMove}
     onpointerup={handlePointerUp}
+    oncontextmenu={handleContextMenu}
     class="h-full w-full"
   ></canvas>
 
@@ -709,32 +919,46 @@
       {:else}
         <span>Drag area or click window</span>
         <span class="flex items-center gap-1"><span class="kaptu-kbd">Space</span> Mode</span>
+        <span class="flex items-center gap-1"><span class="kaptu-kbd">{modKeycap}A</span> Full</span>
         <span class="flex items-center gap-1"><span class="kaptu-kbd">C</span> Color</span>
         <span class="flex items-center gap-1"><span class="kaptu-kbd">Esc</span> Cancel</span>
       {/if}
     </div>
   {/if}
 
-  <!-- Transient Toast Feedback -->
+  <!-- Transient Toast Feedback (follows active selection/HUD instead of fixed top bezel) -->
   {#if toastText}
+    {@const bounds = viewportBounds()}
+    {@const toastLeft = hasSelection
+      ? Math.max(120, Math.min(bounds.width - 120, hudRect.x + hudRect.width * 0.5))
+      : bounds.width * 0.5}
+    {@const toastTop = hasSelection
+      ? hudRect.y >= 54
+        ? hudRect.y - 38
+        : Math.min(bounds.height - 44, hudRect.y + hudRect.height + 10)
+      : 20}
     <div
-      class="kaptu-hud kaptu-mono-nums pointer-events-none fixed top-5 left-1/2 -translate-x-1/2 rounded-[var(--kaptu-radius-pill)] border-[var(--kaptu-border-accent)] px-4 py-1.5 text-xs font-medium text-[var(--kaptu-text-primary)]"
+      style="left: {Math.round(toastLeft)}px; top: {Math.round(toastTop)}px;"
+      class="kaptu-hud kaptu-mono-nums pointer-events-none fixed -translate-x-1/2 rounded-[var(--kaptu-radius-pill)] border-[var(--kaptu-border-accent)] px-4 py-1.5 text-xs font-medium text-[var(--kaptu-text-primary)]"
     >
       {toastText}
     </div>
   {/if}
 
-  <!-- Hovered Window Label -->
+  <!-- Hovered Window Label (clamped away from top hint pill and right/bottom edges) -->
   {#if hoveredWindow && !selection && mode !== "color"}
     {@const local = toLocalRect(hoveredWindow.rect)}
+    {@const bounds = viewportBounds()}
+    {@const labelLeft = Math.max(12, Math.min(bounds.width - 260, local.x + 10))}
+    {@const labelTop = Math.max(local.y < 48 ? 50 : 12, Math.min(bounds.height - 96, local.y + 10))}
     <div
-      style="left: {Math.max(12, local.x + 8)}px; top: {Math.max(12, local.y + 8)}px;"
-      class="kaptu-hud pointer-events-none fixed flex items-center gap-2 rounded-[var(--kaptu-radius-sm)] px-2.5 py-1 text-xs"
+      style="left: {Math.round(labelLeft)}px; top: {Math.round(labelTop)}px;"
+      class="kaptu-hud pointer-events-none fixed flex max-w-[250px] items-center gap-2 rounded-[var(--kaptu-radius-sm)] px-2.5 py-1 text-xs"
     >
-      <span class="font-medium text-[var(--kaptu-text-primary)]">
+      <span class="truncate font-medium text-[var(--kaptu-text-primary)]">
         {hoveredWindow.app_id || "Window"}
       </span>
-      <span class="kaptu-mono-nums text-[11px] text-[var(--kaptu-text-secondary)]">
+      <span class="kaptu-mono-nums shrink-0 text-[11px] text-[var(--kaptu-text-secondary)]">
         {Math.round(hoveredWindow.rect.width)} × {Math.round(hoveredWindow.rect.height)}
       </span>
     </div>
@@ -858,7 +1082,7 @@
     onpointerenter={() => engine.setShowLoupe(false)}
     onpointerleave={() => engine.setShowLoupe(mode === "color")}
     style={hudStyle}
-    class="fixed flex items-stretch gap-2 transition-opacity duration-100 {activeHandle ? 'pointer-events-none opacity-85' : ''}"
+    class="fixed flex items-stretch gap-2 transition-opacity duration-100 {activeHandle ? 'pointer-events-none opacity-20' : ''}"
   >
     <!-- Left Island: Vertical Icon + Label Mode Strip -->
     <div class="kaptu-hud flex items-center gap-0.5 rounded-[13px] px-1.5 py-1">
@@ -1099,7 +1323,7 @@
             type="button"
             disabled={busy}
             onclick={() => selection && finalizeSelection(selection)}
-            title={delaySecs > 0 ? `Capture in ${delaySecs}s (Enter)` : "Confirm capture (Enter)"}
+            title={delaySecs > 0 ? `Capture in ${delaySecs}s (Enter)` : `Confirm & Copy (Enter / ${modKeycap}C)`}
             aria-label="Confirm capture"
             class="flex h-7 w-7 items-center justify-center rounded-[7px] text-[var(--kaptu-text-primary)] transition-colors hover:bg-[var(--kaptu-surface-hover)] active:scale-95"
           >
@@ -1110,7 +1334,7 @@
             type="button"
             disabled={busy}
             onclick={() => selection && finalizeSelection(selection, { copy: false, save: true })}
-            title="Save PNG"
+            title={`Save PNG (${modKeycap}S)`}
             aria-label="Save PNG"
             class="flex h-7 w-7 items-center justify-center rounded-[7px] text-[var(--kaptu-text-secondary)] transition-colors hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]"
           >
@@ -1121,7 +1345,7 @@
             type="button"
             disabled={busy}
             onclick={() => selection && finalizeSelection(selection, { openEditor: true })}
-            title="Annotate & Beautify"
+            title="Annotate & Beautify (E)"
             aria-label="Annotate"
             class="flex h-7 w-7 items-center justify-center rounded-[7px] text-[var(--kaptu-text-secondary)] transition-colors hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]"
           >
@@ -1132,7 +1356,7 @@
             type="button"
             disabled={busy}
             onclick={() => selection && finalizeSelection(selection, { openPin: true })}
-            title="Pin to screen"
+            title="Pin to screen (P)"
             aria-label="Pin"
             class="flex h-7 w-7 items-center justify-center rounded-[7px] text-[var(--kaptu-text-secondary)] transition-colors hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]"
           >

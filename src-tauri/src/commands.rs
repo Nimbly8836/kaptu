@@ -316,6 +316,11 @@ pub fn cancel_scrolling_capture(app: AppHandle) {
 }
 
 #[tauri::command]
+pub fn get_scroll_progress(state: State<'_, AppState>) -> Option<ScrollProgress> {
+    scroll_flow::current_scroll_progress(&state)
+}
+
+#[tauri::command]
 pub async fn start_recording(
     app: AppHandle,
     spec: RecordingSpec,

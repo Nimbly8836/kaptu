@@ -4,7 +4,6 @@
   import { fade, fly } from "svelte/transition";
   import { listen } from "@tauri-apps/api/event";
   import {
-    ArrowDownToLine,
     Check,
     ChevronDown,
     ChevronUp,
@@ -18,8 +17,6 @@
   } from "@lucide/svelte";
   import {
     cancelDelayedCapture,
-    cancelScrollingCapture,
-    finishScrollingCapture,
     frameUrl,
     getConfig,
     openGallery,
@@ -30,7 +27,7 @@
     quickAccessOpenPin,
     quickAccessSave,
   } from "../lib/ipc";
-  import type { QuickAccessItem, ScrollProgress } from "../lib/types";
+  import type { QuickAccessItem } from "../lib/types";
 
   let items = $state<QuickAccessItem[]>([]);
   let activeIndex = $state(0);
@@ -38,7 +35,6 @@
   let copiedId = $state<string | null>(null);
   let savedId = $state<string | null>(null);
   let countdown = $state<number | null>(null);
-  let scrollProgress = $state<ScrollProgress | null>(null);
   let autoDismissSecs = $state(0);
   let hovered = $state(false);
 
@@ -173,7 +169,6 @@
   onMount(() => {
     let unlistenItems: (() => void) | null = null;
     let unlistenCountdown: (() => void) | null = null;
-    let unlistenScroll: (() => void) | null = null;
     let dismissInterval: ReturnType<typeof setInterval> | null = null;
 
     window.addEventListener("keydown", handleKeyDown);
@@ -190,13 +185,10 @@
         unlistenCountdown = await listen<number | null>("kaptu://countdown", (event) => {
           countdown = event.payload;
         });
-        unlistenScroll = await listen<ScrollProgress | null>("kaptu://scroll-progress", (event) => {
-          scrollProgress = event.payload;
-        });
       }
 
       dismissInterval = setInterval(() => {
-        if (hovered || scrollProgress || autoDismissSecs <= 0 || items.length === 0) return;
+        if (hovered || countdown !== null || autoDismissSecs <= 0 || items.length === 0) return;
         const newest = items[0];
         if (newest && Date.now() - newest.created_at_unix_ms >= autoDismissSecs * 1000) {
           void quickAccessDismiss(newest.id);
@@ -208,7 +200,6 @@
       window.removeEventListener("keydown", handleKeyDown);
       if (unlistenItems) unlistenItems();
       if (unlistenCountdown) unlistenCountdown();
-      if (unlistenScroll) unlistenScroll();
       if (dismissInterval) clearInterval(dismissInterval);
       if (wheelResetTimer) clearTimeout(wheelResetTimer);
     };
@@ -218,59 +209,15 @@
 <main
   onpointerenter={() => (hovered = true)}
   onpointerleave={() => (hovered = false)}
-  class="flex h-full w-full flex-col justify-end gap-2 p-1"
+  class="flex h-full w-full flex-col justify-center gap-2 p-1"
 >
-  <!-- Live Scrolling Capture Control Bar -->
-  {#if scrollProgress}
-    <div
-      role="status"
-      in:fly={{ y: 10, duration: 140 }}
-      out:fade={{ duration: 100 }}
-      class="kaptu-hud flex w-full shrink-0 flex-col gap-1.5 rounded-[13px] p-2.5"
-    >
-      <div class="flex items-center justify-between gap-2">
-        <div class="flex items-center gap-2">
-          <span class="h-2 w-2 animate-pulse rounded-full bg-[var(--kaptu-accent)]"></span>
-          <ArrowDownToLine size={14} class="text-[var(--kaptu-accent)]" />
-          <span class="kaptu-mono-nums text-xs font-semibold text-[var(--kaptu-text-primary)]">
-            {scrollProgress.width} × {scrollProgress.height}
-          </span>
-        </div>
-        <div class="flex items-center gap-1.5">
-          <button
-            type="button"
-            onclick={() => void finishScrollingCapture()}
-            class="flex items-center gap-1 rounded-[8px] bg-[var(--kaptu-accent)] px-3 py-1 text-xs font-semibold text-slate-950 transition-opacity hover:opacity-90 active:scale-95"
-          >
-            <Check size={13} />
-            <span>Done</span>
-          </button>
-          <button
-            type="button"
-            onclick={() => void cancelScrollingCapture()}
-            aria-label="Cancel scrolling capture"
-            class="flex h-7 w-7 items-center justify-center rounded-[8px] text-[var(--kaptu-text-muted)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]"
-          >
-            <X size={14} />
-          </button>
-        </div>
-      </div>
-      <div class="flex items-center justify-between text-[11px] text-[var(--kaptu-text-secondary)]">
-        <span class="truncate">{scrollProgress.hint}</span>
-        <span class="kaptu-mono-nums shrink-0 text-[var(--kaptu-text-muted)]">
-          {scrollProgress.frames}f
-        </span>
-      </div>
-    </div>
-  {/if}
-
-  <!-- Live Self-Timer Countdown Pill -->
+  <!-- Selection-Following Self-Timer Countdown Pill (hides preview card while counting down) -->
   {#if countdown !== null}
     <div
       role="status"
-      in:fly={{ y: 10, duration: 140 }}
+      in:fly={{ y: 8, duration: 140 }}
       out:fade={{ duration: 100 }}
-      class="kaptu-hud flex w-full shrink-0 items-center justify-between rounded-[12px] px-3 py-2"
+      class="kaptu-hud flex h-11 w-full shrink-0 items-center justify-between rounded-full px-3.5 shadow-2xl"
     >
       <div class="flex items-center gap-2">
         <Timer size={14} class="text-[var(--kaptu-accent)]" />
@@ -281,15 +228,12 @@
       <button
         type="button"
         onclick={() => void cancelDelayedCapture()}
-        class="rounded px-2 py-0.5 text-[11px] text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]"
+        class="rounded-full px-2.5 py-1 text-[11px] text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]"
       >
         Cancel
       </button>
     </div>
-  {/if}
-
-  <!-- Minimalist Single-Card Preview: Zero Chrome at Rest; Enlarged Controls Reveal Inside Image on Hover -->
-  {#if currentItem}
+  {:else if currentItem}
     <article
       aria-label="Quick Access preview"
       onwheel={handleWheel}
