@@ -5,7 +5,7 @@ use crate::{KaptuError, Result};
 pub const DEFAULT_MAX_SCROLL_HEIGHT: u32 = 24_000;
 
 /// Number of horizontal RGB samples stored per row in the fast cache-hot fingerprint.
-const SIG_SAMPLES: usize = 64;
+const SIG_SAMPLES: usize = 128;
 const SIG_STRIDE: usize = SIG_SAMPLES * 3;
 
 /// Outcome of attempting to stitch a newly captured scrolling frame.
@@ -23,9 +23,10 @@ pub enum ScrollStitchOutcome {
 
 fn build_row_fingerprints(width: usize, height: usize, rgba: &[u8]) -> (Vec<u8>, Vec<u32>) {
     let stride = width * 4;
-    // Ignore outer 10% left/right edges so vertical scrollbars & floating corner badges never skew matches.
-    let x_start = width / 10;
-    let x_end = (width * 9) / 10;
+    // Preserve left-aligned text/terminal prompts (~2.5% left margin) while skipping
+    // right-edge vertical scrollbars (~5% right margin).
+    let x_start = width / 40;
+    let x_end = (width * 95) / 100;
     let span = x_end.saturating_sub(x_start).max(1);
 
     let mut xs = [0usize; SIG_SAMPLES];
@@ -182,7 +183,7 @@ impl ScrollStitcher {
         let mut changed_rows = vec![false; h];
         let mut changed_count = 0usize;
         for (y, changed) in changed_rows.iter_mut().enumerate() {
-            if sig_row_mad(&self.last_sig, y, &next_sig, y) > 2.2 {
+            if sig_row_mad(&self.last_sig, y, &next_sig, y) > 1.5 {
                 *changed = true;
                 changed_count += 1;
             }
@@ -207,14 +208,15 @@ impl ScrollStitcher {
             return Ok(ScrollStitchOutcome::NoOverlap);
         }
 
-        // Determine a texture threshold so blank/solid background rows cannot mask misaligned text!
+        // Determine a texture threshold so blank/solid background rows cannot mask misaligned text,
+        // while staying sensitive enough for low-contrast dark-mode terminals and code editors.
         let mut max_e = 0u32;
         for &e in &self.last_energy[scroll_top..scroll_bottom] {
             if e > max_e {
                 max_e = e;
             }
         }
-        let tex_threshold = (max_e / 12).max(240);
+        let tex_threshold = (max_e / 16).max(60);
 
         // Score a candidate downward displacement `dy` across the ENTIRE overlapping scrolling band
         // `[scroll_top + dy .. scroll_bottom]`, returning `(combined_score, full_mad, textured_mad)`.

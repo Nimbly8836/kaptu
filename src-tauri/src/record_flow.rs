@@ -271,7 +271,21 @@ fn show_record_bar_window(
             );
             #[cfg(not(target_os = "linux"))]
             {
-                let _ = window.set_position(Position::Logical(LogicalPosition::new(bar_x, bar_y)));
+                let positioned = state
+                    .services
+                    .overlay
+                    .position_floating_window(
+                        &handle,
+                        bar_x,
+                        bar_y,
+                        RECORD_BAR_WIDTH,
+                        RECORD_BAR_HEIGHT,
+                    )
+                    .unwrap_or(false);
+                if !positioned {
+                    let _ =
+                        window.set_position(Position::Logical(LogicalPosition::new(bar_x, bar_y)));
+                }
             }
             #[cfg(target_os = "linux")]
             {

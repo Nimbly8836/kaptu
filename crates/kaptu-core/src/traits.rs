@@ -2,7 +2,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::Result;
 use crate::config::ScreenCorner;
-use crate::geometry::{CapturedFrame, DisplayFrameMeta, LogicalPoint, WindowInfo};
+use crate::geometry::{
+    CapturedFrame, DisplayFrameMeta, LogicalPoint, NormalizedRect, PhysicalRect, WindowInfo,
+};
 
 /// Opaque native handle descriptor passed from the Tauri host to [`OverlaySurface`].
 ///
@@ -28,6 +30,17 @@ pub trait CaptureBackend: Send + Sync {
     fn list_displays(&self) -> Result<Vec<DisplayFrameMeta>>;
     fn capture_display(&self, display_id: &str) -> Result<CapturedFrame>;
     fn capture_all(&self) -> Result<Vec<CapturedFrame>>;
+
+    /// Capture only a logical sub-region of `display_id` (much faster for scrolling/recording
+    /// on 4K/5K displays). Defaults to capturing the full display and cropping.
+    fn capture_region(
+        &self,
+        display_id: &str,
+        selection: NormalizedRect,
+    ) -> Result<(PhysicalRect, Vec<u8>)> {
+        let frame = self.capture_display(display_id)?;
+        frame.crop_logical(selection)
+    }
 }
 
 /// Trait 2/5: Enumerate visible windows in normalized logical coordinates for hover snapping.
@@ -76,6 +89,20 @@ pub trait OverlaySurface: Send + Sync {
     /// visible to the user but NEVER baked into captured screenshots or recordings).
     fn set_capture_excluded(&self, _handle: &OverlayHandle, _excluded: bool) -> Result<()> {
         Ok(())
+    }
+
+    /// Position and size a floating bar/panel directly in global top-left logical coordinates
+    /// (bypasses `tao` multi-monitor/menu-bar offset drift on macOS via `NSWindow::setFrame_display`).
+    /// Returns `Ok(true)` when the OS backend positioned the window natively.
+    fn position_floating_window(
+        &self,
+        _handle: &OverlayHandle,
+        _x: f64,
+        _y: f64,
+        _width: f64,
+        _height: f64,
+    ) -> Result<bool> {
+        Ok(false)
     }
 }
 

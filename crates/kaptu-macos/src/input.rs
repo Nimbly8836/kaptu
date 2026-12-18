@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
-use kaptu_core::{InputEvent, InputMonitor, InputMonitorGuard, KaptuError, Result};
+#[cfg(not(target_os = "macos"))]
+use kaptu_core::KaptuError;
+use kaptu_core::{InputEvent, InputMonitor, InputMonitorGuard, Result};
 
 /// macOS passive global keystroke & mouse-click monitor using CoreGraphics `CGEventTapCreate`
 /// (`kCGEventTapOptionListenOnly` — never intercepts or delays user input).

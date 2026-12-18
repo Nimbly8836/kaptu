@@ -299,7 +299,22 @@ pub fn set_countdown(
                             display.logical_y + 42.0,
                         )
                     };
-                    let _ = window.set_position(Position::Logical(LogicalPosition::new(cx, cy)));
+                    let handle = overlay_handle_for_window(&window);
+                    let positioned = state
+                        .services
+                        .overlay
+                        .position_floating_window(
+                            &handle,
+                            cx,
+                            cy,
+                            COUNTDOWN_WIDTH,
+                            COUNTDOWN_HEIGHT,
+                        )
+                        .unwrap_or(false);
+                    if !positioned {
+                        let _ =
+                            window.set_position(Position::Logical(LogicalPosition::new(cx, cy)));
+                    }
                 } else {
                     position_corner_window(
                         &window,

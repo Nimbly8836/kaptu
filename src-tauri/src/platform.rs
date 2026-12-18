@@ -79,7 +79,15 @@ pub fn position_corner_window(
             }
         };
 
-        let _ = window.set_position(Position::Logical(LogicalPosition::new(x, y)));
+        let handle = overlay_handle_for_window(window);
+        let positioned = tauri::Manager::state::<crate::commands::AppState>(window.app_handle())
+            .services
+            .overlay
+            .position_floating_window(&handle, x, y, width, height)
+            .unwrap_or(false);
+        if !positioned {
+            let _ = window.set_position(Position::Logical(LogicalPosition::new(x, y)));
+        }
     }
     #[cfg(target_os = "linux")]
     {

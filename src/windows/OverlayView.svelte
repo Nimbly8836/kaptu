@@ -91,8 +91,8 @@
   const modKeycap = $derived(modifierStyle === "meta" ? "⌘" : "Ctrl+");
 
   const viewportBounds = () => ({
-    width: canvasEl?.clientWidth || session?.display.logical_width || viewportSize.w || window.innerWidth,
-    height: canvasEl?.clientHeight || session?.display.logical_height || viewportSize.h || window.innerHeight,
+    width: viewportSize.w || session?.display.logical_width || canvasEl?.clientWidth || window.innerWidth,
+    height: viewportSize.h || session?.display.logical_height || canvasEl?.clientHeight || window.innerHeight,
   });
 
   function showToast(message: string) {
@@ -159,6 +159,10 @@
     pendingColorModeAfterFreeze = false;
 
     session = next;
+    viewportSize = {
+      w: Math.round(next.display.logical_width) || viewportSize.w,
+      h: Math.round(next.display.logical_height) || viewportSize.h,
+    };
     mode = enterColor ? "color" : next.mode;
     selection = null;
     activeHandle = null;

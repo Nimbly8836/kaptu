@@ -100,7 +100,21 @@ fn show_scroll_bar_window(
             );
             #[cfg(not(target_os = "linux"))]
             {
-                let _ = window.set_position(Position::Logical(LogicalPosition::new(bar_x, bar_y)));
+                let positioned = state
+                    .services
+                    .overlay
+                    .position_floating_window(
+                        &handle,
+                        bar_x,
+                        bar_y,
+                        SCROLL_BAR_WIDTH,
+                        SCROLL_BAR_HEIGHT,
+                    )
+                    .unwrap_or(false);
+                if !positioned {
+                    let _ =
+                        window.set_position(Position::Logical(LogicalPosition::new(bar_x, bar_y)));
+                }
             }
             #[cfg(target_os = "linux")]
             {
@@ -186,14 +200,13 @@ pub fn start_scrolling_capture(
         .cloned()
         .ok_or_else(|| "no active display found".to_string())?;
 
-    let first_frame = state
+    let (phys_rect, first_rgba) = state
         .services
         .capture
-        .capture_display(&target.id)
+        .capture_region(&target.id, selection)
         .map_err(|err| err.to_string())?;
-    let (phys_rect, first_rgba) = first_frame
-        .crop_logical(selection)
-        .map_err(|err| err.to_string())?;
+    let expected_w = phys_rect.width;
+    let expected_h = phys_rect.height;
 
     let stitcher = ScrollStitcher::new(phys_rect.width, phys_rect.height, first_rgba)
         .map_err(|err| err.to_string())?;
@@ -235,26 +248,30 @@ pub fn start_scrolling_capture(
                 }
 
                 let state = app_handle.state::<AppState>();
-                let frame = match state.services.capture.capture_display(&display_id) {
-                    Ok(f) => f,
+                let (rect, cropped) = match state
+                    .services
+                    .capture
+                    .capture_region(&display_id, selection)
+                {
+                    Ok(pair) => pair,
                     Err(err) => {
-                        warn!(error = %err, "scroll capture_display error");
+                        warn!(error = %err, "scroll capture_region error");
                         if let Some(rem) = target_interval.checked_sub(tick.elapsed()) {
                             std::thread::sleep(rem);
                         }
                         continue;
                     }
                 };
-                let cropped = match frame.crop_logical(selection) {
-                    Ok((_, rgba)) => rgba,
-                    Err(err) => {
-                        warn!(error = %err, "scroll crop_logical error");
-                        if let Some(rem) = target_interval.checked_sub(tick.elapsed()) {
-                            std::thread::sleep(rem);
-                        }
-                        continue;
-                    }
-                };
+                if rect.width != expected_w || rect.height != expected_h {
+                    warn!(
+                        got_w = rect.width,
+                        got_h = rect.height,
+                        expected_w,
+                        expected_h,
+                        "scroll frame dimension changed; skipping frame"
+                    );
+                    continue;
+                }
 
                 let progress_update = {
                     let Ok(mut s) = stitcher_arc.lock() else {

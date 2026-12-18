@@ -16,7 +16,7 @@ use kaptu_core::{
     OcrResult, OverlayHandle, OverlaySurface, PlatformServices, Result, WindowInfo, WindowLocator,
 };
 #[cfg(target_os = "macos")]
-use kaptu_core::{LogicalPoint, ScreenCorner};
+use kaptu_core::{LogicalPoint, NormalizedRect, PhysicalRect, ScreenCorner};
 
 #[derive(Debug, Default)]
 pub struct MacOsCaptureBackend;
@@ -110,6 +110,67 @@ impl CaptureBackend for MacOsCaptureBackend {
             frames.push(CapturedFrame::new(meta, img.into_raw())?);
         }
         Ok(frames)
+    }
+
+    fn capture_region(
+        &self,
+        display_id: &str,
+        selection: NormalizedRect,
+    ) -> Result<(PhysicalRect, Vec<u8>)> {
+        let monitors = xcap::Monitor::all().map_err(|e| KaptuError::Capture(e.to_string()))?;
+        let monitor = monitors
+            .into_iter()
+            .find(|m| m.id().map(|id| id.to_string()).ok().as_deref() == Some(display_id))
+            .ok_or_else(|| {
+                KaptuError::Capture(format!("macOS display '{display_id}' not found"))
+            })?;
+
+        let mon_x = monitor.x().unwrap_or(0) as f64;
+        let mon_y = monitor.y().unwrap_or(0) as f64;
+        let mon_w = monitor.width().unwrap_or(0);
+        let mon_h = monitor.height().unwrap_or(0);
+        if mon_w == 0 || mon_h == 0 {
+            let frame = self.capture_display(display_id)?;
+            return frame.crop_logical(selection);
+        }
+
+        let bounds = NormalizedRect {
+            x: mon_x,
+            y: mon_y,
+            width: f64::from(mon_w),
+            height: f64::from(mon_h),
+        };
+        let clipped = selection.intersect(bounds).ok_or_else(|| {
+            KaptuError::InvalidGeometry("selection does not intersect macOS display".to_string())
+        })?;
+
+        let rel_x = (clipped.x - mon_x)
+            .floor()
+            .clamp(0.0, f64::from(mon_w.saturating_sub(1))) as u32;
+        let rel_y = (clipped.y - mon_y)
+            .floor()
+            .clamp(0.0, f64::from(mon_h.saturating_sub(1))) as u32;
+        let rel_w = (clipped.width.round() as u32).clamp(1, mon_w.saturating_sub(rel_x).max(1));
+        let rel_h = (clipped.height.round() as u32).clamp(1, mon_h.saturating_sub(rel_y).max(1));
+
+        if let Ok(img) = monitor.capture_region(rel_x, rel_y, rel_w, rel_h) {
+            let (pw, ph) = img.dimensions();
+            if pw > 0 && ph > 0 {
+                let scale = f64::from(monitor.scale_factor().unwrap_or(1.0)).max(0.1);
+                return Ok((
+                    PhysicalRect {
+                        x: (f64::from(rel_x) * scale).round() as u32,
+                        y: (f64::from(rel_y) * scale).round() as u32,
+                        width: pw,
+                        height: ph,
+                    },
+                    img.into_raw(),
+                ));
+            }
+        }
+
+        let frame = self.capture_display(display_id)?;
+        frame.crop_logical(selection)
     }
 }
 
@@ -453,6 +514,28 @@ impl OverlaySurface for MacOsOverlaySurface {
             NSWindowSharingType::ReadOnly
         });
         Ok(())
+    }
+
+    fn position_floating_window(
+        &self,
+        handle: &OverlayHandle,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+    ) -> Result<bool> {
+        use objc2_foundation::{NSPoint, NSRect, NSSize};
+
+        let win = Self::ns_window(handle)?;
+        let primary_h = Self::primary_screen_height();
+        let origin_y = if primary_h > 0.0 {
+            primary_h - (y + height)
+        } else {
+            0.0
+        };
+        let frame = NSRect::new(NSPoint::new(x, origin_y), NSSize::new(width, height));
+        win.setFrame_display(frame, true);
+        Ok(true)
     }
 }
 
