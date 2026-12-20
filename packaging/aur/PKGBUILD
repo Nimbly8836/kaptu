@@ -23,7 +23,7 @@ build() {
   cd "${KAPTU_SRC_DIR:-$startdir/../..}"
   bun install --frozen-lockfile
   bun run build
-  cargo build --release --bin kaptu
+  cargo build --release --features custom-protocol --bin kaptu
 }
 
 package() {

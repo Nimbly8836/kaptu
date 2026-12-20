@@ -14,8 +14,9 @@ name = "kaptu"
 path = "src/main.rs"
 
 [features]
-# Embed `../dist` inside debug builds so `kaptu` works standalone without Vite running.
-bundled = ["tauri/custom-protocol"]
+# Embed `../dist` inside standalone binaries so `kaptu` never falls back to Vite `localhost:1420`.
+custom-protocol = ["tauri/custom-protocol"]
+bundled = ["custom-protocol"]
 
 [build-dependencies]
 tauri-build.workspace = true
