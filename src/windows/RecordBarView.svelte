@@ -85,11 +85,20 @@
         </span>
       </div>
 
-      <!-- Controls: Pause/Resume, Keys, Clicks, Stop -->
+      <!-- Controls: Pause/Resume, Keys, Clicks, Stop (fire on primary pointerdown for guaranteed macOS 1st-click) -->
       <div class="flex items-center gap-1">
         <button
           type="button"
-          onclick={() => void toggleRecordingPause()}
+          onpointerdown={(e) => {
+            if (e.button === 0) {
+              e.preventDefault();
+              e.stopPropagation();
+              void toggleRecordingPause();
+            }
+          }}
+          onclick={(e) => {
+            if (e.detail === 0) void toggleRecordingPause();
+          }}
           title={progress.paused ? "Resume recording" : "Pause recording"}
           aria-label={progress.paused ? "Resume recording" : "Pause recording"}
           class="flex h-7 w-7 items-center justify-center rounded-full border border-white/10 bg-white/[0.06] text-[var(--kaptu-text-primary)] transition-colors hover:bg-white/[0.14] active:scale-95"
@@ -103,8 +112,18 @@
 
         <button
           type="button"
-          onclick={() =>
-            progress && toggleRecordingHud({ showKeystrokes: !progress.show_keystrokes })}
+          onpointerdown={(e) => {
+            if (e.button === 0 && progress) {
+              e.preventDefault();
+              e.stopPropagation();
+              void toggleRecordingHud({ showKeystrokes: !progress.show_keystrokes });
+            }
+          }}
+          onclick={(e) => {
+            if (e.detail === 0 && progress) {
+              void toggleRecordingHud({ showKeystrokes: !progress.show_keystrokes });
+            }
+          }}
           title="Toggle keystroke overlay"
           aria-label="Toggle keystroke overlay"
           class="flex h-7 w-7 items-center justify-center rounded-full transition-colors {progress.show_keystrokes
@@ -116,8 +135,18 @@
 
         <button
           type="button"
-          onclick={() =>
-            progress && toggleRecordingHud({ showMouseClicks: !progress.show_mouse_clicks })}
+          onpointerdown={(e) => {
+            if (e.button === 0 && progress) {
+              e.preventDefault();
+              e.stopPropagation();
+              void toggleRecordingHud({ showMouseClicks: !progress.show_mouse_clicks });
+            }
+          }}
+          onclick={(e) => {
+            if (e.detail === 0 && progress) {
+              void toggleRecordingHud({ showMouseClicks: !progress.show_mouse_clicks });
+            }
+          }}
           title="Toggle mouse click ripples"
           aria-label="Toggle mouse click ripples"
           class="flex h-7 w-7 items-center justify-center rounded-full transition-colors {progress.show_mouse_clicks
@@ -130,7 +159,16 @@
         <button
           type="button"
           disabled={stopping}
-          onclick={() => void handleStop()}
+          onpointerdown={(e) => {
+            if (e.button === 0) {
+              e.preventDefault();
+              e.stopPropagation();
+              void handleStop();
+            }
+          }}
+          onclick={(e) => {
+            if (e.detail === 0) void handleStop();
+          }}
           title="Stop recording & save"
           class="ml-0.5 flex h-7 items-center gap-1.5 rounded-full bg-rose-500 px-3 text-xs font-semibold text-white transition-opacity hover:opacity-90 active:scale-95 disabled:opacity-60"
         >

@@ -419,7 +419,8 @@ impl OverlaySurface for MacOsOverlaySurface {
     }
 
     fn show_overlay(&self, handle: &OverlayHandle, display: &DisplayFrameMeta) -> Result<()> {
-        use objc2_foundation::{NSPoint, NSRect, NSSize};
+        use objc2_app_kit::NSApplication;
+        use objc2_foundation::{MainThreadMarker, NSPoint, NSRect, NSSize};
 
         let win = Self::ns_window(handle)?;
         win.setLevel(objc2_app_kit::NSScreenSaverWindowLevel);
@@ -441,6 +442,13 @@ impl OverlaySurface for MacOsOverlaySurface {
         );
         win.setAlphaValue(1.0);
         win.setFrame_display(frame, true);
+        // Activate Kaptu and make the overlay key immediately so the very first click
+        // and keyboard shortcut (`Esc`, `Enter`, `O`, etc.) work with zero double-clicking.
+        if let Some(mtm) = MainThreadMarker::new() {
+            #[allow(deprecated)]
+            NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
+        }
+        win.makeKeyAndOrderFront(None);
         Ok(())
     }
 
@@ -464,6 +472,7 @@ impl OverlaySurface for MacOsOverlaySurface {
         win.setLevel(objc2_app_kit::NSStatusWindowLevel);
         win.setCollectionBehavior(Self::overlay_collection_behavior());
         win.setHasShadow(false);
+        win.setHidesOnDeactivate(false);
         Ok(())
     }
 
@@ -478,6 +487,7 @@ impl OverlaySurface for MacOsOverlaySurface {
         let win = Self::ns_window(handle)?;
         win.setCollectionBehavior(Self::overlay_collection_behavior());
         win.setHasShadow(false);
+        win.setHidesOnDeactivate(false);
         win.setIgnoresMouseEvents(click_through);
 
         if let Some(d) = display {

@@ -812,7 +812,7 @@
     }
 
     hoverHandle = "create";
-    if (mode === "window" || mode === "all_in_one") {
+    if (mode === "window" || mode === "all_in_one" || mode === "record" || mode === "scrolling") {
       const hit = hitTestWindow(point);
       hoveredWindow = hit;
       if (hit) {
@@ -861,6 +861,15 @@
           } else {
             void finalizeSelection(local);
           }
+        }
+      } else if (mode === "record" || mode === "scrolling") {
+        const hit = hitTestWindow(clickPoint);
+        if (hit) {
+          hoveredWindow = null;
+          engine.setHoveredWindow(null, null);
+          const local = toLocalRect(hit.rect);
+          selection = local;
+          engine.setSelection(local);
         }
       }
       return;
@@ -1136,7 +1145,13 @@
 
       <button
         type="button"
-        onclick={() => void captureFullDisplay()}
+        onclick={() => {
+          if (mode === "record" || mode === "scrolling") {
+            selectFullDisplayRect();
+          } else {
+            void captureFullDisplay();
+          }
+        }}
         class="flex min-w-[54px] flex-col items-center justify-center gap-0.5 rounded-[9px] px-2 py-1.5 transition-colors {mode === 'fullscreen'
           ? 'bg-white/[0.11] text-[var(--kaptu-text-primary)]'
           : 'text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]'}"
@@ -1186,12 +1201,19 @@
       <button
         type="button"
         onclick={() => {
+          // Preserve an already-selected region or currently hovered window so the user
+          // never has to re-select the target window after clicking Record.
+          if (!hasSelection && hoveredWindow) {
+            const local = toLocalRect(hoveredWindow.rect);
+            selection = local;
+            engine.setSelection(local);
+          }
           mode = "record";
           hoveredWindow = null;
           engine.setHoveredWindow(null, null);
           engine.setShowLoupe(false);
-          if (!hasSelection) {
-            showToast("Record — drag area, then click Rec or press Enter");
+          if (!selection || selection.width < 2 || selection.height < 2) {
+            showToast("Record — click a window, press Fullscreen, or drag an area");
           }
         }}
         title="Screen Recording (MP4 / GIF + Keystrokes & Clicks)"
@@ -1217,30 +1239,32 @@
         </span>
       </button>
 
-      <button
-        type="button"
-        onclick={() => void enterColorPickerMode()}
-        title="Screen Color Picker (C)"
-        class="flex min-w-[44px] flex-col items-center justify-center gap-0.5 rounded-[9px] px-2 py-1.5 transition-colors {mode === 'color'
-          ? 'bg-[var(--kaptu-accent-soft)] text-[var(--kaptu-accent)]'
-          : 'text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]'}"
-      >
-        <Pipette size={15} />
-        <span class="text-[10px] leading-none font-medium">Color</span>
-      </button>
+      {#if !hasSelection}
+        <button
+          type="button"
+          onclick={() => void enterColorPickerMode()}
+          title="Screen Color Picker (C)"
+          class="flex min-w-[44px] flex-col items-center justify-center gap-0.5 rounded-[9px] px-2 py-1.5 transition-colors {mode === 'color'
+            ? 'bg-[var(--kaptu-accent-soft)] text-[var(--kaptu-accent)]'
+            : 'text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]'}"
+        >
+          <Pipette size={15} />
+          <span class="text-[10px] leading-none font-medium">Color</span>
+        </button>
 
-      <button
-        type="button"
-        disabled={Boolean(session?.frozen) || busy}
-        onclick={() => void triggerFreezeNow()}
-        title="Freeze screen frame (F)"
-        class="flex min-w-[44px] flex-col items-center justify-center gap-0.5 rounded-[9px] px-2 py-1.5 transition-colors {session?.frozen
-          ? 'bg-[var(--kaptu-accent-soft)] text-[var(--kaptu-accent)]'
-          : 'text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]'}"
-      >
-        <Snowflake size={15} />
-        <span class="text-[10px] leading-none font-medium">Freeze</span>
-      </button>
+        <button
+          type="button"
+          disabled={Boolean(session?.frozen) || busy}
+          onclick={() => void triggerFreezeNow()}
+          title="Freeze screen frame (F)"
+          class="flex min-w-[44px] flex-col items-center justify-center gap-0.5 rounded-[9px] px-2 py-1.5 transition-colors {session?.frozen
+            ? 'bg-[var(--kaptu-accent-soft)] text-[var(--kaptu-accent)]'
+            : 'text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]'}"
+        >
+          <Snowflake size={15} />
+          <span class="text-[10px] leading-none font-medium">Freeze</span>
+        </button>
+      {/if}
 
       {#if session?.last_selection && !hasSelection}
         <button
@@ -1282,39 +1306,6 @@
         <span class="h-5 w-px bg-[var(--kaptu-border-subtle)]"></span>
 
         {#if mode === "record"}
-          <button
-            type="button"
-            onclick={() => (recordFormat = recordFormat === "mp4" ? "gif" : "mp4")}
-            title="Toggle MP4 / GIF format"
-            class="kaptu-mono-nums rounded-[6px] border border-white/12 bg-black/40 px-2 py-1 text-[10.5px] font-semibold uppercase text-[var(--kaptu-text-primary)] hover:bg-[var(--kaptu-surface-hover)]"
-          >
-            {recordFormat}
-          </button>
-
-          <button
-            type="button"
-            onclick={() => (recordShowKeys = !recordShowKeys)}
-            title="Show keystrokes overlay"
-            aria-label="Toggle keystrokes overlay"
-            class="flex h-7 w-7 items-center justify-center rounded-[7px] transition-colors {recordShowKeys
-              ? 'bg-[var(--kaptu-accent-soft)] text-[var(--kaptu-accent)]'
-              : 'text-[var(--kaptu-text-muted)] hover:bg-[var(--kaptu-surface-hover)]'}"
-          >
-            <Keyboard size={14} />
-          </button>
-
-          <button
-            type="button"
-            onclick={() => (recordShowClicks = !recordShowClicks)}
-            title="Show mouse click ripples"
-            aria-label="Toggle mouse click ripples"
-            class="flex h-7 w-7 items-center justify-center rounded-[7px] transition-colors {recordShowClicks
-              ? 'bg-[var(--kaptu-accent-soft)] text-[var(--kaptu-accent)]'
-              : 'text-[var(--kaptu-text-muted)] hover:bg-[var(--kaptu-surface-hover)]'}"
-          >
-            <MousePointerClick size={14} />
-          </button>
-
           <button
             type="button"
             disabled={busy}

@@ -132,9 +132,29 @@
     } else if (activeIndex >= nextItems.length) {
       activeIndex = Math.max(0, nextItems.length - 1);
     }
+    if (nextTopId !== lastTopId) {
+      // Fresh capture arrived — ensure hover controls start hidden even if WebKit
+      // cached a stale hover state across window hide/show transitions.
+      hovered = false;
+    }
     lastTopId = nextTopId;
     items = nextItems;
     preloadAdjacent(activeIndex);
+  }
+
+  /** Trigger floating-bar buttons immediately on primary pointerdown so macOS never drops click #1. */
+  function onPrimaryDown(e: PointerEvent, fn: () => void) {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    fn();
+  }
+
+  function onKeyboardClick(e: MouseEvent, fn: () => void) {
+    if (e.detail === 0) {
+      e.stopPropagation();
+      fn();
+    }
   }
 
   async function handleCopy(id: string) {
@@ -175,7 +195,11 @@
     let unlistenOcrToast: (() => void) | null = null;
     let dismissInterval: ReturnType<typeof setInterval> | null = null;
 
+    const onBlur = () => {
+      hovered = false;
+    };
     window.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("blur", onBlur);
 
     void (async () => {
       const [loadedItems, cfg] = await Promise.all([quickAccessList(), getConfig()]);
@@ -205,6 +229,7 @@
 
     return () => {
       window.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("blur", onBlur);
       if (unlistenItems) unlistenItems();
       if (unlistenCountdown) unlistenCountdown();
       if (unlistenOcrToast) unlistenOcrToast();
@@ -235,7 +260,8 @@
       </div>
       <button
         type="button"
-        onclick={() => void cancelDelayedCapture()}
+        onpointerdown={(e) => onPrimaryDown(e, () => void cancelDelayedCapture())}
+        onclick={(e) => onKeyboardClick(e, () => void cancelDelayedCapture())}
         class="rounded-full px-2.5 py-1 text-[11px] text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]"
       >
         Cancel
@@ -271,7 +297,8 @@
       </div>
       <button
         type="button"
-        onclick={() => void dismissOcrToast()}
+        onpointerdown={(e) => onPrimaryDown(e, () => void dismissOcrToast())}
+        onclick={(e) => onKeyboardClick(e, () => void dismissOcrToast())}
         aria-label="Dismiss OCR notification"
         class="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[var(--kaptu-text-muted)] transition-colors hover:bg-white/10 hover:text-[var(--kaptu-text-primary)]"
       >
@@ -292,7 +319,8 @@
           type="button"
           in:photoSlide={{ dir: switchDirection, outgoing: false, duration: 195 }}
           out:photoSlide={{ dir: switchDirection, outgoing: true, duration: 150 }}
-          onclick={() => void handleOpenGallery()}
+          onpointerdown={(e) => onPrimaryDown(e, () => void handleOpenGallery())}
+          onclick={(e) => onKeyboardClick(e, () => void handleOpenGallery())}
           title="Click to open 3×3 Gallery · Scroll to switch photos"
           aria-label="Open 3×3 Capture Gallery"
           class="absolute inset-0 flex h-full w-full items-center justify-center p-1.5"
@@ -301,171 +329,137 @@
             src={frameUrl(currentItem.frame_key)}
             alt="Captured screenshot"
             draggable="false"
-            class="pointer-events-none max-h-full max-w-full rounded-[8px] object-contain transition-transform duration-200 group-hover:scale-[1.015]"
+            class="pointer-events-none max-h-full max-w-full rounded-[8px] object-contain transition-transform duration-200 {hovered ? 'scale-[1.015]' : ''}"
           />
         </button>
       {/key}
 
-      <!-- Hover-Only Inside-Image Controls Layer (completely hidden at rest) -->
+      <!-- Hover-Only Inside-Image Controls Layer (100% hidden at rest until mouse hovers) -->
       <div
-        class="pointer-events-none absolute inset-0 z-10 bg-black/38 opacity-0 transition-opacity duration-150 group-hover:opacity-100"
+        class="pointer-events-none absolute inset-0 z-10 bg-black/42 transition-opacity duration-150 {hovered
+          ? 'opacity-100'
+          : 'opacity-0'}"
       >
-        <!-- TOP-LEFT: Copy -->
-        <button
-          type="button"
-          onclick={(e) => {
-            e.stopPropagation();
-            void handleCopy(currentItem.id);
-          }}
-          title="Copy PNG"
-          aria-label="Copy PNG"
-          class="pointer-events-auto absolute top-2.5 left-2.5 flex h-9 w-9 items-center justify-center rounded-[10px] border border-white/18 bg-[rgba(16,18,24,0.78)] shadow-md transition-all hover:scale-105 hover:border-[var(--kaptu-border-accent)] hover:bg-[rgba(22,25,33,0.94)] active:scale-95 {copiedId === currentItem.id
-            ? 'border-[var(--kaptu-success)] text-[var(--kaptu-success)]'
-            : 'text-[var(--kaptu-text-primary)]'}"
-        >
-          {#if copiedId === currentItem.id}
-            <Check size={17} />
-          {:else}
-            <Copy size={17} />
-          {/if}
-        </button>
-
-        <!-- TOP-CENTER: Subtle Dimension & Index Pill -->
-        <div
-          class="kaptu-mono-nums absolute top-3 left-1/2 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-white/12 bg-[rgba(14,16,22,0.72)] px-2.5 py-0.5 text-[10px] font-medium text-white/90"
-        >
-          <span>{currentItem.width}×{currentItem.height}</span>
-          {#if items.length > 1}
-            <span class="text-white/30">·</span>
-            <span class="font-semibold text-[var(--kaptu-accent)]">
-              {activeIndex + 1}/{items.length}
-            </span>
-          {/if}
-        </div>
+        <!-- TOP-LEFT: Compact Index Pill (only when multiple captures exist) -->
+        {#if items.length > 1}
+          <div
+            class="kaptu-mono-nums absolute top-2.5 left-2.5 rounded-full border border-white/14 bg-[rgba(14,16,22,0.74)] px-2 py-0.5 text-[10px] font-semibold text-white/90"
+          >
+            {activeIndex + 1}/{items.length}
+          </div>
+        {/if}
 
         <!-- TOP-RIGHT: Close -->
         <button
           type="button"
-          onclick={(e) => {
-            e.stopPropagation();
-            void handleDismiss(currentItem.id);
-          }}
+          onpointerdown={(e) => onPrimaryDown(e, () => void handleDismiss(currentItem.id))}
+          onclick={(e) => onKeyboardClick(e, () => void handleDismiss(currentItem.id))}
           title="Close (Esc)"
           aria-label="Close Quick Access"
-          class="pointer-events-auto absolute top-2.5 right-2.5 flex h-9 w-9 items-center justify-center rounded-[10px] border border-white/18 bg-[rgba(16,18,24,0.78)] text-white/85 shadow-md transition-all hover:scale-105 hover:border-[rgba(244,63,94,0.6)] hover:bg-[rgba(244,63,94,0.28)] hover:text-white active:scale-95"
+          class="{hovered ? 'pointer-events-auto' : 'pointer-events-none'} absolute top-2.5 right-2.5 flex h-8 w-8 items-center justify-center rounded-[9px] border border-white/18 bg-[rgba(16,18,24,0.8)] text-white/85 shadow-md transition-all hover:scale-105 hover:border-[rgba(244,63,94,0.6)] hover:bg-[rgba(244,63,94,0.28)] hover:text-white active:scale-95"
         >
-          <X size={17} />
+          <X size={16} />
         </button>
 
-        <!-- CENTER ROW: 3 Large Primary Actions (Annotate, Pin, 3×3 Gallery) -->
+        <!-- CENTER ROW: Streamlined 4 Core Actions (Copy, Save, Edit, Pin) -->
         <div
-          class="pointer-events-auto absolute top-1/2 left-1/2 flex -translate-x-1/2 -translate-y-1/2 items-center gap-2.5"
+          class="{hovered ? 'pointer-events-auto' : 'pointer-events-none'} absolute top-1/2 left-1/2 flex -translate-x-1/2 -translate-y-1/2 items-center gap-2"
         >
           <button
             type="button"
-            onclick={(e) => {
-              e.stopPropagation();
-              void handleAnnotate(currentItem.id);
-            }}
+            onpointerdown={(e) => onPrimaryDown(e, () => void handleCopy(currentItem.id))}
+            onclick={(e) => onKeyboardClick(e, () => void handleCopy(currentItem.id))}
+            title="Copy PNG"
+            aria-label="Copy PNG"
+            class="flex h-10 w-10 items-center justify-center rounded-[11px] border border-white/20 bg-[rgba(16,18,24,0.84)] shadow-lg transition-all hover:scale-108 hover:border-[var(--kaptu-border-accent)] hover:bg-[rgba(24,28,38,0.96)] active:scale-95 {copiedId === currentItem.id
+              ? 'border-[var(--kaptu-success)] text-[var(--kaptu-success)]'
+              : 'text-[var(--kaptu-text-primary)]'}"
+          >
+            {#if copiedId === currentItem.id}
+              <Check size={18} />
+            {:else}
+              <Copy size={18} />
+            {/if}
+          </button>
+
+          <button
+            type="button"
+            onpointerdown={(e) => onPrimaryDown(e, () => void handleSave(currentItem.id))}
+            onclick={(e) => onKeyboardClick(e, () => void handleSave(currentItem.id))}
+            title="Save PNG"
+            aria-label="Save PNG"
+            class="flex h-10 w-10 items-center justify-center rounded-[11px] border border-white/20 bg-[rgba(16,18,24,0.84)] shadow-lg transition-all hover:scale-108 hover:border-[var(--kaptu-border-accent)] hover:bg-[rgba(24,28,38,0.96)] active:scale-95 {savedId === currentItem.id
+              ? 'border-[var(--kaptu-success)] text-[var(--kaptu-success)]'
+              : 'text-[var(--kaptu-text-primary)]'}"
+          >
+            {#if savedId === currentItem.id}
+              <Check size={18} />
+            {:else}
+              <Download size={18} />
+            {/if}
+          </button>
+
+          <button
+            type="button"
+            onpointerdown={(e) => onPrimaryDown(e, () => void handleAnnotate(currentItem.id))}
+            onclick={(e) => onKeyboardClick(e, () => void handleAnnotate(currentItem.id))}
             title="Annotate & Beautify"
             aria-label="Annotate and Beautify"
-            class="flex h-10 w-10 items-center justify-center rounded-[11px] border border-white/20 bg-[rgba(16,18,24,0.82)] text-[var(--kaptu-text-primary)] shadow-lg transition-all hover:scale-108 hover:border-[var(--kaptu-border-accent)] hover:bg-[rgba(24,28,38,0.95)] active:scale-95"
+            class="flex h-10 w-10 items-center justify-center rounded-[11px] border border-white/20 bg-[rgba(16,18,24,0.84)] text-[var(--kaptu-text-primary)] shadow-lg transition-all hover:scale-108 hover:border-[var(--kaptu-border-accent)] hover:bg-[rgba(24,28,38,0.96)] active:scale-95"
           >
             <Pencil size={18} />
           </button>
 
           <button
             type="button"
-            onclick={(e) => {
-              e.stopPropagation();
-              void handlePin(currentItem.id);
-            }}
+            onpointerdown={(e) => onPrimaryDown(e, () => void handlePin(currentItem.id))}
+            onclick={(e) => onKeyboardClick(e, () => void handlePin(currentItem.id))}
             title="Pin to Screen"
             aria-label="Pin to Screen"
-            class="flex h-10 w-10 items-center justify-center rounded-[11px] border border-white/20 bg-[rgba(16,18,24,0.82)] text-[var(--kaptu-text-primary)] shadow-lg transition-all hover:scale-108 hover:border-[var(--kaptu-border-accent)] hover:bg-[rgba(24,28,38,0.95)] active:scale-95"
+            class="flex h-10 w-10 items-center justify-center rounded-[11px] border border-white/20 bg-[rgba(16,18,24,0.84)] text-[var(--kaptu-text-primary)] shadow-lg transition-all hover:scale-108 hover:border-[var(--kaptu-border-accent)] hover:bg-[rgba(24,28,38,0.96)] active:scale-95"
           >
             <Pin size={18} />
           </button>
-
-          <button
-            type="button"
-            onclick={(e) => {
-              e.stopPropagation();
-              void handleOpenGallery();
-            }}
-            title="Open 3×3 Capture Gallery"
-            aria-label="Open 3×3 Capture Gallery"
-            class="flex h-10 w-10 items-center justify-center rounded-[11px] border border-[rgba(56,189,248,0.38)] bg-[rgba(16,18,24,0.82)] text-[var(--kaptu-accent)] shadow-lg transition-all hover:scale-108 hover:border-[var(--kaptu-border-accent)] hover:bg-[rgba(56,189,248,0.2)] active:scale-95"
-          >
-            <Grid3x3 size={18} />
-          </button>
         </div>
 
-        <!-- MIDDLE-RIGHT: Vertical Position Indicator -->
-        {#if items.length > 1}
-          <div
-            class="absolute top-1/2 right-3 flex -translate-y-1/2 flex-col items-center gap-1 rounded-full border border-white/12 bg-[rgba(14,16,22,0.72)] px-1 py-1.5"
-          >
-            {#each items.slice(0, 6) as dotItem, idx (dotItem.id)}
-              <span
-                class="w-1 rounded-full transition-all duration-150 {idx === activeIndex || (activeIndex >= 6 && idx === 5)
-                  ? 'h-3.5 bg-[var(--kaptu-accent)]'
-                  : 'h-1 bg-white/38'}"
-              ></span>
-            {/each}
-          </div>
-        {/if}
-
-        <!-- BOTTOM-LEFT: Save -->
+        <!-- BOTTOM-LEFT: 3×3 Gallery -->
         <button
           type="button"
-          onclick={(e) => {
-            e.stopPropagation();
-            void handleSave(currentItem.id);
-          }}
-          title="Save PNG"
-          aria-label="Save PNG"
-          class="pointer-events-auto absolute bottom-2.5 left-2.5 flex h-9 w-9 items-center justify-center rounded-[10px] border border-white/18 bg-[rgba(16,18,24,0.78)] shadow-md transition-all hover:scale-105 hover:border-[var(--kaptu-border-accent)] hover:bg-[rgba(22,25,33,0.94)] active:scale-95 {savedId === currentItem.id
-            ? 'border-[var(--kaptu-success)] text-[var(--kaptu-success)]'
-            : 'text-[var(--kaptu-text-primary)]'}"
+          onpointerdown={(e) => onPrimaryDown(e, () => void handleOpenGallery())}
+          onclick={(e) => onKeyboardClick(e, () => void handleOpenGallery())}
+          title="Open 3×3 Capture Gallery"
+          aria-label="Open 3×3 Capture Gallery"
+          class="{hovered ? 'pointer-events-auto' : 'pointer-events-none'} absolute bottom-2.5 left-2.5 flex h-8 w-8 items-center justify-center rounded-[9px] border border-[rgba(56,189,248,0.38)] bg-[rgba(16,18,24,0.82)] text-[var(--kaptu-accent)] shadow-md transition-all hover:scale-105 hover:border-[var(--kaptu-border-accent)] hover:bg-[rgba(56,189,248,0.2)] active:scale-95"
         >
-          {#if savedId === currentItem.id}
-            <Check size={17} />
-          {:else}
-            <Download size={17} />
-          {/if}
+          <Grid3x3 size={15} />
         </button>
 
-        <!-- BOTTOM-RIGHT: Up / Down Photo Switcher -->
+        <!-- BOTTOM-RIGHT: Up / Down Photo Switcher (only when multiple captures exist) -->
         {#if items.length > 1}
           <div
-            class="pointer-events-auto absolute right-2.5 bottom-2.5 flex items-center gap-0.5 rounded-[10px] border border-white/18 bg-[rgba(16,18,24,0.8)] p-0.5 shadow-md"
+            class="{hovered ? 'pointer-events-auto' : 'pointer-events-none'} absolute right-2.5 bottom-2.5 flex items-center gap-0.5 rounded-[9px] border border-white/18 bg-[rgba(16,18,24,0.82)] p-0.5 shadow-md"
           >
             <button
               type="button"
               disabled={!canPrev}
-              onclick={(e) => {
-                e.stopPropagation();
-                stepPhoto(-1);
-              }}
+              onpointerdown={(e) => onPrimaryDown(e, () => stepPhoto(-1))}
+              onclick={(e) => onKeyboardClick(e, () => stepPhoto(-1))}
               title="Previous (newer) screenshot (↑)"
               aria-label="Previous screenshot"
-              class="flex h-8 w-8 items-center justify-center rounded-[8px] text-[var(--kaptu-text-primary)] transition-colors hover:bg-white/12 active:scale-95 disabled:pointer-events-none disabled:opacity-28"
+              class="flex h-7 w-7 items-center justify-center rounded-[7px] text-[var(--kaptu-text-primary)] transition-colors hover:bg-white/12 active:scale-95 disabled:pointer-events-none disabled:opacity-28"
             >
-              <ChevronUp size={17} />
+              <ChevronUp size={16} />
             </button>
             <button
               type="button"
               disabled={!canNext}
-              onclick={(e) => {
-                e.stopPropagation();
-                stepPhoto(1);
-              }}
+              onpointerdown={(e) => onPrimaryDown(e, () => stepPhoto(1))}
+              onclick={(e) => onKeyboardClick(e, () => stepPhoto(1))}
               title="Next (older) screenshot (↓)"
               aria-label="Next screenshot"
-              class="flex h-8 w-8 items-center justify-center rounded-[8px] text-[var(--kaptu-text-primary)] transition-colors hover:bg-white/12 active:scale-95 disabled:pointer-events-none disabled:opacity-28"
+              class="flex h-7 w-7 items-center justify-center rounded-[7px] text-[var(--kaptu-text-primary)] transition-colors hover:bg-white/12 active:scale-95 disabled:pointer-events-none disabled:opacity-28"
             >
-              <ChevronDown size={17} />
+              <ChevronDown size={16} />
             </button>
           </div>
         {/if}

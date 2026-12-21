@@ -84,7 +84,16 @@
         <button
           type="button"
           disabled={finishing}
-          onclick={() => void handleFinish()}
+          onpointerdown={(e) => {
+            if (e.button === 0) {
+              e.preventDefault();
+              e.stopPropagation();
+              void handleFinish();
+            }
+          }}
+          onclick={(e) => {
+            if (e.detail === 0) void handleFinish();
+          }}
           title="Finish & stitch scrolling capture"
           class="flex h-7 items-center gap-1 rounded-full bg-[var(--kaptu-accent)] px-3 text-xs font-semibold text-slate-950 transition-opacity hover:opacity-90 active:scale-95 disabled:opacity-60"
         >
@@ -95,7 +104,16 @@
         <button
           type="button"
           disabled={finishing}
-          onclick={() => void handleCancel()}
+          onpointerdown={(e) => {
+            if (e.button === 0) {
+              e.preventDefault();
+              e.stopPropagation();
+              void handleCancel();
+            }
+          }}
+          onclick={(e) => {
+            if (e.detail === 0) void handleCancel();
+          }}
           title="Cancel scrolling capture"
           aria-label="Cancel scrolling capture"
           class="flex h-7 w-7 items-center justify-center rounded-full text-[var(--kaptu-text-muted)] transition-colors hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)] disabled:opacity-40"
