@@ -110,6 +110,12 @@ pub enum AnnotationItem {
         rect: NormalizedRect,
         radius: f32,
     },
+    /// Irreversible 100% opaque solid-color blackout redaction.
+    Redact {
+        id: Uuid,
+        rect: NormalizedRect,
+        color: RgbaColor,
+    },
 }
 
 /// Complete vector editing state for one capture.

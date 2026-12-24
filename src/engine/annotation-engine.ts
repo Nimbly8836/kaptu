@@ -148,6 +148,7 @@ export function getItemBounds(item: AnnotationItem): NormalizedRect {
     case "ellipse":
     case "pixelate":
     case "blur":
+    case "redact":
       return item.rect;
     case "counter":
       return {
@@ -205,7 +206,8 @@ export function hitTestItemHandle(
     item.kind === "rectangle" ||
     item.kind === "ellipse" ||
     item.kind === "pixelate" ||
-    item.kind === "blur"
+    item.kind === "blur" ||
+    item.kind === "redact"
   ) {
     const r = item.rect;
     if (Math.hypot(point.x - r.x, point.y - r.y) <= tolerance) return "nw";
@@ -270,6 +272,7 @@ export function translateAnnotationItem(
     case "ellipse":
     case "pixelate":
     case "blur":
+    case "redact":
       return {
         ...item,
         rect: { ...item.rect, x: item.rect.x + dx, y: item.rect.y + dy },
@@ -311,7 +314,8 @@ export function resizeAnnotationItem(
     origin.kind === "rectangle" ||
     origin.kind === "ellipse" ||
     origin.kind === "pixelate" ||
-    origin.kind === "blur"
+    origin.kind === "blur" ||
+    origin.kind === "redact"
   ) {
     let left = origin.rect.x;
     let right = origin.rect.x + origin.rect.width;
@@ -376,6 +380,9 @@ export class AnnotationCanvasEngine {
   private baseCacheKey = "";
   private fxCanvas: HTMLCanvasElement | null = null;
   private fxCtx: CanvasRenderingContext2D | null = null;
+  private ambientSampleCanvas: HTMLCanvasElement | null = null;
+  private ambientSampleCtx: CanvasRenderingContext2D | null = null;
+  private ambientCache = new Map<string, [number, number, number]>();
   private edgeColor = "rgb(24, 26, 34)";
   private layout: BeautifierLayout = {
     canvasW: 1,
@@ -405,6 +412,9 @@ export class AnnotationCanvasEngine {
     this.baseCacheKey = "";
     this.fxCanvas = null;
     this.fxCtx = null;
+    this.ambientSampleCanvas = null;
+    this.ambientSampleCtx = null;
+    this.ambientCache.clear();
   }
 
   setSourceImage(img: HTMLImageElement): void {
@@ -619,12 +629,41 @@ export class AnnotationCanvasEngine {
       }
       ctx.clip();
 
-      // 2a. Redactions (Pixelate & Blur)
+      // 2a. Irreversible Zero-Leakage Redactions (Secure Mosaic, Frosted Wipe, Solid Redact)
+      const redactedRects: NormalizedRect[] = allItems
+        .filter(
+          (
+            it,
+          ): it is Extract<
+            AnnotationItem,
+            { kind: "pixelate" | "blur" | "redact" }
+          > => it.kind === "pixelate" || it.kind === "blur" || it.kind === "redact",
+        )
+        .map((it) => it.rect);
+
       for (const item of allItems) {
         if (item.kind === "pixelate") {
-          this.drawPixelatePreview(ctx, item.rect, item.block_size, offsetX, offsetY);
+          this.drawSecureMosaicPreview(
+            ctx,
+            item.rect,
+            item.block_size,
+            item.id,
+            offsetX,
+            offsetY,
+            redactedRects,
+          );
         } else if (item.kind === "blur") {
-          this.drawBlurPreview(ctx, item.rect, item.radius, offsetX, offsetY);
+          this.drawSecureFrostedPreview(
+            ctx,
+            item.rect,
+            item.radius,
+            item.id,
+            offsetX,
+            offsetY,
+            redactedRects,
+          );
+        } else if (item.kind === "redact") {
+          this.drawSolidRedactPreview(ctx, item.rect, item.color, offsetX, offsetY);
         }
       }
 
@@ -737,12 +776,115 @@ export class AnnotationCanvasEngine {
     ctx.restore();
   }
 
-  private drawPixelatePreview(
+  private seedFromId(id: string): number {
+    let h = 2166136261 >>> 0;
+    for (let i = 0; i < id.length; i++) {
+      h ^= id.charCodeAt(i);
+      h = Math.imul(h, 16777619) >>> 0;
+    }
+    return h >>> 0;
+  }
+
+  private hash2d(seed: number, x: number, y: number): number {
+    let h = (seed ^ Math.imul(x + 1, 374761393) ^ Math.imul(y + 1, 668265263)) >>> 0;
+    h = Math.imul(h ^ (h >>> 13), 1274126177) >>> 0;
+    return (h ^ (h >>> 16)) >>> 0;
+  }
+
+  /**
+   * Sample ONLY exterior pixels strictly outside all redacted rectangles to estimate the
+   * surrounding background ambient color (zero mutual information with redacted content).
+   */
+  private sampleOuterAmbientRgb(
+    rect: NormalizedRect,
+    excluded: NormalizedRect[],
+  ): [number, number, number] {
+    if (!this.sourceImage) return [24, 26, 32];
+    const srcW = this.sourceImage.naturalWidth;
+    const srcH = this.sourceImage.naturalHeight;
+    const x0 = Math.max(0, Math.floor(rect.x));
+    const y0 = Math.max(0, Math.floor(rect.y));
+    const x1 = Math.min(srcW, Math.ceil(rect.x + rect.width));
+    const y1 = Math.min(srcH, Math.ceil(rect.y + rect.height));
+    const cacheKey = `${this.sourceVersion}:${x0}:${y0}:${x1}:${y1}:${excluded.length}`;
+    const cached = this.ambientCache.get(cacheKey);
+    if (cached) return cached;
+
+    if (!this.ambientSampleCanvas) {
+      this.ambientSampleCanvas = document.createElement("canvas");
+      this.ambientSampleCanvas.width = 32;
+      this.ambientSampleCanvas.height = 1;
+      this.ambientSampleCtx = this.ambientSampleCanvas.getContext("2d", {
+        willReadFrequently: true,
+      });
+    }
+    const sCtx = this.ambientSampleCtx;
+    if (!sCtx) return [24, 26, 32];
+
+    const insideAny = (px: number, py: number) =>
+      excluded.some(
+        (r) => px >= r.x && px < r.x + r.width && py >= r.y && py < r.y + r.height,
+      );
+
+    const pts: Array<[number, number]> = [];
+    const rw = Math.max(1, x1 - x0);
+    const rh = Math.max(1, y1 - y0);
+    for (let i = 0; i <= 7; i++) {
+      const sx = Math.min(srcW - 1, Math.floor(x0 + (rw * i) / 7));
+      if (y0 >= 3 && !insideAny(sx, y0 - 3)) pts.push([sx, y0 - 3]);
+      if (y1 + 2 < srcH && !insideAny(sx, y1 + 2)) pts.push([sx, y1 + 2]);
+    }
+    for (let i = 0; i <= 5; i++) {
+      const sy = Math.min(srcH - 1, Math.floor(y0 + (rh * i) / 5));
+      if (x0 >= 3 && !insideAny(x0 - 3, sy)) pts.push([x0 - 3, sy]);
+      if (x1 + 2 < srcW && !insideAny(x1 + 2, sy)) pts.push([x1 + 2, sy]);
+    }
+
+    const count = Math.min(32, pts.length);
+    if (count === 0) return [24, 26, 32];
+
+    sCtx.clearRect(0, 0, 32, 1);
+    for (let i = 0; i < count; i++) {
+      const [px, py] = pts[i];
+      sCtx.drawImage(this.sourceImage, px, py, 1, 1, i, 0, 1, 1);
+    }
+
+    const data = sCtx.getImageData(0, 0, count, 1).data;
+    const rs: number[] = [];
+    const gs: number[] = [];
+    const bs: number[] = [];
+    for (let i = 0; i < count; i++) {
+      if (data[i * 4 + 3] > 16) {
+        rs.push(data[i * 4]);
+        gs.push(data[i * 4 + 1]);
+        bs.push(data[i * 4 + 2]);
+      }
+    }
+    if (rs.length === 0) return [24, 26, 32];
+    rs.sort((a, b) => a - b);
+    gs.sort((a, b) => a - b);
+    bs.sort((a, b) => a - b);
+    const mid = Math.floor(rs.length / 2);
+    const result: [number, number, number] = [rs[mid], gs[mid], bs[mid]];
+    if (this.ambientCache.size > 64) {
+      this.ambientCache.clear();
+    }
+    this.ambientCache.set(cacheKey, result);
+    return result;
+  }
+
+  /**
+   * Irreversible zero-leakage synthetic mosaic preview (matches Rust `apply_secure_mosaic`).
+   * Never reads a single source pixel inside `rect`.
+   */
+  private drawSecureMosaicPreview(
     ctx: CanvasRenderingContext2D,
     rect: NormalizedRect,
     blockSize: number,
+    id: string,
     ox: number,
     oy: number,
+    excluded: NormalizedRect[],
   ): void {
     if (!this.sourceImage) return;
     const x0 = Math.max(0, Math.floor(rect.x));
@@ -751,61 +893,108 @@ export class AnnotationCanvasEngine {
     const rh = Math.min(this.sourceImage.naturalHeight - y0, Math.ceil(rect.height));
     if (rw <= 0 || rh <= 0) return;
 
-    const block = Math.max(2, Math.round(blockSize));
-    const cols = Math.max(1, Math.round(rw / block));
-    const rows = Math.max(1, Math.round(rh / block));
+    const block = Math.max(4, Math.round(blockSize));
+    const cols = Math.max(1, Math.ceil(rw / block));
+    const rows = Math.max(1, Math.ceil(rh / block));
     const fxCtx = this.getFxContext(cols, rows);
     if (!fxCtx || !this.fxCanvas) return;
 
-    // GPU-accelerated downscale + nearest-neighbor upscale (100x faster than JS getImageData loops).
-    fxCtx.filter = "none";
-    fxCtx.imageSmoothingEnabled = true;
-    fxCtx.clearRect(0, 0, cols, rows);
-    fxCtx.drawImage(this.sourceImage, x0, y0, rw, rh, 0, 0, cols, rows);
+    const [ar, ag, ab] = this.sampleOuterAmbientRgb(rect, excluded);
+    const seed = this.seedFromId(id);
+    const imgData = fxCtx.createImageData(cols, rows);
+    const px = imgData.data;
 
-    ctx.save();
-    ctx.imageSmoothingEnabled = false;
-    ctx.drawImage(this.fxCanvas, 0, 0, cols, rows, x0 + ox, y0 + oy, rw, rh);
-    ctx.restore();
-  }
-
-  private drawBlurPreview(
-    ctx: CanvasRenderingContext2D,
-    rect: NormalizedRect,
-    radius: number,
-    ox: number,
-    oy: number,
-  ): void {
-    if (!this.sourceImage || rect.width <= 1 || rect.height <= 1) return;
-    const srcW = this.sourceImage.naturalWidth;
-    const srcH = this.sourceImage.naturalHeight;
-    const pad = Math.ceil(Math.max(4, radius * 2));
-    const sx = Math.max(0, Math.floor(rect.x - pad));
-    const sy = Math.max(0, Math.floor(rect.y - pad));
-    const sx2 = Math.min(srcW, Math.ceil(rect.x + rect.width + pad));
-    const sy2 = Math.min(srcH, Math.ceil(rect.y + rect.height + pad));
-    const sw = sx2 - sx;
-    const sh = sy2 - sy;
-    if (sw <= 1 || sh <= 1) return;
-
-    // Blur only the small cropped patch at half-resolution (30-50x faster on macOS WKWebView).
-    const patchScale = Math.min(0.5, 512 / Math.max(sw, sh));
-    const pw = Math.max(2, Math.round(sw * patchScale));
-    const ph = Math.max(2, Math.round(sh * patchScale));
-    const fxCtx = this.getFxContext(pw, ph);
-    if (!fxCtx || !this.fxCanvas) return;
-
-    fxCtx.clearRect(0, 0, pw, ph);
-    fxCtx.imageSmoothingEnabled = true;
-    fxCtx.filter = `blur(${Math.max(1, radius * 0.75 * patchScale).toFixed(2)}px)`;
-    fxCtx.drawImage(this.sourceImage, sx, sy, sw, sh, 0, 0, pw, ph);
-    fxCtx.filter = "none";
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const h1 = this.hash2d(seed, c, r);
+        const h2 = this.hash2d(seed ^ 0x9e3779b9, c + 17, r + 31);
+        const lum = Math.round(((h1 & 0xff) * 56) / 255) - 28;
+        const dr = Math.round(((h2 & 0xff) * 12) / 255) - 6;
+        const dg = Math.round((((h2 >>> 8) & 0xff) * 12) / 255) - 6;
+        const db = Math.round((((h2 >>> 16) & 0xff) * 12) / 255) - 6;
+        const idx = (r * cols + c) * 4;
+        px[idx] = Math.max(0, Math.min(255, ar + lum + dr));
+        px[idx + 1] = Math.max(0, Math.min(255, ag + lum + dg));
+        px[idx + 2] = Math.max(0, Math.min(255, ab + lum + db));
+        px[idx + 3] = 255;
+      }
+    }
+    fxCtx.putImageData(imgData, 0, 0);
 
     ctx.save();
     ctx.beginPath();
-    ctx.rect(rect.x + ox, rect.y + oy, rect.width, rect.height);
+    ctx.rect(x0 + ox, y0 + oy, rw, rh);
     ctx.clip();
-    ctx.drawImage(this.fxCanvas, 0, 0, pw, ph, sx + ox, sy + oy, sw, sh);
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(this.fxCanvas, 0, 0, cols, rows, x0 + ox, y0 + oy, cols * block, rows * block);
+    ctx.restore();
+  }
+
+  /**
+   * Irreversible zero-leakage frosted ambient cover preview (matches Rust `apply_secure_frosted`).
+   * Never reads a single source pixel inside `rect`.
+   */
+  private drawSecureFrostedPreview(
+    ctx: CanvasRenderingContext2D,
+    rect: NormalizedRect,
+    radius: number,
+    id: string,
+    ox: number,
+    oy: number,
+    excluded: NormalizedRect[],
+  ): void {
+    if (!this.sourceImage || rect.width <= 1 || rect.height <= 1) return;
+    const x0 = Math.max(0, Math.floor(rect.x));
+    const y0 = Math.max(0, Math.floor(rect.y));
+    const rw = Math.min(this.sourceImage.naturalWidth - x0, Math.ceil(rect.width));
+    const rh = Math.min(this.sourceImage.naturalHeight - y0, Math.ceil(rect.height));
+    if (rw <= 1 || rh <= 1) return;
+
+    const cell = Math.max(6, Math.min(48, Math.round(radius * 1.4)));
+    const gridW = Math.max(2, Math.ceil(rw / cell) + 1);
+    const gridH = Math.max(2, Math.ceil(rh / cell) + 1);
+    const fxCtx = this.getFxContext(gridW, gridH);
+    if (!fxCtx || !this.fxCanvas) return;
+
+    const [ar, ag, ab] = this.sampleOuterAmbientRgb(rect, excluded);
+    const seed = this.seedFromId(id) ^ 0xa5a55a5a;
+    const imgData = fxCtx.createImageData(gridW, gridH);
+    const px = imgData.data;
+
+    for (let gy = 0; gy < gridH; gy++) {
+      for (let gx = 0; gx < gridW; gx++) {
+        const hv = this.hash2d(seed, gx, gy);
+        const delta = Math.round(((hv & 0xff) * 42) / 255) - 21;
+        const idx = (gy * gridW + gx) * 4;
+        px[idx] = Math.max(0, Math.min(255, ar + delta));
+        px[idx + 1] = Math.max(0, Math.min(255, ag + delta));
+        px[idx + 2] = Math.max(0, Math.min(255, ab + delta));
+        px[idx + 3] = 255;
+      }
+    }
+    fxCtx.putImageData(imgData, 0, 0);
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(x0 + ox, y0 + oy, rw, rh);
+    ctx.clip();
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(this.fxCanvas, 0, 0, gridW, gridH, x0 + ox, y0 + oy, rw, rh);
+    ctx.restore();
+  }
+
+  /** Irreversible 100% opaque solid blackout/color redaction preview. */
+  private drawSolidRedactPreview(
+    ctx: CanvasRenderingContext2D,
+    rect: NormalizedRect,
+    color: { r: number; g: number; b: number; a: number },
+    ox: number,
+    oy: number,
+  ): void {
+    if (rect.width <= 0 || rect.height <= 0) return;
+    ctx.save();
+    ctx.fillStyle = `rgb(${color.r}, ${color.g}, ${color.b})`;
+    ctx.fillRect(rect.x + ox, rect.y + oy, rect.width, rect.height);
     ctx.restore();
   }
 
@@ -991,6 +1180,7 @@ export class AnnotationCanvasEngine {
 
       case "pixelate":
       case "blur":
+      case "redact":
         break;
     }
     ctx.restore();
@@ -1029,6 +1219,7 @@ export class AnnotationCanvasEngine {
         item.kind === "ellipse" ||
         item.kind === "pixelate" ||
         item.kind === "blur" ||
+        item.kind === "redact" ||
         item.kind === "text"
       ) {
         drawHandle(b.x + ox, b.y + oy);

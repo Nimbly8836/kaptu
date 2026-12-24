@@ -272,18 +272,56 @@ pub fn render_scene_rgba(
         (0.0, 0.0, width, height, rgba.to_vec())
     };
 
-    // 2. Apply pixel redaction items (Pixelate & Blur) directly on straight RGBA pixels.
+    // 2. Apply irreversible zero-leakage redaction items (Mosaic, Frosted Blur, Solid Redact).
+    // Collect all redacted bounds upfront so perimeter ambient sampling NEVER touches pixels
+    // belonging to another overlapping redaction region either.
+    let all_redacted_bounds: Vec<(u32, u32, u32, u32)> = spec
+        .scene
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            AnnotationItem::Pixelate { rect, .. }
+            | AnnotationItem::Blur { rect, .. }
+            | AnnotationItem::Redact { rect, .. } => {
+                clamp_rect_bounds(shift_rect(*rect, -crop_x, -crop_y), cur_w, cur_h)
+            }
+            _ => None,
+        })
+        .collect();
+
     for item in &spec.scene.items {
         match item {
             AnnotationItem::Pixelate {
-                rect, block_size, ..
+                id,
+                rect,
+                block_size,
             } => {
                 let shifted = shift_rect(*rect, -crop_x, -crop_y);
-                apply_pixelate(&mut cur_rgba, cur_w, cur_h, shifted, (*block_size).max(2));
+                apply_secure_mosaic(
+                    &mut cur_rgba,
+                    cur_w,
+                    cur_h,
+                    shifted,
+                    (*block_size).max(4),
+                    *id,
+                    &all_redacted_bounds,
+                );
             }
-            AnnotationItem::Blur { rect, radius, .. } => {
+            AnnotationItem::Blur { id, rect, radius } => {
                 let shifted = shift_rect(*rect, -crop_x, -crop_y);
-                apply_box_gaussian_blur(&mut cur_rgba, cur_w, cur_h, shifted, radius.max(1.0));
+                apply_secure_frosted(
+                    &mut cur_rgba,
+                    cur_w,
+                    cur_h,
+                    shifted,
+                    radius.max(4.0),
+                    *id,
+                    &all_redacted_bounds,
+                );
+            }
+            AnnotationItem::Redact { rect, color, .. } => {
+                let shifted = shift_rect(*rect, -crop_x, -crop_y);
+                apply_solid_redact(&mut cur_rgba, cur_w, cur_h, shifted, *color);
             }
             _ => {}
         }
@@ -342,127 +380,246 @@ fn clamp_rect_bounds(rect: NormalizedRect, w: u32, h: u32) -> Option<(u32, u32, 
     }
 }
 
-fn apply_pixelate(rgba: &mut [u8], w: u32, h: u32, rect: NormalizedRect, block: u32) {
+#[inline]
+fn splitmix64(mut x: u64) -> u64 {
+    x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ (x >> 31)
+}
+
+#[inline]
+fn uuid_seed(id: uuid::Uuid) -> u64 {
+    let b = id.as_bytes();
+    let lo = u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]);
+    let hi = u64::from_le_bytes([b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]]);
+    splitmix64(lo ^ hi.rotate_left(17))
+}
+
+#[inline]
+fn point_inside_any(x: u32, y: u32, excluded: &[(u32, u32, u32, u32)]) -> bool {
+    excluded
+        .iter()
+        .any(|&(rx0, ry0, rx1, ry1)| x >= rx0 && x < rx1 && y >= ry0 && y < ry1)
+}
+
+/// Sample ONLY pixels strictly outside all redacted rectangles to estimate the surrounding
+/// ambient background color (channel-wise median, immune to stray text touching the border).
+///
+/// Guarantees zero mutual information (`I(output; secret) == 0`) with any pixel inside `rect`.
+fn sample_outer_ambient_rgb(
+    rgba: &[u8],
+    w: u32,
+    h: u32,
+    bounds: (u32, u32, u32, u32),
+    excluded: &[(u32, u32, u32, u32)],
+) -> [u8; 3] {
+    let (x0, y0, x1, y1) = bounds;
+    let mut rs = Vec::with_capacity(64);
+    let mut gs = Vec::with_capacity(64);
+    let mut bs = Vec::with_capacity(64);
+    let stride = w as usize;
+
+    let mut push_sample = |sx: u32, sy: u32| {
+        if sx < w && sy < h && !point_inside_any(sx, sy, excluded) {
+            let idx = ((sy as usize) * stride + (sx as usize)) * 4;
+            if idx + 3 < rgba.len() && rgba[idx + 3] > 16 {
+                rs.push(rgba[idx]);
+                gs.push(rgba[idx + 1]);
+                bs.push(rgba[idx + 2]);
+            }
+        }
+    };
+
+    let rw = (x1 - x0).max(1);
+    let rh = (y1 - y0).max(1);
+    let h_steps = 12u32;
+    let v_steps = 8u32;
+
+    for offset in [2u32, 4u32] {
+        // Top & bottom exterior rows
+        for i in 0..=h_steps {
+            let sx = x0 + (rw.saturating_sub(1) * i) / h_steps;
+            if y0 >= offset {
+                push_sample(sx, y0 - offset);
+            }
+            if y1 + offset - 1 < h {
+                push_sample(sx, y1 + offset - 1);
+            }
+        }
+        // Left & right exterior columns
+        for i in 0..=v_steps {
+            let sy = y0 + (rh.saturating_sub(1) * i) / v_steps;
+            if x0 >= offset {
+                push_sample(x0 - offset, sy);
+            }
+            if x1 + offset - 1 < w {
+                push_sample(x1 + offset - 1, sy);
+            }
+        }
+    }
+
+    if rs.is_empty() {
+        return [24, 26, 32];
+    }
+
+    rs.sort_unstable();
+    gs.sort_unstable();
+    bs.sort_unstable();
+    let mid = rs.len() / 2;
+    [rs[mid], gs[mid], bs[mid]]
+}
+
+/// Irreversible zero-leakage synthetic mosaic: NEVER reads any source pixel inside `rect`.
+///
+/// Generates deterministic synthetic mosaic tiles tinted around the outer ambient background
+/// color so depixelization tools (Depix, neural unblurring) cannot recover a single bit.
+fn apply_secure_mosaic(
+    rgba: &mut [u8],
+    w: u32,
+    h: u32,
+    rect: NormalizedRect,
+    block: u32,
+    id: uuid::Uuid,
+    excluded: &[(u32, u32, u32, u32)],
+) {
     let Some((x0, y0, x1, y1)) = clamp_rect_bounds(rect, w, h) else {
         return;
     };
+    let ambient = sample_outer_ambient_rgb(rgba, w, h, (x0, y0, x1, y1), excluded);
+    let seed = uuid_seed(id);
     let stride = w as usize;
+
+    let mut row = 0u64;
     let mut by = y0;
     while by < y1 {
         let by_end = (by + block).min(y1);
+        let mut col = 0u64;
         let mut bx = x0;
         while bx < x1 {
             let bx_end = (bx + block).min(x1);
-            let mut sum = [0u64; 4];
-            let mut count = 0u64;
+            let h1 = splitmix64(
+                seed ^ col.wrapping_mul(0x9e37_79b9_7f4a_7c15)
+                    ^ row.wrapping_mul(0xbf58_476d_1ce4_e5b9),
+            );
+            let h2 = splitmix64(h1);
+
+            // Synthetic luminance variation (-28..=+28) + subtle chroma variation (-6..=+6)
+            let lum_jitter = ((h1 & 0xff) as i32 * 56 / 255) - 28;
+            let dr = (((h2) & 0xff) as i32 * 12 / 255) - 6;
+            let dg = (((h2 >> 8) & 0xff) as i32 * 12 / 255) - 6;
+            let db = (((h2 >> 16) & 0xff) as i32 * 12 / 255) - 6;
+
+            let tile = [
+                (i32::from(ambient[0]) + lum_jitter + dr).clamp(0, 255) as u8,
+                (i32::from(ambient[1]) + lum_jitter + dg).clamp(0, 255) as u8,
+                (i32::from(ambient[2]) + lum_jitter + db).clamp(0, 255) as u8,
+                255u8,
+            ];
+
             for py in by..by_end {
+                let row_off = (py as usize) * stride;
                 for px in bx..bx_end {
-                    let idx = ((py as usize) * stride + (px as usize)) * 4;
-                    sum[0] += u64::from(rgba[idx]);
-                    sum[1] += u64::from(rgba[idx + 1]);
-                    sum[2] += u64::from(rgba[idx + 2]);
-                    sum[3] += u64::from(rgba[idx + 3]);
-                    count += 1;
-                }
-            }
-            if let Some(denom) = std::num::NonZeroU64::new(count) {
-                let d = denom.get();
-                let avg = [
-                    (sum[0] / d) as u8,
-                    (sum[1] / d) as u8,
-                    (sum[2] / d) as u8,
-                    (sum[3] / d) as u8,
-                ];
-                for py in by..by_end {
-                    for px in bx..bx_end {
-                        let idx = ((py as usize) * stride + (px as usize)) * 4;
-                        rgba[idx..idx + 4].copy_from_slice(&avg);
-                    }
+                    let idx = (row_off + (px as usize)) * 4;
+                    rgba[idx..idx + 4].copy_from_slice(&tile);
                 }
             }
             bx = bx_end;
+            col += 1;
         }
         by = by_end;
+        row += 1;
     }
 }
 
-/// Fast 3-pass separable box blur approximating a true Gaussian blur strictly inside `rect`.
-fn apply_box_gaussian_blur(rgba: &mut [u8], w: u32, h: u32, rect: NormalizedRect, radius: f32) {
+/// Irreversible zero-leakage frosted ambient cover: NEVER reads any source pixel inside `rect`.
+///
+/// Replaces the region with smooth value-noise frosted texture tinted to the exterior ambient
+/// color so zero character silhouettes or frequency components survive deconvolution attacks.
+fn apply_secure_frosted(
+    rgba: &mut [u8],
+    w: u32,
+    h: u32,
+    rect: NormalizedRect,
+    radius: f32,
+    id: uuid::Uuid,
+    excluded: &[(u32, u32, u32, u32)],
+) {
     let Some((x0, y0, x1, y1)) = clamp_rect_bounds(rect, w, h) else {
         return;
     };
+    let ambient = sample_outer_ambient_rgb(rgba, w, h, (x0, y0, x1, y1), excluded);
+    let seed = uuid_seed(id) ^ 0xa5a5_5a5a_f0f0_0f0f;
     let rw = (x1 - x0) as usize;
     let rh = (y1 - y0) as usize;
-    let r = (radius.round() as usize).clamp(1, 64);
+    let cell = (radius * 1.4).round().clamp(6.0, 48.0);
+    let grid_w = ((rw as f32 / cell).ceil() as usize) + 2;
+    let grid_h = ((rh as f32 / cell).ceil() as usize) + 2;
 
-    let mut buf = crop_rgba_raw(w, rgba, x0, y0, rw as u32, rh as u32);
-    let mut tmp = vec![0u8; buf.len()];
-
-    for _ in 0..3 {
-        box_blur_h_rgba(&buf, &mut tmp, rw, rh, r);
-        box_blur_v_rgba(&tmp, &mut buf, rw, rh, r);
+    // Coarse deterministic lattice for smooth frosted cloud variation.
+    let mut lattice = vec![0.0f32; grid_w * grid_h];
+    for gy in 0..grid_h {
+        for gx in 0..grid_w {
+            let hv = splitmix64(
+                seed ^ (gx as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+                    ^ (gy as u64).wrapping_mul(0x94d0_49bb_1331_11eb),
+            );
+            let unit = ((hv & 0xffff) as f32) / 65535.0; // 0.0..=1.0
+            lattice[gy * grid_w + gx] = (unit * 2.0 - 1.0) * 20.0;
+        }
     }
 
-    let stride = (w as usize) * 4;
-    let row_bytes = rw * 4;
-    for row in 0..rh {
-        let dst_off = ((y0 as usize) + row) * stride + (x0 as usize) * 4;
-        let src_off = row * row_bytes;
-        rgba[dst_off..dst_off + row_bytes].copy_from_slice(&buf[src_off..src_off + row_bytes]);
+    let stride = w as usize;
+    for ly in 0..rh {
+        let fy = (ly as f32) / cell;
+        let gy = (fy.floor() as usize).min(grid_h - 2);
+        let ty = fy - (gy as f32);
+        let sy = ty * ty * (3.0 - 2.0 * ty);
+        let row_off = ((y0 as usize) + ly) * stride;
+
+        for lx in 0..rw {
+            let fx = (lx as f32) / cell;
+            let gx = (fx.floor() as usize).min(grid_w - 2);
+            let tx = fx - (gx as f32);
+            let sx = tx * tx * (3.0 - 2.0 * tx);
+
+            let v00 = lattice[gy * grid_w + gx];
+            let v10 = lattice[gy * grid_w + gx + 1];
+            let v01 = lattice[(gy + 1) * grid_w + gx];
+            let v11 = lattice[(gy + 1) * grid_w + gx + 1];
+            let top = v00 + (v10 - v00) * sx;
+            let bot = v01 + (v11 - v01) * sx;
+            let cloud = top + (bot - top) * sy;
+
+            // Fine frosted micro-grain (-5..=+5)
+            let gh = splitmix64(
+                seed ^ ((lx as u64).wrapping_mul(0x517c_c1b7_2722_0a95))
+                    ^ ((ly as u64).wrapping_mul(0x2545_f491_4f6c_dd1d)),
+            );
+            let grain = (((gh & 0xff) as f32) / 255.0 * 10.0) - 5.0;
+            let delta = (cloud + grain).round() as i32;
+
+            let idx = (row_off + (x0 as usize) + lx) * 4;
+            rgba[idx] = (i32::from(ambient[0]) + delta).clamp(0, 255) as u8;
+            rgba[idx + 1] = (i32::from(ambient[1]) + delta).clamp(0, 255) as u8;
+            rgba[idx + 2] = (i32::from(ambient[2]) + delta).clamp(0, 255) as u8;
+            rgba[idx + 3] = 255;
+        }
     }
 }
 
-fn box_blur_h_rgba(src: &[u8], dst: &mut [u8], w: usize, h: usize, r: usize) {
-    let denom = (2 * r + 1) as u32;
-    for y in 0..h {
-        let row = y * w;
-        let mut acc = [0u32; 4];
-        for i in -(r as isize)..=(r as isize) {
-            let x = i.clamp(0, (w - 1) as isize) as usize;
-            let idx = (row + x) * 4;
-            for c in 0..4 {
-                acc[c] += u32::from(src[idx + c]);
-            }
-        }
-        for x in 0..w {
-            let out_idx = (row + x) * 4;
-            for c in 0..4 {
-                dst[out_idx + c] = (acc[c] / denom) as u8;
-            }
-            let remove_x = x.saturating_sub(r);
-            let add_x = (x + r + 1).min(w - 1);
-            let r_idx = (row + remove_x) * 4;
-            let a_idx = (row + add_x) * 4;
-            for c in 0..4 {
-                acc[c] = acc[c] + u32::from(src[a_idx + c]) - u32::from(src[r_idx + c]);
-            }
-        }
-    }
-}
-
-fn box_blur_v_rgba(src: &[u8], dst: &mut [u8], w: usize, h: usize, r: usize) {
-    let denom = (2 * r + 1) as u32;
-    for x in 0..w {
-        let mut acc = [0u32; 4];
-        for i in -(r as isize)..=(r as isize) {
-            let y = i.clamp(0, (h - 1) as isize) as usize;
-            let idx = (y * w + x) * 4;
-            for c in 0..4 {
-                acc[c] += u32::from(src[idx + c]);
-            }
-        }
-        for y in 0..h {
-            let out_idx = (y * w + x) * 4;
-            for c in 0..4 {
-                dst[out_idx + c] = (acc[c] / denom) as u8;
-            }
-            let remove_y = y.saturating_sub(r);
-            let add_y = (y + r + 1).min(h - 1);
-            let r_idx = (remove_y * w + x) * 4;
-            let a_idx = (add_y * w + x) * 4;
-            for c in 0..4 {
-                acc[c] = acc[c] + u32::from(src[a_idx + c]) - u32::from(src[r_idx + c]);
-            }
+/// Irreversible 100% opaque solid blackout/color redaction.
+fn apply_solid_redact(rgba: &mut [u8], w: u32, h: u32, rect: NormalizedRect, color: RgbaColor) {
+    let Some((x0, y0, x1, y1)) = clamp_rect_bounds(rect, w, h) else {
+        return;
+    };
+    let fill = [color.r, color.g, color.b, 255u8];
+    let stride = w as usize;
+    for py in y0..y1 {
+        let row_off = (py as usize) * stride;
+        for px in x0..x1 {
+            let idx = (row_off + (px as usize)) * 4;
+            rgba[idx..idx + 4].copy_from_slice(&fill);
         }
     }
 }
@@ -848,7 +1005,9 @@ fn draw_vector_item(pixmap: &mut Pixmap, item: &AnnotationItem, ox: f32, oy: f32
 
             draw_text_top_left(pixmap, text, x, y, size, *color);
         }
-        AnnotationItem::Pixelate { .. } | AnnotationItem::Blur { .. } => {}
+        AnnotationItem::Pixelate { .. }
+        | AnnotationItem::Blur { .. }
+        | AnnotationItem::Redact { .. } => {}
     }
 }
 
@@ -1330,13 +1489,99 @@ mod tests {
         let (w, h, out) = render_scene_rgba(80, 80, &rgba, &spec).unwrap();
         assert_eq!((w, h), (80, 80));
 
-        // Pixelated 16x16 block averages (200,0,0) and (200,200,200) -> ~(200,100,100).
-        assert_eq!(out[0], 200);
-        assert!(out[1] >= 95 && out[1] <= 105);
+        // Secure Mosaic completely destroys the original (200,0,0)/(200,200,200) pixels inside (0..16, 0..16)
+        // and synthesizes opaque tiles around the outside ambient background (~20,20,20).
+        assert_eq!(out[3], 255);
+        assert!(
+            out[0] < 90,
+            "red secret channel (200) must be replaced by dark ambient synthetic mosaic, got {}",
+            out[0]
+        );
 
         // Arrow midpoint (40, 40) should be sky cyan.
         let arrow_idx = (40 * 80 + 40) * 4;
         assert!(out[arrow_idx + 2] > 200);
+    }
+
+    #[test]
+    fn redaction_modes_are_mathematically_zero_leakage() {
+        // Two images with identical exterior background (30, 34, 42) but completely different
+        // secret pixels inside three redacted boxes (including overlapping regions!).
+        let w = 120u32;
+        let h = 80u32;
+        let mut img_a = vec![0u8; (w * h * 4) as usize];
+        let mut img_b = vec![0u8; (w * h * 4) as usize];
+        for px in img_a.as_chunks_mut::<4>().0 {
+            *px = [30, 34, 42, 255];
+        }
+        for px in img_b.as_chunks_mut::<4>().0 {
+            *px = [30, 34, 42, 255];
+        }
+
+        // Write completely different high-contrast secret patterns inside all three redacted regions.
+        for y in 12..64u32 {
+            for x in 10..110u32 {
+                let idx = ((y * w + x) * 4) as usize;
+                // Secret A: bright white/red stripe password pattern
+                let stripe = if (x + y) % 3 == 0 { 255 } else { 0 };
+                img_a[idx..idx + 4].copy_from_slice(&[255, stripe, 0, 255]);
+                // Secret B: completely different cyan/green checkerboard
+                let check = if ((x / 2) + (y / 2)) % 2 == 0 {
+                    255
+                } else {
+                    10
+                };
+                img_b[idx..idx + 4].copy_from_slice(&[0, check, 255, 255]);
+            }
+        }
+
+        let spec = ExportSpec {
+            scene: AnnotationScene {
+                source_width: w,
+                source_height: h,
+                crop: None,
+                items: vec![
+                    AnnotationItem::Pixelate {
+                        id: Uuid::from_u128(0x1111_2222_3333_4444_5555_6666_7777_8888),
+                        rect: NormalizedRect {
+                            x: 10.0,
+                            y: 12.0,
+                            width: 40.0,
+                            height: 52.0,
+                        },
+                        block_size: 10,
+                    },
+                    AnnotationItem::Blur {
+                        id: Uuid::from_u128(0xaaaa_bbbb_cccc_dddd_eeee_ffff_0000_1111),
+                        rect: NormalizedRect {
+                            x: 42.0, // intentionally overlaps Pixelate!
+                            y: 12.0,
+                            width: 38.0,
+                            height: 52.0,
+                        },
+                        radius: 12.0,
+                    },
+                    AnnotationItem::Redact {
+                        id: Uuid::from_u128(0x9999_8888_7777_6666_5555_4444_3333_2222),
+                        rect: NormalizedRect {
+                            x: 76.0, // intentionally overlaps Blur!
+                            y: 12.0,
+                            width: 34.0,
+                            height: 52.0,
+                        },
+                        color: RgbaColor::rgb(12, 14, 18),
+                    },
+                ],
+            },
+            background: BackgroundSpec::default(),
+            ..ExportSpec::default()
+        };
+
+        let (_, _, out_a) = render_scene_rgba(w, h, &img_a, &spec).unwrap();
+        let (_, _, out_b) = render_scene_rgba(w, h, &img_b, &spec).unwrap();
+
+        // Bit-for-bit identical output proves 0 bits of secret data leaked into the exported image!
+        assert_eq!(out_a, out_b);
     }
 
     #[test]

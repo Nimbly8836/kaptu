@@ -9,6 +9,7 @@
     Crop,
     Download,
     Droplet,
+    EyeOff,
     Grid2x2,
     Hash,
     Highlighter,
@@ -19,6 +20,7 @@
     Pin,
     Redo2,
     RotateCcw,
+    ShieldCheck,
     SlidersHorizontal,
     Sparkles,
     Square,
@@ -144,6 +146,7 @@
   let textPillBg = $state(false);
   let pixelateBlockSize = $state(16);
   let blurRadius = $state(14);
+  let redactColor = $state<RgbaColor>({ r: 13, g: 15, b: 20, a: 255 });
   let exportFormat = $state<ExportFormat>("png");
   let jpegQuality = $state(92);
   let modifierStyle = $state<ModifierStyle>("ctrl");
@@ -456,6 +459,9 @@
       case "blur":
         blurRadius = Math.round(item.radius);
         break;
+      case "redact":
+        redactColor = { ...item.color };
+        break;
     }
   }
 
@@ -475,7 +481,11 @@
   }
 
   function applyColorToSelected(color: RgbaColor, commit = true) {
-    activeColor = { ...color };
+    if (tool === "redact" || selectedItem?.kind === "redact") {
+      redactColor = { ...color, a: 255 };
+    } else {
+      activeColor = { ...color };
+    }
     updateSelectedLive((item) => {
       switch (item.kind) {
         case "arrow":
@@ -485,6 +495,8 @@
         case "freehand":
         case "highlighter":
           return { ...item, color: { ...color } };
+        case "redact":
+          return { ...item, color: { ...color, a: 255 } };
         case "rectangle":
         case "ellipse":
           return { ...item, stroke_color: { ...color } };
@@ -548,6 +560,44 @@
       (item) => (item.kind === "blur" ? { ...item, radius } : item),
       commit,
     );
+  }
+
+  function switchRedactionStyle(target: "redact" | "pixelate" | "blur") {
+    tool = target;
+    if (
+      selectedItem &&
+      (selectedItem.kind === "redact" ||
+        selectedItem.kind === "pixelate" ||
+        selectedItem.kind === "blur")
+    ) {
+      updateSelectedLive((item) => {
+        if (item.kind !== "redact" && item.kind !== "pixelate" && item.kind !== "blur") {
+          return item;
+        }
+        if (target === "redact") {
+          return {
+            kind: "redact",
+            id: item.id,
+            rect: { ...item.rect },
+            color: { ...redactColor, a: 255 },
+          };
+        }
+        if (target === "pixelate") {
+          return {
+            kind: "pixelate",
+            id: item.id,
+            rect: { ...item.rect },
+            block_size: pixelateBlockSize,
+          };
+        }
+        return {
+          kind: "blur",
+          id: item.id,
+          rect: { ...item.rect },
+          radius: blurRadius,
+        };
+      }, true);
+    }
   }
 
   function duplicateSelected() {
@@ -839,6 +889,14 @@
           stroke_width: Math.max(14, strokeWidth * 4),
         };
         break;
+      case "redact":
+        liveDraftItem = {
+          kind: "redact",
+          id,
+          rect: { x: pt.x, y: pt.y, width: 0, height: 0 },
+          color: { ...redactColor, a: 255 },
+        };
+        break;
       case "pixelate":
         liveDraftItem = {
           kind: "pixelate",
@@ -960,6 +1018,7 @@
           break;
         case "rectangle":
         case "ellipse":
+        case "redact":
         case "pixelate":
         case "blur":
           liveDraftItem.rect = box;
@@ -1003,6 +1062,7 @@
           ? Math.hypot(item.end.x - item.start.x, item.end.y - item.start.y) >= 4
           : item.kind === "rectangle" ||
               item.kind === "ellipse" ||
+              item.kind === "redact" ||
               item.kind === "pixelate" ||
               item.kind === "blur"
             ? item.rect.width >= 4 && item.rect.height >= 4
@@ -1137,6 +1197,7 @@
       t: "text",
       h: "highlighter",
       d: "freehand",
+      x: "redact",
       p: "pixelate",
       b: "blur",
       c: "crop",
@@ -1222,8 +1283,9 @@
     { id: "text", label: "Text", key: "T" },
     { id: "highlighter", label: "Highlight", key: "H" },
     { id: "freehand", label: "Pen", key: "D" },
-    { id: "pixelate", label: "Mosaic", key: "P" },
-    { id: "blur", label: "Blur", key: "B" },
+    { id: "redact", label: "Solid Redact (Uncrackable)", key: "X" },
+    { id: "pixelate", label: "Secure Mosaic (Uncrackable)", key: "P" },
+    { id: "blur", label: "Secure Frosted (Uncrackable)", key: "B" },
     { id: "crop", label: "Crop", key: "C" },
   ];
 </script>
@@ -1291,6 +1353,7 @@
           {:else if t.id === "text"}<Type size={14} />
           {:else if t.id === "highlighter"}<Highlighter size={14} />
           {:else if t.id === "freehand"}<PenTool size={14} />
+          {:else if t.id === "redact"}<EyeOff size={14} />
           {:else if t.id === "pixelate"}<Grid2x2 size={14} />
           {:else if t.id === "blur"}<Droplet size={14} />
           {:else if t.id === "crop"}<Crop size={14} />
@@ -1648,39 +1711,82 @@
               </div>
             </div>
 
-            <label class="flex flex-col gap-1.5 text-xs">
-              <div class="flex justify-between text-[11px] text-[var(--kaptu-text-secondary)]">
-                <span>Mosaic Block Size</span>
-                <span class="kaptu-mono-nums">{pixelateBlockSize}px</span>
+            <!-- Irreversible Zero-Leakage Privacy Redaction Controls -->
+            <div class="flex flex-col gap-2.5 rounded-[var(--kaptu-radius-md)] border border-emerald-400/20 bg-emerald-500/[0.05] p-2.5">
+              <div class="flex items-center justify-between">
+                <span class="flex items-center gap-1.5 text-[11px] font-semibold text-emerald-300">
+                  <ShieldCheck size={13} />
+                  <span>Irreversible Redact</span>
+                </span>
+                <span class="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[9.5px] font-medium text-emerald-300">
+                  0-Leak
+                </span>
               </div>
-              <input
-                type="range"
-                min="6"
-                max="32"
-                step="2"
-                value={pixelateBlockSize}
-                oninput={(e) => applyPixelateBlockToSelected(Number((e.currentTarget as HTMLInputElement).value), false)}
-                onchange={(e) => applyPixelateBlockToSelected(Number((e.currentTarget as HTMLInputElement).value), true)}
-                class="accent-[var(--kaptu-accent)]"
-              />
-            </label>
 
-            <label class="flex flex-col gap-1.5 text-xs">
-              <div class="flex justify-between text-[11px] text-[var(--kaptu-text-secondary)]">
-                <span>Gaussian Blur Radius</span>
-                <span class="kaptu-mono-nums">{blurRadius}px</span>
+              <div class="grid grid-cols-3 gap-1">
+                <button
+                  type="button"
+                  onclick={() => switchRedactionStyle("redact")}
+                  class="rounded-[6px] py-1 text-[11px] font-medium transition-colors {(selectedItem?.kind ?? tool) === 'redact'
+                    ? 'bg-emerald-400/20 text-emerald-200 ring-1 ring-emerald-400/40'
+                    : 'bg-white/[0.04] text-[var(--kaptu-text-secondary)] hover:bg-white/[0.08]'}"
+                >
+                  Solid
+                </button>
+                <button
+                  type="button"
+                  onclick={() => switchRedactionStyle("pixelate")}
+                  class="rounded-[6px] py-1 text-[11px] font-medium transition-colors {(selectedItem?.kind ?? tool) === 'pixelate'
+                    ? 'bg-emerald-400/20 text-emerald-200 ring-1 ring-emerald-400/40'
+                    : 'bg-white/[0.04] text-[var(--kaptu-text-secondary)] hover:bg-white/[0.08]'}"
+                >
+                  Mosaic
+                </button>
+                <button
+                  type="button"
+                  onclick={() => switchRedactionStyle("blur")}
+                  class="rounded-[6px] py-1 text-[11px] font-medium transition-colors {(selectedItem?.kind ?? tool) === 'blur'
+                    ? 'bg-emerald-400/20 text-emerald-200 ring-1 ring-emerald-400/40'
+                    : 'bg-white/[0.04] text-[var(--kaptu-text-secondary)] hover:bg-white/[0.08]'}"
+                >
+                  Frosted
+                </button>
               </div>
-              <input
-                type="range"
-                min="4"
-                max="32"
-                step="1"
-                value={blurRadius}
-                oninput={(e) => applyBlurRadiusToSelected(Number((e.currentTarget as HTMLInputElement).value), false)}
-                onchange={(e) => applyBlurRadiusToSelected(Number((e.currentTarget as HTMLInputElement).value), true)}
-                class="accent-[var(--kaptu-accent)]"
-              />
-            </label>
+
+              <label class="flex flex-col gap-1 text-xs">
+                <div class="flex justify-between text-[11px] text-[var(--kaptu-text-secondary)]">
+                  <span>Mosaic Tile Size</span>
+                  <span class="kaptu-mono-nums">{pixelateBlockSize}px</span>
+                </div>
+                <input
+                  type="range"
+                  min="6"
+                  max="32"
+                  step="2"
+                  value={pixelateBlockSize}
+                  oninput={(e) => applyPixelateBlockToSelected(Number((e.currentTarget as HTMLInputElement).value), false)}
+                  onchange={(e) => applyPixelateBlockToSelected(Number((e.currentTarget as HTMLInputElement).value), true)}
+                  class="accent-emerald-400"
+                />
+              </label>
+
+              <label class="flex flex-col gap-1 text-xs">
+                <div class="flex justify-between text-[11px] text-[var(--kaptu-text-secondary)]">
+                  <span>Frosted Texture</span>
+                  <span class="kaptu-mono-nums">{blurRadius}px</span>
+                </div>
+                <input
+                  type="range"
+                  min="4"
+                  max="32"
+                  step="1"
+                  value={blurRadius}
+                  oninput={(e) => applyBlurRadiusToSelected(Number((e.currentTarget as HTMLInputElement).value), false)}
+                  onchange={(e) => applyBlurRadiusToSelected(Number((e.currentTarget as HTMLInputElement).value), true)}
+                  class="accent-emerald-400"
+                />
+              </label>
+            </div>
           </div>
 
           <!-- Selected Item Actions -->

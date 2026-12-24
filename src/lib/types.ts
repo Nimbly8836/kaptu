@@ -211,6 +211,7 @@ export type AnnotationTool =
   | "text"
   | "highlighter"
   | "freehand"
+  | "redact"
   | "pixelate"
   | "blur"
   | "crop";
@@ -291,6 +292,12 @@ export type AnnotationItem =
       id: string;
       rect: NormalizedRect;
       radius: number;
+    }
+  | {
+      kind: "redact";
+      id: string;
+      rect: NormalizedRect;
+      color: RgbaColor;
     };
 
 export interface AnnotationScene {
