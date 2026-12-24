@@ -32,4 +32,6 @@ package() {
   install -Dm644 "$src/packaging/linux/kaptu.desktop" "$pkgdir/usr/share/applications/kaptu.desktop"
   install -Dm644 "$src/src-tauri/icons/128x128.png" "$pkgdir/usr/share/icons/hicolor/128x128/apps/kaptu.png"
   install -Dm644 "$src/src-tauri/icons/icon.png" "$pkgdir/usr/share/icons/hicolor/512x512/apps/kaptu.png"
+  install -dm755 "$pkgdir/usr/share/kaptu/omarchy-plugin"
+  cp -r "$src/packaging/omarchy-plugin/kaptu.capture" "$pkgdir/usr/share/kaptu/omarchy-plugin/"
 }

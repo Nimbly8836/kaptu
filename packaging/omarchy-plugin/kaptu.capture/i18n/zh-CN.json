@@ -1,0 +1,12 @@
+{
+  "title": "Kaptu",
+  "tooltip": "Kaptu — 左键：截图 · 右键：功能菜单 · 中键：3×3 画廊",
+  "hint.leftClick": "左键图标直接截图",
+  "action.capture": "全功能截图",
+  "action.scroll": "滚动长截图",
+  "action.record": "屏幕录制",
+  "action.ocr": "提取文字 (OCR)",
+  "action.history": "3×3 历史画廊",
+  "action.pin": "剪贴板贴图",
+  "action.settings": "偏好设置"
+}

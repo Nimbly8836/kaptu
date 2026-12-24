@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "id": "kaptu.capture",
+  "name": "Kaptu",
+  "version": "1.0.0",
+  "author": "Nimbly8836",
+  "license": "MIT",
+  "description": "Quick screenshot, scrolling capture, screen recording, OCR & gallery launcher for Kaptu",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Kaptu",
+    "description": "One-click Kaptu screenshot, OCR, recording & gallery menu",
+    "category": "Tools",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}

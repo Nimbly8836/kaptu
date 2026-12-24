@@ -1,0 +1,12 @@
+{
+  "title": "Kaptu",
+  "tooltip": "Kaptu — Left-click: Capture · Right-click: Menu · Middle-click: Gallery",
+  "hint.leftClick": "Click icon to capture",
+  "action.capture": "All-in-One Capture",
+  "action.scroll": "Scrolling Capture",
+  "action.record": "Screen Recording",
+  "action.ocr": "Extract Text (OCR)",
+  "action.history": "3×3 Capture Gallery",
+  "action.pin": "Pin Clipboard",
+  "action.settings": "Settings"
+}
