@@ -168,6 +168,8 @@ check_build_tools() {
   fi
 }
 
+RESOLVED_SRC_DIR=""
+
 prepare_source() {
   local local_repo=""
   if local_repo="$(detect_local_repo)"; then
@@ -180,7 +182,7 @@ prepare_source() {
         warn "Local checkout has uncommitted changes; building current working tree as-is."
       fi
     fi
-    printf '%s\n' "$local_repo"
+    RESOLVED_SRC_DIR="$local_repo"
     return 0
   fi
 
@@ -194,7 +196,7 @@ prepare_source() {
     rm -rf "$SRC_CACHE"
     git clone --depth 1 "$REPO_URL" "$SRC_CACHE"
   fi
-  printf '%s\n' "$SRC_CACHE"
+  RESOLVED_SRC_DIR="$SRC_CACHE"
 }
 
 install_from_aur() {
@@ -383,16 +385,16 @@ PY
 
 do_install_or_upgrade() {
   require_non_root
-  local src_dir=""
+  RESOLVED_SRC_DIR=""
 
   if [[ $USE_AUR -eq 1 ]]; then
     install_from_aur
   else
-    src_dir="$(prepare_source)"
-    build_and_install_package "$src_dir"
+    prepare_source
+    build_and_install_package "$RESOLVED_SRC_DIR"
   fi
 
-  link_omarchy_plugin "$src_dir"
+  link_omarchy_plugin "$RESOLVED_SRC_DIR"
   configure_autostart
   start_daemon
 
