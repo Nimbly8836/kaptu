@@ -255,10 +255,25 @@ link_omarchy_plugin() {
   fi
   ok "Linked Omarchy bar plugin: $PLUGIN_USER_DIR -> $plugin_source"
 
+  if command -v omarchy-shell >/dev/null 2>&1; then
+    omarchy-shell shell rescanPlugins >/dev/null 2>&1 || true
+    # Wait briefly for async rescan to register the newly linked plugin.
+    if command -v omarchy >/dev/null 2>&1; then
+      for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+        if omarchy plugin list 2>/dev/null | grep -q "^$PLUGIN_ID[[:space:]]"; then
+          break
+        fi
+        sleep 0.2
+      done
+    fi
+  fi
+
   if [[ $SETUP_BAR -eq 1 ]] && command -v omarchy >/dev/null 2>&1; then
     if [[ ! -f "$SHELL_JSON" ]] || ! grep -q "\"$PLUGIN_ID\"" "$SHELL_JSON"; then
-      info "Adding $PLUGIN_ID to Omarchy top bar (right section)..."
-      omarchy bar put "$PLUGIN_ID" --section right || warn "Could not add $PLUGIN_ID to bar automatically. Run: omarchy bar put $PLUGIN_ID --section right"
+      info "Enabling and placing $PLUGIN_ID on Omarchy top bar (right section)..."
+      omarchy plugin enable "$PLUGIN_ID" --section right \
+        || omarchy bar put "$PLUGIN_ID" --section right \
+        || warn "Could not enable $PLUGIN_ID on bar automatically. Run: omarchy-shell shell rescanPlugins && omarchy plugin enable $PLUGIN_ID --section right"
     fi
   fi
 
@@ -412,6 +427,9 @@ do_uninstall() {
   info "Uninstalling Kaptu..."
 
   stop_daemon
+  if command -v omarchy >/dev/null 2>&1; then
+    omarchy plugin disable "$PLUGIN_ID" >/dev/null 2>&1 || true
+  fi
   remove_from_shell_json
 
   if [[ -L "$PLUGIN_USER_DIR" || -e "$PLUGIN_USER_DIR" ]]; then
@@ -420,6 +438,7 @@ do_uninstall() {
   fi
 
   if command -v omarchy-shell >/dev/null 2>&1; then
+    omarchy-shell shell rescanPlugins >/dev/null 2>&1 || true
     omarchy-shell shell reloadPlugins >/dev/null 2>&1 || true
   fi
 
