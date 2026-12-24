@@ -1,12 +1,19 @@
 {
   "title": "Kaptu",
   "tooltip": "Kaptu — 左键：截图 · 右键：功能菜单 · 中键：3×3 画廊",
+  "tooltip.missing": "未检测到 Kaptu — 点击查看安装引导",
   "hint.leftClick": "左键图标直接截图",
+  "status.missing": "未安装本体",
   "action.capture": "全功能截图",
   "action.scroll": "滚动长截图",
   "action.record": "屏幕录制",
   "action.ocr": "提取文字 (OCR)",
   "action.history": "3×3 历史画廊",
   "action.pin": "剪贴板贴图",
-  "action.settings": "偏好设置"
+  "action.settings": "偏好设置",
+  "missing.body": "未在 PATH 中检测到 kaptu 程序。点击下方按钮在终端一键安装本体，即可使用截图、长截图、录屏与 OCR：",
+  "missing.install": "在终端一键安装 Kaptu",
+  "missing.copy": "复制安装命令",
+  "missing.copied": "已复制安装命令",
+  "missing.recheck": "重新检测"
 }

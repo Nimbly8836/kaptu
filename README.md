@@ -2,6 +2,58 @@
 
 ---
 
+## 快速安装（Omarchy / Arch Linux）
+
+Kaptu 提供一键生命周期脚本 [`scripts/omarchy.sh`](scripts/omarchy.sh)，可自动完成 **编译打包（pacman 纳管）+ 挂载 Omarchy 顶栏插件 `kaptu.capture` + 配置 Hyprland 自启 + 启动常驻守护进程**。
+
+### 一键安装（含顶栏插件）
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Nimbly8836/kaptu/main/scripts/omarchy.sh | bash
+```
+
+> 若在本地仓库内执行，可直接运行 `./scripts/omarchy.sh install`。
+> 首次从源码构建需要 `cargo`（`omarchy install dev-env rust`）与 `bun`（`mise use -g bun`）。
+
+### 一键升级
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Nimbly8836/kaptu/main/scripts/omarchy.sh | bash -s -- upgrade
+```
+
+> 自动拉取最新 `main`、重新打包安装、同步顶栏插件并重启后台守护进程。
+
+### 一键卸载
+
+```bash
+# 标准卸载（停止后台、移除顶栏插件与自启、卸载 pacman 包，保留 ~/.config/kaptu 与历史截图）
+curl -fsSL https://raw.githubusercontent.com/Nimbly8836/kaptu/main/scripts/omarchy.sh | bash -s -- uninstall
+
+# 彻底卸载（同时清除 ~/.config/kaptu 与 ~/.local/share/kaptu 全部配置和截图历史）
+curl -fsSL https://raw.githubusercontent.com/Nimbly8836/kaptu/main/scripts/omarchy.sh | bash -s -- uninstall --purge
+```
+
+### 上架 AUR 后的安装 / 升级 / 卸载命令
+
+推送至 AUR 后，Omarchy 用户可免编译或直接通过 AUR 助手管理：
+
+```bash
+# 安装 / 升级本体 + 自动挂载顶栏插件与自启
+curl -fsSL https://raw.githubusercontent.com/Nimbly8836/kaptu/main/scripts/omarchy.sh | bash -s -- install --aur
+
+# 或直接使用 Omarchy 原生命令
+omarchy pkg aur add kaptu        # 安装 / 升级
+omarchy pkg drop kaptu           # 卸载本体
+```
+
+### 顶栏伴生插件（`kaptu.capture`）
+
+- **功能**：左键直接截图，右键展开菜单（全功能截图 / 滚动长截图 / 屏幕录制 / OCR / 3×3 画廊 / 贴图 / 设置），中键直接打开 3×3 历史画廊。
+- **缺失检测与安装引导**：若其他用户仅安装了插件而未安装 `kaptu` 本体，顶栏图标会自动暗显并在点击时弹出引导面板，支持**终端一键安装、复制安装命令、重新检测**。
+- **可选 OCR 中文语言包**：`omarchy pkg add tesseract tesseract-data-eng tesseract-data-chi_sim`
+
+---
+
 ## 一、前期讨论核心结论复盘
 
 | 维度 | 核心决策与关键结论 |

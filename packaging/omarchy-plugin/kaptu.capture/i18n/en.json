@@ -1,12 +1,19 @@
 {
   "title": "Kaptu",
   "tooltip": "Kaptu — Left-click: Capture · Right-click: Menu · Middle-click: Gallery",
+  "tooltip.missing": "Kaptu not installed — Click for install guide",
   "hint.leftClick": "Click icon to capture",
+  "status.missing": "Not installed",
   "action.capture": "All-in-One Capture",
   "action.scroll": "Scrolling Capture",
   "action.record": "Screen Recording",
   "action.ocr": "Extract Text (OCR)",
   "action.history": "3×3 Capture Gallery",
   "action.pin": "Pin Clipboard",
-  "action.settings": "Settings"
+  "action.settings": "Settings",
+  "missing.body": "The kaptu binary was not found in PATH. Install Kaptu in terminal to enable screenshot, OCR, scrolling capture & recording:",
+  "missing.install": "Install Kaptu in Terminal",
+  "missing.copy": "Copy Install Command",
+  "missing.copied": "Install Command Copied",
+  "missing.recheck": "Check Again"
 }

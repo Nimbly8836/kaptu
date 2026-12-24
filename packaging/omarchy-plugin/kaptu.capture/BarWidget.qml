@@ -1,4 +1,5 @@
 import QtQuick
+import Quickshell.Io
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
@@ -8,16 +9,77 @@ BarWidget {
   moduleName: "kaptu.capture"
 
   property bool popupOpen: false
+  property bool kaptuInstalled: true
+  property bool autoCheck: true
+  property bool copiedCmd: false
+
+  readonly property string installCmd: "curl -fsSL https://raw.githubusercontent.com/Nimbly8836/kaptu/main/scripts/omarchy.sh | bash"
 
   function close() {
     popupOpen = false
   }
 
+  function checkInstalled() {
+    if (!checkProc.running) {
+      checkProc.running = true
+    }
+  }
+
   function runKaptu(subcommand) {
+    if (!root.kaptuInstalled) {
+      root.popupOpen = true
+      return
+    }
     root.popupOpen = false
     if (root.bar) {
       root.bar.run("kaptu " + subcommand)
     }
+  }
+
+  function launchInstaller() {
+    root.popupOpen = false
+    if (root.bar) {
+      root.bar.run(
+        "xdg-terminal-exec --title='Install Kaptu' -- bash -c '" +
+        "curl -fsSL https://raw.githubusercontent.com/Nimbly8836/kaptu/main/scripts/omarchy.sh | bash; " +
+        "echo; read -n 1 -s -r -p \"Press any key to close...\"'"
+      )
+    }
+  }
+
+  function copyInstallCmd() {
+    if (!copyProc.running) {
+      copyProc.running = true
+    }
+    root.copiedCmd = true
+  }
+
+  Component.onCompleted: {
+    if (root.autoCheck) {
+      root.checkInstalled()
+    }
+  }
+
+  onPopupOpenChanged: {
+    if (popupOpen) {
+      root.copiedCmd = false
+      if (root.autoCheck) {
+        root.checkInstalled()
+      }
+    }
+  }
+
+  Process {
+    id: checkProc
+    command: ["/bin/sh", "-c", "command -v kaptu >/dev/null 2>&1"]
+    onExited: function(code) {
+      root.kaptuInstalled = (code === 0)
+    }
+  }
+
+  Process {
+    id: copyProc
+    command: ["wl-copy", "--", root.installCmd]
   }
 
   Translations {
@@ -34,8 +96,13 @@ BarWidget {
     bar: root.bar
     text: "󰄀"
     active: root.popupOpen
-    tooltipText: strings.t("tooltip")
+    dimmed: !root.kaptuInstalled
+    tooltipText: root.kaptuInstalled ? strings.t("tooltip") : strings.t("tooltip.missing")
     onPressed: function(mouseButton) {
+      if (!root.kaptuInstalled) {
+        root.popupOpen = !root.popupOpen
+        return
+      }
       if (mouseButton === Qt.RightButton) {
         root.popupOpen = !root.popupOpen
       } else if (mouseButton === Qt.MiddleButton) {
@@ -52,7 +119,11 @@ BarWidget {
     bar: root.bar
     owner: root
     open: root.popupOpen
-    contentWidth: popup.fittedContentWidth(Math.max(Style.space(220), menuContentWidth + Style.spacing.popupPadding * 2))
+    contentWidth: popup.fittedContentWidth(
+      root.kaptuInstalled
+        ? Math.max(Style.space(220), menuContentWidth + Style.spacing.popupPadding * 2)
+        : Style.space(300)
+    )
     contentHeight: popup.fittedContentHeight(column.implicitHeight)
 
     readonly property real menuContentWidth: Math.max(
@@ -92,13 +163,15 @@ BarWidget {
           anchors.rightMargin: Style.spacing.controlPaddingX
           anchors.verticalCenter: parent.verticalCenter
           textFormat: Text.PlainText
-          text: strings.t("hint.leftClick")
-          color: Qt.rgba(
-            Commons.Color.popups.text.r,
-            Commons.Color.popups.text.g,
-            Commons.Color.popups.text.b,
-            0.55
-          )
+          text: root.kaptuInstalled ? strings.t("hint.leftClick") : strings.t("status.missing")
+          color: root.kaptuInstalled
+            ? Qt.rgba(
+                Commons.Color.popups.text.r,
+                Commons.Color.popups.text.g,
+                Commons.Color.popups.text.b,
+                0.55
+              )
+            : Commons.Color.urgent
           font.family: Style.font.family
           font.pixelSize: Style.font.caption
         }
@@ -108,54 +181,159 @@ BarWidget {
         foreground: Commons.Color.popups.text
       }
 
-      PopupMenuRow {
-        id: rowCapture
-        text: "󰆞  " + strings.t("action.capture")
-        onTriggered: root.runKaptu("capture")
+      Column {
+        id: installedMenu
+        visible: root.kaptuInstalled
+        width: parent.width
+        spacing: Style.space(4)
+
+        PopupMenuRow {
+          id: rowCapture
+          text: "󰆞  " + strings.t("action.capture")
+          onTriggered: root.runKaptu("capture")
+        }
+
+        PopupMenuRow {
+          id: rowScroll
+          text: "󰁅  " + strings.t("action.scroll")
+          onTriggered: root.runKaptu("scroll")
+        }
+
+        PopupMenuRow {
+          id: rowRecord
+          text: "󰕧  " + strings.t("action.record")
+          onTriggered: root.runKaptu("record")
+        }
+
+        PopupMenuRow {
+          id: rowOcr
+          text: "󰊄  " + strings.t("action.ocr")
+          onTriggered: root.runKaptu("ocr")
+        }
+
+        PanelSeparator {
+          foreground: Commons.Color.popups.text
+        }
+
+        PopupMenuRow {
+          id: rowHistory
+          text: "󰋩  " + strings.t("action.history")
+          onTriggered: root.runKaptu("history")
+        }
+
+        PopupMenuRow {
+          id: rowPin
+          text: "󰐃  " + strings.t("action.pin")
+          onTriggered: root.runKaptu("pin")
+        }
+
+        PanelSeparator {
+          foreground: Commons.Color.popups.text
+        }
+
+        PopupMenuRow {
+          id: rowSettings
+          text: "󰒓  " + strings.t("action.settings")
+          onTriggered: root.runKaptu("settings")
+        }
       }
 
-      PopupMenuRow {
-        id: rowScroll
-        text: "󰁅  " + strings.t("action.scroll")
-        onTriggered: root.runKaptu("scroll")
-      }
+      Column {
+        id: missingGuide
+        visible: !root.kaptuInstalled
+        width: parent.width
+        spacing: Style.space(8)
 
-      PopupMenuRow {
-        id: rowRecord
-        text: "󰕧  " + strings.t("action.record")
-        onTriggered: root.runKaptu("record")
-      }
+        Item {
+          width: parent.width
+          height: missingBody.implicitHeight + Style.space(4)
 
-      PopupMenuRow {
-        id: rowOcr
-        text: "󰊄  " + strings.t("action.ocr")
-        onTriggered: root.runKaptu("ocr")
-      }
+          Text {
+            id: missingBody
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.leftMargin: Style.spacing.controlPaddingX
+            anchors.rightMargin: Style.spacing.controlPaddingX
+            anchors.verticalCenter: parent.verticalCenter
+            textFormat: Text.PlainText
+            wrapMode: Text.WordWrap
+            text: strings.t("missing.body")
+            color: Qt.rgba(
+              Commons.Color.popups.text.r,
+              Commons.Color.popups.text.g,
+              Commons.Color.popups.text.b,
+              0.82
+            )
+            font.family: Style.font.family
+            font.pixelSize: Style.font.caption
+          }
+        }
 
-      PanelSeparator {
-        foreground: Commons.Color.popups.text
-      }
+        Rectangle {
+          x: Style.spacing.controlPaddingX
+          width: parent.width - Style.spacing.controlPaddingX * 2
+          height: cmdText.implicitHeight + Style.space(12)
+          radius: Style.cornerRadius
+          color: Qt.rgba(
+            Commons.Color.popups.text.r,
+            Commons.Color.popups.text.g,
+            Commons.Color.popups.text.b,
+            0.08
+          )
+          border.width: 1
+          border.color: Qt.rgba(
+            Commons.Color.popups.text.r,
+            Commons.Color.popups.text.g,
+            Commons.Color.popups.text.b,
+            0.14
+          )
 
-      PopupMenuRow {
-        id: rowHistory
-        text: "󰋩  " + strings.t("action.history")
-        onTriggered: root.runKaptu("history")
-      }
+          Text {
+            id: cmdText
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.leftMargin: Style.space(8)
+            anchors.rightMargin: Style.space(8)
+            anchors.verticalCenter: parent.verticalCenter
+            textFormat: Text.PlainText
+            wrapMode: Text.WrapAnywhere
+            text: root.installCmd
+            color: Qt.rgba(
+              Commons.Color.popups.text.r,
+              Commons.Color.popups.text.g,
+              Commons.Color.popups.text.b,
+              0.9
+            )
+            font.family: Style.font.family
+            font.pixelSize: Math.max(10, Style.font.caption - 1)
+          }
+        }
 
-      PopupMenuRow {
-        id: rowPin
-        text: "󰐃  " + strings.t("action.pin")
-        onTriggered: root.runKaptu("pin")
-      }
+        Button {
+          x: Style.spacing.controlPaddingX
+          width: parent.width - Style.spacing.controlPaddingX * 2
+          bordered: true
+          selected: true
+          foreground: Commons.Color.popups.text
+          accent: Commons.Color.accent
+          iconText: "󰇚"
+          text: strings.t("missing.install")
+          onClicked: root.launchInstaller()
+        }
 
-      PanelSeparator {
-        foreground: Commons.Color.popups.text
-      }
+        PanelSeparator {
+          foreground: Commons.Color.popups.text
+        }
 
-      PopupMenuRow {
-        id: rowSettings
-        text: "󰒓  " + strings.t("action.settings")
-        onTriggered: root.runKaptu("settings")
+        PopupMenuRow {
+          text: (root.copiedCmd ? "󰄬  " : "󰆏  ") + (root.copiedCmd ? strings.t("missing.copied") : strings.t("missing.copy"))
+          onTriggered: root.copyInstallCmd()
+        }
+
+        PopupMenuRow {
+          text: "󰑐  " + strings.t("missing.recheck")
+          onTriggered: root.checkInstalled()
+        }
       }
     }
   }

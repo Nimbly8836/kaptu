@@ -4,7 +4,7 @@ pkgver=0.2.0
 pkgrel=1
 pkgdesc="Lightweight cross-platform screenshot, vector annotation & beautifier utility"
 arch=('x86_64')
-url="https://github.com/kaptu/kaptu"
+url="https://github.com/Nimbly8836/kaptu"
 license=('MIT' 'Apache-2.0')
 depends=(
   'gtk3'

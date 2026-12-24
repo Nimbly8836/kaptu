@@ -1,12 +1,19 @@
 {
   "title": "Kaptu",
   "tooltip": "Kaptu — 左鍵：截圖 · 右鍵：功能選單 · 中鍵：3×3 圖庫",
+  "tooltip.missing": "未偵測到 Kaptu — 點擊查看安裝引導",
   "hint.leftClick": "左鍵圖示直接截圖",
+  "status.missing": "未安裝本體",
   "action.capture": "全功能截圖",
   "action.scroll": "捲動長截圖",
   "action.record": "螢幕錄製",
   "action.ocr": "擷取文字 (OCR)",
   "action.history": "3×3 歷史圖庫",
   "action.pin": "剪貼簿釘選",
-  "action.settings": "偏好設定"
+  "action.settings": "偏好設定",
+  "missing.body": "未在 PATH 中偵測到 kaptu 程式。點擊下方按鈕在終端一鍵安裝本體，即可使用截圖、長截圖、錄影與 OCR：",
+  "missing.install": "在終端一鍵安裝 Kaptu",
+  "missing.copy": "複製安裝指令",
+  "missing.copied": "已複製安裝指令",
+  "missing.recheck": "重新偵測"
 }
