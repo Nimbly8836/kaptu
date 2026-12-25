@@ -67,7 +67,7 @@
       <div
         data-tauri-drag-region
         title="Drag to move recording bar anywhere"
-        class="flex flex-1 cursor-grab items-center gap-2 py-1 active:cursor-grabbing"
+        class="flex min-w-0 flex-1 cursor-grab items-center gap-2 py-1 active:cursor-grabbing"
       >
         <GripVertical size={13} class="pointer-events-none text-[var(--kaptu-text-muted)]" />
         <span
@@ -86,7 +86,7 @@
       </div>
 
       <!-- Controls: Pause/Resume, Keys, Clicks, Stop (fire on primary pointerdown for guaranteed macOS 1st-click) -->
-      <div class="flex items-center gap-1">
+      <div class="flex shrink-0 items-center gap-1">
         <button
           type="button"
           onpointerdown={(e) => {
@@ -170,7 +170,7 @@
             if (e.detail === 0) void handleStop();
           }}
           title="Stop recording & save"
-          class="ml-0.5 flex h-7 items-center gap-1.5 rounded-full bg-rose-500 px-3 text-xs font-semibold text-white transition-opacity hover:opacity-90 active:scale-95 disabled:opacity-60"
+          class="ml-0.5 flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-rose-500 px-3 text-xs font-semibold text-white transition-opacity hover:opacity-90 active:scale-95 disabled:opacity-60"
         >
           <Square size={10} class="fill-current" />
           <span>{stopping ? "Saving…" : "Stop"}</span>

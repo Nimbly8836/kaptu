@@ -101,28 +101,23 @@ fn show_scroll_bar_window(
                 24,
                 24,
             );
+            let positioned = state
+                .services
+                .overlay
+                .position_floating_window(
+                    &handle,
+                    bar_x,
+                    bar_y,
+                    SCROLL_BAR_WIDTH,
+                    SCROLL_BAR_HEIGHT,
+                )
+                .unwrap_or(false);
             #[cfg(not(target_os = "linux"))]
-            {
-                let positioned = state
-                    .services
-                    .overlay
-                    .position_floating_window(
-                        &handle,
-                        bar_x,
-                        bar_y,
-                        SCROLL_BAR_WIDTH,
-                        SCROLL_BAR_HEIGHT,
-                    )
-                    .unwrap_or(false);
-                if !positioned {
-                    let _ =
-                        window.set_position(Position::Logical(LogicalPosition::new(bar_x, bar_y)));
-                }
+            if !positioned {
+                let _ = window.set_position(Position::Logical(LogicalPosition::new(bar_x, bar_y)));
             }
             #[cfg(target_os = "linux")]
-            {
-                let _ = (bar_x, bar_y);
-            }
+            let _ = positioned;
             let _ = window.emit("kaptu://scroll-progress", &payload);
             let handled = state
                 .services

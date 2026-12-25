@@ -53,6 +53,9 @@ mod ffi {
         pub fn gtk_widget_hide(widget: *mut c_void);
         pub fn gtk_widget_unrealize(widget: *mut c_void);
         pub fn gtk_widget_show_all(widget: *mut c_void);
+        pub fn gtk_widget_set_size_request(widget: *mut c_void, width: c_int, height: c_int);
+        pub fn gtk_window_set_default_size(window: *mut c_void, width: c_int, height: c_int);
+        pub fn gtk_window_resize(window: *mut c_void, width: c_int, height: c_int);
         pub fn gtk_widget_input_shape_combine_region(widget: *mut c_void, region: *mut c_void);
 
         pub fn gdk_window_input_shape_combine_region(
@@ -246,6 +249,39 @@ impl OverlaySurface for LayerShellOverlaySurface {
             "configured gtk-layer-shell floating Quick Access panel"
         );
         Ok(())
+    }
+
+    fn position_floating_window(
+        &self,
+        handle: &OverlayHandle,
+        _x: f64,
+        _y: f64,
+        width: f64,
+        height: f64,
+    ) -> Result<bool> {
+        if unsafe { ffi::gtk_layer_is_supported() } == 0 {
+            return Ok(false);
+        }
+
+        let win = Self::window_ptr(handle)?;
+        let w = width.round().max(1.0) as std::ffi::c_int;
+        let h = height.round().max(1.0) as std::ffi::c_int;
+        // SAFETY: Called on GTK main thread with valid Tauri GtkWindow*.
+        // `gtk-layer-shell` sizes 2-edge-anchored floating surfaces from the widget's
+        // preferred size (`size_request`), NOT `default_size` — without `set_size_request`,
+        // an empty/loading WebKitWebView reports 0x0 and Wayland refuses to map it!
+        unsafe {
+            ffi::gtk_widget_set_size_request(win, w, h);
+            ffi::gtk_window_set_default_size(win, w, h);
+            ffi::gtk_window_resize(win, w, h);
+        }
+        tracing::info!(
+            window = %handle.window_label,
+            width = w,
+            height = h,
+            "sized gtk-layer-shell floating window"
+        );
+        Ok(true)
     }
 
     fn show_passive_overlay(

@@ -25,7 +25,7 @@ use crate::platform::overlay_handle_for_window;
 #[cfg(not(target_os = "linux"))]
 use crate::platform::span_window_to_display;
 
-const RECORD_BAR_WIDTH: f64 = 368.0;
+const RECORD_BAR_WIDTH: f64 = 388.0;
 const RECORD_BAR_HEIGHT: f64 = 58.0;
 
 #[derive(Debug, Clone, Serialize)]
@@ -270,28 +270,23 @@ fn show_record_bar_window(
                 24,
                 24,
             );
+            let positioned = state
+                .services
+                .overlay
+                .position_floating_window(
+                    &handle,
+                    bar_x,
+                    bar_y,
+                    RECORD_BAR_WIDTH,
+                    RECORD_BAR_HEIGHT,
+                )
+                .unwrap_or(false);
             #[cfg(not(target_os = "linux"))]
-            {
-                let positioned = state
-                    .services
-                    .overlay
-                    .position_floating_window(
-                        &handle,
-                        bar_x,
-                        bar_y,
-                        RECORD_BAR_WIDTH,
-                        RECORD_BAR_HEIGHT,
-                    )
-                    .unwrap_or(false);
-                if !positioned {
-                    let _ =
-                        window.set_position(Position::Logical(LogicalPosition::new(bar_x, bar_y)));
-                }
+            if !positioned {
+                let _ = window.set_position(Position::Logical(LogicalPosition::new(bar_x, bar_y)));
             }
             #[cfg(target_os = "linux")]
-            {
-                let _ = (bar_x, bar_y);
-            }
+            let _ = positioned;
             let _ = window.emit("kaptu://recording-progress", &progress_payload);
             let handled = state
                 .services
