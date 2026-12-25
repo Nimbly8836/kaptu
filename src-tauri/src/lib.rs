@@ -15,7 +15,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, RwLock};
 
 use kaptu_core::{Action, HistoryStore, KaptuConfig};
-use tauri::{Manager, WindowEvent};
+use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 
@@ -30,16 +30,48 @@ use crate::commands::{
     gallery_stitch_collage, get_active_session, get_config, get_input_hud_config,
     get_recording_progress, get_scroll_progress, get_ui_platform_info, open_gallery, overlay_ready,
     quick_access_copy, quick_access_dismiss, quick_access_list, quick_access_open_editor,
-    quick_access_open_pin, quick_access_save, save_config, start_recording,
-    start_scrolling_capture, stop_recording, toggle_recording_hud, toggle_recording_pause,
+    quick_access_open_pin, quick_access_save, quick_access_transient_state, save_config,
+    start_recording, start_scrolling_capture, stop_recording, toggle_recording_hud,
+    toggle_recording_pause,
 };
-use crate::gallery::prewarm_gallery_window;
 use crate::ipc_server::{spawn_ipc_listener, try_send_action_to_running_instance};
 use crate::platform::{
     build_platform_services, configure_frameless_closable_window, ensure_display_env,
 };
 use crate::protocol::{FrameStore, handle_kaptu_uri};
-use crate::quick_access::{QuickAccessStore, prewarm_quick_access_window};
+use crate::quick_access::QuickAccessStore;
+
+/// Lazily create or focus the Settings (`main`) window so `kaptu daemon` keeps zero
+/// idle WebKit processes allocated for Settings when it is closed.
+pub fn open_settings_window(app: &AppHandle) {
+    let app_handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(window) = app_handle.get_webview_window("main") {
+            let _ = window.show();
+            let _ = window.unminimize();
+            let _ = window.set_focus();
+            return;
+        }
+        if let Ok(win) = WebviewWindowBuilder::new(
+            &app_handle,
+            "main",
+            WebviewUrl::App("index.html?view=settings".into()),
+        )
+        .title("Kaptu")
+        .inner_size(860.0, 600.0)
+        .min_inner_size(680.0, 480.0)
+        .decorations(false)
+        .transparent(true)
+        .shadow(false)
+        .accept_first_mouse(true)
+        .center()
+        .build()
+        {
+            configure_frameless_closable_window(&win);
+            let _ = win.set_focus();
+        }
+    });
+}
 
 fn init_tracing() {
     let filter = EnvFilter::try_from_default_env()
@@ -143,20 +175,12 @@ pub fn run_with_launch_mode(mode: LaunchMode) {
         })
         .on_window_event(|window, event| match event {
             WindowEvent::CloseRequested { api, .. } => {
-                let label = window.label();
-                if matches!(label, "main" | "overlay" | "quick-access" | "gallery") {
+                // Only keep `overlay` pre-warmed for <100ms capture triggers; allow all other
+                // windows (`main`, `gallery`, `quick-access`, `editor-*`, `pin-*`, etc.) to
+                // close and terminate their WebKitWebProcess immediately when not in use!
+                if window.label() == "overlay" {
                     api.prevent_close();
-                    match label {
-                        "overlay" => {
-                            let _ = capture_flow::cancel_capture(window.app_handle());
-                        }
-                        "gallery" => {
-                            gallery::close_gallery(window.app_handle());
-                        }
-                        _ => {
-                            let _ = window.hide();
-                        }
-                    }
+                    let _ = capture_flow::cancel_capture(window.app_handle());
                 }
             }
             WindowEvent::Resized(_) => {
@@ -175,20 +199,15 @@ pub fn run_with_launch_mode(mode: LaunchMode) {
         .setup(move |app| {
             let app_handle = app.handle().clone();
 
-            if let Some(main_win) = app.get_webview_window("main") {
-                configure_frameless_closable_window(&main_win);
-            }
+            // Pre-warm ONLY the capture overlay window (1 WebKitWebProcess at rest).
+            // Settings, Gallery, Quick Access, Recording HUD & bars are created lazily on demand
+            // and destroyed immediately when dismissed so resident daemon memory stays minimal.
             prewarm_overlay_window(&app_handle);
-            prewarm_quick_access_window(&app_handle);
-            prewarm_gallery_window(&app_handle);
             spawn_ipc_listener(app_handle.clone());
 
             match mode {
                 LaunchMode::Gui => {
-                    if let Some(main_win) = app.get_webview_window("main") {
-                        let _ = main_win.show();
-                        let _ = main_win.set_focus();
-                    }
+                    open_settings_window(&app_handle);
                 }
                 LaunchMode::Daemon => {
                     info!("Kaptu daemon ready in background");
@@ -221,6 +240,7 @@ pub fn run_with_launch_mode(mode: LaunchMode) {
             cancel_delayed_capture,
             copy_text,
             quick_access_list,
+            quick_access_transient_state,
             quick_access_copy,
             quick_access_save,
             quick_access_dismiss,

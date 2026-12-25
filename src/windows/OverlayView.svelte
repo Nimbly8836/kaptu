@@ -326,9 +326,8 @@
       }
       selection = null;
       activeHandle = null;
-      engine.setSelection(null);
-      engine.setFrameImage(null);
-      engine.setShowLoupe(false);
+      session = null;
+      engine.releaseIdleBuffers();
     } finally {
       busy = false;
     }
@@ -341,9 +340,8 @@
       await confirmOcrCapture(toGlobalRect(localRect));
       selection = null;
       activeHandle = null;
-      engine.setSelection(null);
-      engine.setFrameImage(null);
-      engine.setShowLoupe(false);
+      session = null;
+      engine.releaseIdleBuffers();
     } catch {
       // Failure details are presented via the selection-anchored OCR toast.
     } finally {
@@ -361,9 +359,8 @@
       await startScrollingCapture(toGlobalRect(localRect));
       selection = null;
       activeHandle = null;
-      engine.setSelection(null);
-      engine.setFrameImage(null);
-      engine.setShowLoupe(false);
+      session = null;
+      engine.releaseIdleBuffers();
     } catch (err) {
       showToast(`Scroll capture failed: ${String(err)}`);
     } finally {
@@ -389,9 +386,8 @@
       });
       selection = null;
       activeHandle = null;
-      engine.setSelection(null);
-      engine.setFrameImage(null);
-      engine.setShowLoupe(false);
+      session = null;
+      engine.releaseIdleBuffers();
     } catch (err) {
       showToast(`Recording failed: ${String(err)}`);
     } finally {
@@ -447,8 +443,8 @@
     engine.selection.isInteracting = false;
     engine.setSelection(null);
     engine.setHoveredWindow(null, null);
-    engine.setFrameImage(null);
-    engine.setShowLoupe(false);
+    session = null;
+    engine.releaseIdleBuffers();
     await cancelCapture();
   }
 
@@ -477,7 +473,9 @@
   function selectFullDisplayRect() {
     const bounds = viewportBounds();
     const full: NormalizedRect = { x: 0, y: 0, width: bounds.width, height: bounds.height };
-    mode = "area";
+    if (mode !== "record" && mode !== "scrolling") {
+      mode = "area";
+    }
     hoveredWindow = null;
     engine.setHoveredWindow(null, null);
     engine.setShowLoupe(false);

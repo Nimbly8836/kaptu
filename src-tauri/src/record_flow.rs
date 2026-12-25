@@ -175,7 +175,8 @@ pub fn current_input_hud_config(state: &AppState) -> Option<InputHudConfigPayloa
         .and_then(|guard| guard.clone())
 }
 
-/// Hide the unified click-through `input-hud` layer cleanly.
+/// Close and destroy the unified click-through `input-hud` layer so its full-screen
+/// WebKitWebProcess & backing store are completely freed when recording/scrolling ends.
 pub fn hide_hud_layer(app: &AppHandle) {
     if let Ok(mut guard) = app.state::<AppState>().input_hud_config.write() {
         *guard = None;
@@ -186,7 +187,7 @@ pub fn hide_hud_layer(app: &AppHandle) {
             let state = app_handle.state::<AppState>();
             let handle = overlay_handle_for_window(&win);
             let _ = state.services.overlay.hide_overlay(&handle);
-            let _ = win.hide();
+            let _ = win.destroy();
         }
     });
 }
@@ -310,7 +311,7 @@ fn emit_record_bar_progress(app: &AppHandle, progress: Option<&RecordingProgress
                 let state = app_handle.state::<AppState>();
                 let handle = overlay_handle_for_window(&window);
                 let _ = state.services.overlay.hide_overlay(&handle);
-                let _ = window.hide();
+                let _ = window.destroy();
             }
         }
     });

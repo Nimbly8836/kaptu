@@ -1023,18 +1023,11 @@ pub fn handle_action(app: &AppHandle, action: Action) -> Result<ActionDispatchRe
             }
         }
         Action::OpenSettings => {
-            let app_handle = app.clone();
-            let _ = app.run_on_main_thread(move || {
-                if let Some(window) = app_handle.get_webview_window("main") {
-                    let _ = window.show();
-                    let _ = window.unminimize();
-                    let _ = window.set_focus();
-                }
-            });
+            crate::open_settings_window(app);
             Ok(ActionDispatchResponse {
                 accepted: true,
                 action,
-                message: "Settings window focused".to_string(),
+                message: "Settings window opened".to_string(),
             })
         }
         Action::OpenHistory => {

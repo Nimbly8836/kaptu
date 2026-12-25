@@ -80,6 +80,10 @@ export class CanvasEngine {
 
   setFrameImage(img: HTMLImageElement | null): void {
     this.frameImage = img;
+    if (this.sourceCanvas) {
+      this.sourceCanvas.width = 0;
+      this.sourceCanvas.height = 0;
+    }
     if (img && img.complete && img.naturalWidth > 0) {
       const offscreen = document.createElement("canvas");
       offscreen.width = img.naturalWidth;
@@ -95,6 +99,30 @@ export class CanvasEngine {
       this.sourceCtx = null;
     }
     this.invalidate();
+  }
+
+  /** Shrink display & offscreen canvases back to 1x1 when the overlay hides so WebKit releases 4K backing RAM. */
+  releaseIdleBuffers(): void {
+    if (this.rafId !== null) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+    this.frameImage = null;
+    if (this.sourceCanvas) {
+      this.sourceCanvas.width = 0;
+      this.sourceCanvas.height = 0;
+      this.sourceCanvas = null;
+      this.sourceCtx = null;
+    }
+    if (this.canvas) {
+      this.canvas.width = 1;
+      this.canvas.height = 1;
+    }
+    this.selection.rect = null;
+    this.selection.hoveredRect = null;
+    this.selection.hoveredLabel = null;
+    this.selection.isInteracting = false;
+    this.selection.showLoupe = false;
   }
 
   resizeToContainer(): void {

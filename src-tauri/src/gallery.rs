@@ -22,16 +22,8 @@ pub struct BatchSaveResult {
     pub paths: Vec<String>,
 }
 
-/// Pre-warm the `gallery` window as a standard frameless floating desktop window
-/// (no full-screen overlay or dark backdrop — only capture mode uses full-screen overlays).
-pub fn prewarm_gallery_window(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window("gallery") {
-        configure_frameless_closable_window(&window);
-        let _ = window.center();
-    }
-}
-
 /// Open the centered 3×3 Capture Gallery window with refreshed local history.
+/// Lazily creates the window on demand and destroys it on close to free WebKit RAM.
 pub fn open_gallery(app: &AppHandle) -> Result<Vec<HistoryRecord>, String> {
     let state = app.state::<AppState>();
     let records = state.history.refresh().map_err(|err| err.to_string())?;
@@ -44,6 +36,27 @@ pub fn open_gallery(app: &AppHandle) -> Result<Vec<HistoryRecord>, String> {
             let _ = window.center();
             let _ = window.show();
             let _ = window.set_focus();
+            return;
+        }
+        if let Ok(window) = WebviewWindowBuilder::new(
+            &app_handle,
+            "gallery",
+            WebviewUrl::App("index.html?view=gallery".into()),
+        )
+        .title("Kaptu Gallery")
+        .inner_size(980.0, 690.0)
+        .min_inner_size(720.0, 520.0)
+        .decorations(false)
+        .transparent(true)
+        .shadow(false)
+        .resizable(true)
+        .accept_first_mouse(true)
+        .center()
+        .build()
+        {
+            configure_frameless_closable_window(&window);
+            let _ = window.emit("kaptu://gallery-updated", &records_for_event);
+            let _ = window.set_focus();
         }
     })
     .map_err(|err| err.to_string())?;
@@ -52,12 +65,12 @@ pub fn open_gallery(app: &AppHandle) -> Result<Vec<HistoryRecord>, String> {
     Ok(records)
 }
 
-/// Hide the 3×3 Capture Gallery window.
+/// Close and destroy the 3×3 Capture Gallery window so its WebKitWebProcess exits immediately.
 pub fn close_gallery(app: &AppHandle) {
     let app_handle = app.clone();
     let _ = app.run_on_main_thread(move || {
         if let Some(window) = app_handle.get_webview_window("gallery") {
-            let _ = window.hide();
+            let _ = window.destroy();
         }
     });
 }

@@ -23,7 +23,7 @@ const COUNTDOWN_WIDTH: f64 = 200.0;
 const COUNTDOWN_HEIGHT: f64 = 52.0;
 const OCR_TOAST_WIDTH: f64 = 340.0;
 const OCR_TOAST_HEIGHT: f64 = 74.0;
-const MAX_QUICK_ACCESS_ITEMS: usize = 20;
+const MAX_QUICK_ACCESS_ITEMS: usize = 6;
 
 static OCR_TOAST_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -32,6 +32,12 @@ pub struct OcrToastPayload {
     pub ok: bool,
     pub title: String,
     pub preview: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct QuickAccessTransientState {
+    pub countdown: Option<u32>,
+    pub ocr_toast: Option<OcrToastPayload>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -73,9 +79,39 @@ pub struct QuickAccessStore {
     entries: RwLock<Vec<QuickAccessEntry>>,
     visible: AtomicBool,
     suspended: AtomicBool,
+    countdown: RwLock<Option<u32>>,
+    ocr_toast: RwLock<Option<OcrToastPayload>>,
 }
 
 impl QuickAccessStore {
+    pub fn transient_state(&self) -> QuickAccessTransientState {
+        QuickAccessTransientState {
+            countdown: self.countdown.read().ok().and_then(|g| *g),
+            ocr_toast: self.ocr_toast.read().ok().and_then(|g| g.clone()),
+        }
+    }
+
+    pub fn set_countdown_state(&self, value: Option<u32>) {
+        if let Ok(mut guard) = self.countdown.write() {
+            *guard = value;
+        }
+    }
+
+    pub fn set_ocr_toast_state(&self, value: Option<OcrToastPayload>) {
+        if let Ok(mut guard) = self.ocr_toast.write() {
+            *guard = value;
+        }
+    }
+
+    /// Clear all cached in-memory PNG bytes when Quick Access is dismissed (everything
+    /// remains safely persisted in `HistoryStore` on disk) and return their frame keys.
+    pub fn drain_frame_keys(&self) -> Vec<String> {
+        if let Ok(mut guard) = self.entries.write() {
+            guard.drain(..).map(|e| e.item.frame_key).collect()
+        } else {
+            Vec::new()
+        }
+    }
     pub fn list_items(&self) -> Vec<QuickAccessItem> {
         if !self.visible.load(Ordering::Relaxed) {
             return Vec::new();
@@ -191,14 +227,70 @@ pub fn collect_carousel_items(state: &AppState) -> Vec<QuickAccessItem> {
     items
 }
 
+fn get_or_create_quick_access_window(
+    app: &AppHandle,
+    place: QuickAccessPlacement,
+    width: f64,
+    height: f64,
+) -> Option<tauri::WebviewWindow> {
+    if let Some(existing) = app.get_webview_window("quick-access") {
+        return Some(existing);
+    }
+
+    let win = WebviewWindowBuilder::new(
+        app,
+        "quick-access",
+        WebviewUrl::App("index.html?view=quick-access".into()),
+    )
+    .title("Kaptu Quick Access")
+    .inner_size(width, height)
+    .always_on_top(place.always_on_top)
+    .decorations(false)
+    .transparent(true)
+    .shadow(false)
+    .resizable(false)
+    .focused(false)
+    .skip_taskbar(true)
+    .accept_first_mouse(true)
+    .visible(false)
+    .build()
+    .ok()?;
+
+    let state = app.state::<AppState>();
+    let handle = overlay_handle_for_window(&win);
+    let _ = state.services.overlay.set_capture_excluded(&handle, true);
+    let _ = state.services.overlay.configure_floating_panel(
+        &handle,
+        place.corner,
+        place.margin_x,
+        place.margin_y,
+    );
+    Some(win)
+}
+
+fn destroy_quick_access_window(window: &tauri::WebviewWindow, state: &AppState) {
+    let handle = overlay_handle_for_window(window);
+    let _ = state.services.overlay.hide_overlay(&handle);
+    let _ = window.destroy();
+}
+
 fn show_quick_access_non_activating(
     window: &tauri::WebviewWindow,
     state: &AppState,
     always_on_top: bool,
+    width: f64,
+    height: f64,
 ) {
     let _ = window.set_always_on_top(always_on_top);
     let handle = overlay_handle_for_window(window);
     let _ = state.services.overlay.set_capture_excluded(&handle, true);
+    #[cfg(target_os = "linux")]
+    let _ = state
+        .services
+        .overlay
+        .position_floating_window(&handle, 0.0, 0.0, width, height);
+    #[cfg(not(target_os = "linux"))]
+    let _ = (width, height);
     let handled_natively = state
         .services
         .overlay
@@ -209,10 +301,9 @@ fn show_quick_access_non_activating(
     }
 }
 
-/// Configure the pre-warmed `quick-access` window as a corner-anchored floating panel.
-pub fn prewarm_quick_access_window(app: &AppHandle) {
+/// Update placement/layer config on the `quick-access` window if it is currently open.
+pub fn refresh_quick_access_placement(app: &AppHandle) {
     let Some(window) = app.get_webview_window("quick-access") else {
-        warn!("quick-access window not found in Tauri config");
         return;
     };
     let state = app.state::<AppState>();
@@ -280,17 +371,23 @@ pub fn set_countdown(
     anchor: Option<(DisplayFrameMeta, Option<NormalizedRect>)>,
 ) {
     let state = app.state::<AppState>();
+    state.quick_access.set_countdown_state(remaining);
     let place = placement_from_state(&state);
     let app_handle = app.clone();
 
     let _ = app.run_on_main_thread(move || {
-        let Some(window) = app_handle.get_webview_window("quick-access") else {
-            return;
-        };
         let state = app_handle.state::<AppState>();
-        let _ = window.emit("kaptu://countdown", remaining);
 
         if remaining.is_some() {
+            let Some(window) = get_or_create_quick_access_window(
+                &app_handle,
+                place,
+                COUNTDOWN_WIDTH,
+                COUNTDOWN_HEIGHT,
+            ) else {
+                return;
+            };
+            let _ = window.emit("kaptu://countdown", remaining);
             let _ = window.set_size(Size::Logical(LogicalSize::new(
                 COUNTDOWN_WIDTH,
                 COUNTDOWN_HEIGHT,
@@ -342,25 +439,38 @@ pub fn set_countdown(
             {
                 let _ = &anchor;
             }
-            show_quick_access_non_activating(&window, &state, true);
-        } else if !state.quick_access.has_visible_cards() {
-            let handle = overlay_handle_for_window(&window);
-            let _ = state.services.overlay.hide_overlay(&handle);
-            let _ = window.hide();
-        } else {
-            let _ = window.set_size(Size::Logical(LogicalSize::new(
-                QUICK_ACCESS_WIDTH,
-                QUICK_ACCESS_CARD_HEIGHT,
-            )));
-            position_corner_window(
+            show_quick_access_non_activating(
                 &window,
-                place.corner,
-                QUICK_ACCESS_WIDTH,
-                QUICK_ACCESS_CARD_HEIGHT,
-                f64::from(place.margin_x),
-                f64::from(place.margin_y),
+                &state,
+                true,
+                COUNTDOWN_WIDTH,
+                COUNTDOWN_HEIGHT,
             );
-            show_quick_access_non_activating(&window, &state, place.always_on_top);
+        } else if let Some(window) = app_handle.get_webview_window("quick-access") {
+            let _ = window.emit("kaptu://countdown", remaining);
+            if !state.quick_access.has_visible_cards() {
+                destroy_quick_access_window(&window, &state);
+            } else {
+                let _ = window.set_size(Size::Logical(LogicalSize::new(
+                    QUICK_ACCESS_WIDTH,
+                    QUICK_ACCESS_CARD_HEIGHT,
+                )));
+                position_corner_window(
+                    &window,
+                    place.corner,
+                    QUICK_ACCESS_WIDTH,
+                    QUICK_ACCESS_CARD_HEIGHT,
+                    f64::from(place.margin_x),
+                    f64::from(place.margin_y),
+                );
+                show_quick_access_non_activating(
+                    &window,
+                    &state,
+                    place.always_on_top,
+                    QUICK_ACCESS_WIDTH,
+                    QUICK_ACCESS_CARD_HEIGHT,
+                );
+            }
         }
     });
 }
@@ -374,11 +484,20 @@ pub fn show_ocr_toast(
 ) {
     let seq = OCR_TOAST_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
     let state = app.state::<AppState>();
+    state.quick_access.set_countdown_state(None);
+    state
+        .quick_access
+        .set_ocr_toast_state(Some(payload.clone()));
     let place = placement_from_state(&state);
     let app_handle = app.clone();
 
     let _ = app.run_on_main_thread(move || {
-        let Some(window) = app_handle.get_webview_window("quick-access") else {
+        let Some(window) = get_or_create_quick_access_window(
+            &app_handle,
+            place,
+            OCR_TOAST_WIDTH,
+            OCR_TOAST_HEIGHT,
+        ) else {
             return;
         };
         let state = app_handle.state::<AppState>();
@@ -418,7 +537,7 @@ pub fn show_ocr_toast(
         {
             let _ = (&anchor, &place);
         }
-        show_quick_access_non_activating(&window, &state, true);
+        show_quick_access_non_activating(&window, &state, true, OCR_TOAST_WIDTH, OCR_TOAST_HEIGHT);
     });
 
     let app_for_timer = app.clone();
@@ -430,10 +549,11 @@ pub fn show_ocr_toast(
     });
 }
 
-/// Dismiss any active OCR result toast and cleanly restore Quick Access (or hide the window).
+/// Dismiss any active OCR result toast and cleanly restore Quick Access (or destroy the window).
 pub fn dismiss_ocr_toast(app: &AppHandle) {
     OCR_TOAST_SEQ.fetch_add(1, Ordering::SeqCst);
     let state = app.state::<AppState>();
+    state.quick_access.set_ocr_toast_state(None);
     state.quick_access.set_suspended(false);
     let place = placement_from_state(&state);
     let app_handle = app.clone();
@@ -446,9 +566,7 @@ pub fn dismiss_ocr_toast(app: &AppHandle) {
         let _ = window.emit("kaptu://ocr-toast", None::<OcrToastPayload>);
 
         if !state.quick_access.has_visible_cards() {
-            let handle = overlay_handle_for_window(&window);
-            let _ = state.services.overlay.hide_overlay(&handle);
-            let _ = window.hide();
+            destroy_quick_access_window(&window, &state);
         } else {
             let _ = window.set_size(Size::Logical(LogicalSize::new(
                 QUICK_ACCESS_WIDTH,
@@ -462,7 +580,13 @@ pub fn dismiss_ocr_toast(app: &AppHandle) {
                 f64::from(place.margin_x),
                 f64::from(place.margin_y),
             );
-            show_quick_access_non_activating(&window, &state, place.always_on_top);
+            show_quick_access_non_activating(
+                &window,
+                &state,
+                place.always_on_top,
+                QUICK_ACCESS_WIDTH,
+                QUICK_ACCESS_CARD_HEIGHT,
+            );
         }
     });
 }
@@ -475,18 +599,24 @@ fn sync_quick_access_window(app: &AppHandle) {
     let app_handle = app.clone();
 
     let _ = app.run_on_main_thread(move || {
-        let Some(window) = app_handle.get_webview_window("quick-access") else {
-            return;
-        };
         let state = app_handle.state::<AppState>();
-        let _ = window.emit("kaptu://quick-access-updated", &items);
-
         if !has_card {
-            let handle = overlay_handle_for_window(&window);
-            let _ = state.services.overlay.hide_overlay(&handle);
-            let _ = window.hide();
+            if let Some(window) = app_handle.get_webview_window("quick-access") {
+                let _ = window.emit("kaptu://quick-access-updated", &items);
+                destroy_quick_access_window(&window, &state);
+            }
             return;
         }
+
+        let Some(window) = get_or_create_quick_access_window(
+            &app_handle,
+            place,
+            QUICK_ACCESS_WIDTH,
+            QUICK_ACCESS_CARD_HEIGHT,
+        ) else {
+            return;
+        };
+        let _ = window.emit("kaptu://quick-access-updated", &items);
 
         let _ = window.set_size(Size::Logical(LogicalSize::new(
             QUICK_ACCESS_WIDTH,
@@ -500,7 +630,13 @@ fn sync_quick_access_window(app: &AppHandle) {
             f64::from(place.margin_x),
             f64::from(place.margin_y),
         );
-        show_quick_access_non_activating(&window, &state, place.always_on_top);
+        show_quick_access_non_activating(
+            &window,
+            &state,
+            place.always_on_top,
+            QUICK_ACCESS_WIDTH,
+            QUICK_ACCESS_CARD_HEIGHT,
+        );
     });
 }
 
@@ -604,6 +740,16 @@ pub fn save_item(app: &AppHandle, id: Uuid) -> Result<String, String> {
 pub fn dismiss_item(app: &AppHandle, _id: Uuid) -> Result<(), String> {
     let state = app.state::<AppState>();
     state.quick_access.hide_panel();
+    // Release cached in-memory PNGs when no Editor/Pin window is referencing `qa-*` frames.
+    let has_dependent_window = app
+        .webview_windows()
+        .keys()
+        .any(|label| label.starts_with("editor-") || label.starts_with("pin-"));
+    if !has_dependent_window {
+        for key in state.quick_access.drain_frame_keys() {
+            state.frames.remove(&key);
+        }
+    }
     sync_quick_access_window(app);
     Ok(())
 }

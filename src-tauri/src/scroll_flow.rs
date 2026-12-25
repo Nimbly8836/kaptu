@@ -141,7 +141,7 @@ fn emit_scroll_bar_progress(app: &AppHandle, progress: Option<&ScrollProgress>) 
                 let state = app_handle.state::<AppState>();
                 let handle = overlay_handle_for_window(&window);
                 let _ = state.services.overlay.hide_overlay(&handle);
-                let _ = window.hide();
+                let _ = window.destroy();
             }
         }
     });

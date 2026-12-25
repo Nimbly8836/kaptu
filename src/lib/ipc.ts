@@ -13,6 +13,7 @@ import type {
   ModifierStyle,
   NormalizedRect,
   OcrCompleteResult,
+  OcrToastPayload,
   PackZipResult,
   QuickAccessItem,
   RecordingCompleteResult,
@@ -229,6 +230,18 @@ export async function quickAccessList(): Promise<QuickAccessItem[]> {
     return [];
   }
   return invoke<QuickAccessItem[]>("quick_access_list");
+}
+
+export async function quickAccessTransientState(): Promise<{
+  countdown: number | null;
+  ocr_toast: OcrToastPayload | null;
+}> {
+  if (!isTauriRuntime()) {
+    return { countdown: null, ocr_toast: null };
+  }
+  return invoke<{ countdown: number | null; ocr_toast: OcrToastPayload | null }>(
+    "quick_access_transient_state",
+  );
 }
 
 export async function quickAccessCopy(id: string): Promise<void> {

@@ -13,20 +13,6 @@
     "withGlobalTauri": false,
     "windows": [
       {
-        "label": "main",
-        "title": "Kaptu",
-        "url": "index.html?view=settings",
-        "width": 860,
-        "height": 600,
-        "minWidth": 680,
-        "minHeight": 480,
-        "decorations": false,
-        "transparent": true,
-        "shadow": false,
-        "acceptFirstMouse": true,
-        "visible": false
-      },
-      {
         "label": "overlay",
         "title": "Kaptu Overlay",
         "url": "index.html?view=overlay",
@@ -38,39 +24,6 @@
         "shadow": false,
         "resizable": false,
         "skipTaskbar": true,
-        "acceptFirstMouse": true,
-        "visible": false
-      },
-      {
-        "label": "quick-access",
-        "title": "Kaptu Quick Access",
-        "url": "index.html?view=quick-access",
-        "width": 292,
-        "height": 184,
-        "alwaysOnTop": true,
-        "decorations": false,
-        "transparent": true,
-        "shadow": false,
-        "resizable": false,
-        "focus": false,
-        "skipTaskbar": true,
-        "acceptFirstMouse": true,
-        "visible": false
-      },
-      {
-        "label": "gallery",
-        "title": "Kaptu Gallery",
-        "url": "index.html?view=gallery",
-        "width": 980,
-        "height": 690,
-        "minWidth": 720,
-        "minHeight": 520,
-        "alwaysOnTop": false,
-        "decorations": false,
-        "transparent": true,
-        "shadow": false,
-        "resizable": true,
-        "skipTaskbar": false,
         "acceptFirstMouse": true,
         "visible": false
       }

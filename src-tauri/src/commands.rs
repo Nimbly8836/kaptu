@@ -84,7 +84,7 @@ pub fn save_config(
             .map_err(|_| "failed to lock config for writing".to_string())?;
         *guard = config;
     }
-    quick_access::prewarm_quick_access_window(&app);
+    quick_access::refresh_quick_access_placement(&app);
     Ok(())
 }
 
@@ -198,6 +198,13 @@ pub fn copy_text(state: State<'_, AppState>, text: String) -> Result<(), String>
 #[tauri::command]
 pub fn quick_access_list(state: State<'_, AppState>) -> Vec<QuickAccessItem> {
     quick_access::collect_carousel_items(&state)
+}
+
+#[tauri::command]
+pub fn quick_access_transient_state(
+    state: State<'_, AppState>,
+) -> quick_access::QuickAccessTransientState {
+    state.quick_access.transient_state()
 }
 
 #[tauri::command]

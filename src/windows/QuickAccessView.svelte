@@ -28,6 +28,7 @@
     quickAccessOpenEditor,
     quickAccessOpenPin,
     quickAccessSave,
+    quickAccessTransientState,
   } from "../lib/ipc";
   import type { OcrToastPayload, QuickAccessItem } from "../lib/types";
 
@@ -202,8 +203,14 @@
     window.addEventListener("blur", onBlur);
 
     void (async () => {
-      const [loadedItems, cfg] = await Promise.all([quickAccessList(), getConfig()]);
+      const [loadedItems, transient, cfg] = await Promise.all([
+        quickAccessList(),
+        quickAccessTransientState(),
+        getConfig(),
+      ]);
       applyItemsUpdate(loadedItems);
+      countdown = transient.countdown;
+      ocrToast = transient.ocr_toast;
       autoDismissSecs = cfg.general.quick_access_auto_dismiss_secs;
 
       if (isTauri()) {
