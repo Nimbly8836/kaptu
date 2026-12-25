@@ -17,12 +17,11 @@
   import {
     copyText,
     dispatchAction,
-    formatShortcut,
     getConfig,
     getUiPlatformInfo,
     saveConfig,
   } from "../lib/ipc";
-  import type { Action, KaptuConfig, ModifierStyle, ScreenCorner } from "../lib/types";
+  import type { Action, KaptuConfig, ScreenCorner } from "../lib/types";
 
   const CORNERS: { value: ScreenCorner; label: string }[] = [
     { value: "bottom_left", label: "Bottom Left" },
@@ -46,6 +45,7 @@
     { cmd: "kaptu window", desc: "Hover-snap and capture a single window" },
     { cmd: "kaptu fullscreen", desc: "Capture active display immediately" },
     { cmd: "kaptu daemon", desc: "Start resident background daemon (recommended at login)" },
+    { cmd: "kaptu update", desc: "Update Kaptu to the latest version and restart daemon" },
   ];
 
   const MACOS_LINK_CMD = "sudo ln -sf /Applications/Kaptu.app/Contents/MacOS/kaptu /usr/local/bin/kaptu";
@@ -69,7 +69,6 @@ exec-once = kaptu daemon`;
   let activeTab = $state<"general" | "shortcuts">("general");
   let guideOs = $state<"macos" | "linux" | "windows">("linux");
   let config = $state<KaptuConfig | null>(null);
-  let modifierStyle = $state<ModifierStyle>("ctrl");
   let configPath = $state("~/.config/kaptu/config.toml");
   let statusMessage = $state("Ready");
   let saving = $state(false);
@@ -78,7 +77,6 @@ exec-once = kaptu daemon`;
   onMount(async () => {
     try {
       const [platform, loadedConfig] = await Promise.all([getUiPlatformInfo(), getConfig()]);
-      modifierStyle = platform.modifier_style;
       configPath = platform.config_path;
       config = loadedConfig;
       if (platform.modifier_style === "meta") {
@@ -184,83 +182,65 @@ exec-once = kaptu daemon`;
           <button
             type="button"
             onclick={() => triggerAction({ type: "capture_all_in_one" })}
-            class="flex items-center justify-between rounded-[var(--kaptu-radius-md)] border border-[var(--kaptu-border-subtle)] bg-[var(--kaptu-surface-elevated)] px-3.5 py-3 text-left transition-all hover:border-[var(--kaptu-border-accent)] hover:bg-[var(--kaptu-surface-hover)] active:scale-[0.98]"
+            class="flex items-center gap-3 rounded-[var(--kaptu-radius-md)] border border-[var(--kaptu-border-subtle)] bg-[var(--kaptu-surface-elevated)] px-3.5 py-3 text-left transition-all hover:border-[var(--kaptu-border-accent)] hover:bg-[var(--kaptu-surface-hover)] active:scale-[0.98]"
           >
-            <div class="flex items-center gap-3">
-              <div
-                class="flex h-8 w-8 items-center justify-center rounded-[8px] bg-[var(--kaptu-accent-soft)] text-[var(--kaptu-accent)]"
-              >
-                <Camera size={16} />
-              </div>
-              <div>
-                <div class="text-xs font-semibold text-[var(--kaptu-text-primary)]">All-in-One Capture</div>
-                <div class="text-[11px] text-[var(--kaptu-text-muted)]">Area · Window · Screen · Color</div>
-              </div>
+            <div
+              class="flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] bg-[var(--kaptu-accent-soft)] text-[var(--kaptu-accent)]"
+            >
+              <Camera size={16} />
             </div>
-            {#if config}
-              <span class="kaptu-kbd">{formatShortcut(config.shortcuts.capture_all_in_one, modifierStyle)}</span>
-            {/if}
+            <div class="min-w-0">
+              <div class="text-xs font-semibold text-[var(--kaptu-text-primary)]">All-in-One Capture</div>
+              <div class="text-[11px] text-[var(--kaptu-text-muted)]">Area · Window · Screen · Color</div>
+            </div>
           </button>
 
           <button
             type="button"
             onclick={() => triggerAction({ type: "open_history" })}
-            class="flex items-center justify-between rounded-[var(--kaptu-radius-md)] border border-[var(--kaptu-border-subtle)] bg-[var(--kaptu-surface-elevated)] px-3.5 py-3 text-left transition-all hover:border-[var(--kaptu-border-accent)] hover:bg-[var(--kaptu-surface-hover)] active:scale-[0.98]"
+            class="flex items-center gap-3 rounded-[var(--kaptu-radius-md)] border border-[var(--kaptu-border-subtle)] bg-[var(--kaptu-surface-elevated)] px-3.5 py-3 text-left transition-all hover:border-[var(--kaptu-border-accent)] hover:bg-[var(--kaptu-surface-hover)] active:scale-[0.98]"
           >
-            <div class="flex items-center gap-3">
-              <div
-                class="flex h-8 w-8 items-center justify-center rounded-[8px] bg-[var(--kaptu-accent-soft)] text-[var(--kaptu-accent)]"
-              >
-                <Grid3x3 size={16} />
-              </div>
-              <div>
-                <div class="text-xs font-semibold text-[var(--kaptu-text-primary)]">Capture Gallery (3×3)</div>
-                <div class="text-[11px] text-[var(--kaptu-text-muted)]">Browse · Multi-Edit · ZIP · Collage</div>
-              </div>
+            <div
+              class="flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] bg-[var(--kaptu-accent-soft)] text-[var(--kaptu-accent)]"
+            >
+              <Grid3x3 size={16} />
             </div>
-            <span class="kaptu-kbd">kaptu history</span>
+            <div class="min-w-0">
+              <div class="text-xs font-semibold text-[var(--kaptu-text-primary)]">Capture Gallery (3×3)</div>
+              <div class="text-[11px] text-[var(--kaptu-text-muted)]">Browse · Multi-Edit · ZIP · Collage</div>
+            </div>
           </button>
 
           <button
             type="button"
             onclick={() => triggerAction({ type: "capture_ocr" })}
-            class="flex items-center justify-between rounded-[var(--kaptu-radius-md)] border border-[var(--kaptu-border-subtle)] bg-[var(--kaptu-surface-elevated)] px-3.5 py-3 text-left transition-all hover:border-[var(--kaptu-border-accent)] hover:bg-[var(--kaptu-surface-hover)] active:scale-[0.98]"
+            class="flex items-center gap-3 rounded-[var(--kaptu-radius-md)] border border-[var(--kaptu-border-subtle)] bg-[var(--kaptu-surface-elevated)] px-3.5 py-3 text-left transition-all hover:border-[var(--kaptu-border-accent)] hover:bg-[var(--kaptu-surface-hover)] active:scale-[0.98]"
           >
-            <div class="flex items-center gap-3">
-              <div
-                class="flex h-8 w-8 items-center justify-center rounded-[8px] bg-white/[0.05] text-[var(--kaptu-text-secondary)]"
-              >
-                <ScanText size={16} />
-              </div>
-              <div>
-                <div class="text-xs font-semibold text-[var(--kaptu-text-primary)]">Capture Text (OCR)</div>
-                <div class="text-[11px] text-[var(--kaptu-text-muted)]">Extract text to clipboard</div>
-              </div>
+            <div
+              class="flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] bg-white/[0.05] text-[var(--kaptu-text-secondary)]"
+            >
+              <ScanText size={16} />
             </div>
-            {#if config}
-              <span class="kaptu-kbd">{formatShortcut(config.shortcuts.capture_ocr, modifierStyle)}</span>
-            {/if}
+            <div class="min-w-0">
+              <div class="text-xs font-semibold text-[var(--kaptu-text-primary)]">Capture Text (OCR)</div>
+              <div class="text-[11px] text-[var(--kaptu-text-muted)]">Extract text to clipboard</div>
+            </div>
           </button>
 
           <button
             type="button"
             onclick={() => triggerAction({ type: "pin_clipboard" })}
-            class="flex items-center justify-between rounded-[var(--kaptu-radius-md)] border border-[var(--kaptu-border-subtle)] bg-[var(--kaptu-surface-elevated)] px-3.5 py-3 text-left transition-all hover:border-[var(--kaptu-border-accent)] hover:bg-[var(--kaptu-surface-hover)] active:scale-[0.98]"
+            class="flex items-center gap-3 rounded-[var(--kaptu-radius-md)] border border-[var(--kaptu-border-subtle)] bg-[var(--kaptu-surface-elevated)] px-3.5 py-3 text-left transition-all hover:border-[var(--kaptu-border-accent)] hover:bg-[var(--kaptu-surface-hover)] active:scale-[0.98]"
           >
-            <div class="flex items-center gap-3">
-              <div
-                class="flex h-8 w-8 items-center justify-center rounded-[8px] bg-white/[0.05] text-[var(--kaptu-text-secondary)]"
-              >
-                <Pin size={16} />
-              </div>
-              <div>
-                <div class="text-xs font-semibold text-[var(--kaptu-text-primary)]">Pin Clipboard</div>
-                <div class="text-[11px] text-[var(--kaptu-text-muted)]">Float image on top of desktop</div>
-              </div>
+            <div
+              class="flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] bg-white/[0.05] text-[var(--kaptu-text-secondary)]"
+            >
+              <Pin size={16} />
             </div>
-            {#if config}
-              <span class="kaptu-kbd">{formatShortcut(config.shortcuts.pin_clipboard, modifierStyle)}</span>
-            {/if}
+            <div class="min-w-0">
+              <div class="text-xs font-semibold text-[var(--kaptu-text-primary)]">Pin Clipboard</div>
+              <div class="text-[11px] text-[var(--kaptu-text-muted)]">Float image on top of desktop</div>
+            </div>
           </button>
         </div>
       </section>
