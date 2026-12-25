@@ -418,7 +418,7 @@ do_install_or_upgrade() {
   echo "  • Run capture:   kaptu capture  (or left-click the camera icon in the top bar)"
   echo "  • Right-click:   Open full Kaptu menu (Capture / Scroll / Record / OCR / Gallery / Pin)"
   echo "  • Optional OCR:  omarchy pkg add tesseract tesseract-data-eng tesseract-data-chi_sim"
-  echo "  • Upgrade:       curl -fsSL https://raw.githubusercontent.com/Nimbly8836/kaptu/main/scripts/omarchy.sh | bash -s -- upgrade"
+  echo "  • Upgrade:       kaptu update  (or: kaptu update --aur)"
   echo "  • Uninstall:     curl -fsSL https://raw.githubusercontent.com/Nimbly8836/kaptu/main/scripts/omarchy.sh | bash -s -- uninstall"
 }
 

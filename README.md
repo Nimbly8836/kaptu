@@ -18,10 +18,10 @@ curl -fsSL https://raw.githubusercontent.com/Nimbly8836/kaptu/main/scripts/omarc
 ### 一键升级
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Nimbly8836/kaptu/main/scripts/omarchy.sh | bash -s -- upgrade
+kaptu update
 ```
 
-> 自动拉取最新 `main`、重新打包安装、同步顶栏插件并重启后台守护进程。
+> 自动拉取最新 `main`、重新打包安装、同步顶栏插件并重启后台守护进程（上架 AUR 后支持 `kaptu update --aur`；也可用脚本 `curl -fsSL https://raw.githubusercontent.com/Nimbly8836/kaptu/main/scripts/omarchy.sh | bash -s -- upgrade`）。
 
 ### 一键卸载
 

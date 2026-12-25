@@ -9,6 +9,7 @@ mod protocol;
 mod quick_access;
 mod record_flow;
 mod scroll_flow;
+mod updater;
 
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, RwLock};
@@ -52,6 +53,17 @@ pub fn run() {
             println!("{}", cli::CLI_HELP);
             return;
         }
+        Ok(LaunchMode::Version) => {
+            println!("kaptu {}", env!("CARGO_PKG_VERSION"));
+            return;
+        }
+        Ok(LaunchMode::Update { use_aur }) => {
+            let code = updater::run_self_update(use_aur);
+            if code != std::process::ExitCode::SUCCESS {
+                std::process::exit(1);
+            }
+            return;
+        }
         Ok(mode) => mode,
         Err(err) => {
             eprintln!("error: {err}");
@@ -64,7 +76,9 @@ pub fn run() {
     let forward_action = match mode {
         LaunchMode::Action(action) => Some(action),
         LaunchMode::Gui => Some(Action::OpenSettings),
-        LaunchMode::Daemon | LaunchMode::Help => None,
+        LaunchMode::Daemon | LaunchMode::Help | LaunchMode::Version | LaunchMode::Update { .. } => {
+            None
+        }
     };
 
     if let Some(action) = forward_action {
@@ -186,7 +200,7 @@ pub fn run_with_launch_mode(mode: LaunchMode) {
                         }
                     });
                 }
-                LaunchMode::Help => {}
+                LaunchMode::Help | LaunchMode::Version | LaunchMode::Update { .. } => {}
             }
 
             Ok(())
