@@ -35,6 +35,18 @@ body,
   font-variant-numeric: tabular-nums;
 }
 
+.kaptu-selectable {
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
+}
+
+.kaptu-selectable::selection,
+.kaptu-selectable *::selection {
+  background: rgba(56, 189, 248, 0.35);
+  color: var(--kaptu-text-primary);
+}
+
 /* Tactile keycap pill for inline shortcut hints */
 .kaptu-kbd {
   display: inline-flex;

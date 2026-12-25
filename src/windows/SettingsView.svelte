@@ -155,7 +155,7 @@ exec-once = kaptu daemon`;
       </button>
     </div>
 
-    <span class="kaptu-mono-nums text-[11px] text-[var(--kaptu-text-muted)]">
+    <span class="kaptu-mono-nums kaptu-selectable text-[11px] text-[var(--kaptu-text-muted)]">
       {configPath}
     </span>
   </nav>
@@ -419,15 +419,15 @@ exec-once = kaptu daemon`;
 
         <div class="grid grid-cols-1 gap-1.5">
           {#each CLI_COMMANDS as item (item.cmd)}
-            <div class="flex items-center justify-between rounded-[var(--kaptu-radius-sm)] border border-[var(--kaptu-border-subtle)] bg-black/30 px-3 py-2">
-              <div class="flex items-center gap-3">
+            <div class="flex items-center justify-between gap-2 rounded-[var(--kaptu-radius-sm)] border border-[var(--kaptu-border-subtle)] bg-black/30 px-3 py-2">
+              <div class="kaptu-selectable flex min-w-0 flex-wrap items-center gap-3">
                 <code class="kaptu-mono-nums text-xs font-medium text-[var(--kaptu-accent)]">{item.cmd}</code>
                 <span class="text-[11px] text-[var(--kaptu-text-secondary)]">{item.desc}</span>
               </div>
               <button
                 type="button"
                 onclick={() => void copySnippet(item.cmd, item.cmd)}
-                class="flex items-center gap-1 rounded px-2 py-1 text-[11px] text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]"
+                class="flex shrink-0 select-none items-center gap-1 rounded px-2 py-1 text-[11px] text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]"
               >
                 {#if copiedKey === item.cmd}
                   <Check size={12} class="text-[var(--kaptu-success)]" />
@@ -483,7 +483,7 @@ exec-once = kaptu daemon`;
 
         {#if guideOs === "macos"}
           <div class="flex flex-col gap-2.5 text-xs text-[var(--kaptu-text-secondary)]">
-            <p>
+            <p class="kaptu-selectable">
               <strong class="text-[var(--kaptu-text-primary)]">Option A — Built-in macOS Shortcuts App (No third-party tools):</strong>
               Open <em>Shortcuts.app</em> → New Shortcut → add <strong>Run Shell Script</strong> with
               <code class="kaptu-mono-nums text-[var(--kaptu-accent)]">/Applications/Kaptu.app/Contents/MacOS/kaptu capture</code>
@@ -496,13 +496,13 @@ exec-once = kaptu daemon`;
                 <button
                   type="button"
                   onclick={() => void copySnippet("mac-link", MACOS_LINK_CMD)}
-                  class="flex items-center gap-1 text-[var(--kaptu-accent)] hover:underline"
+                  class="flex select-none items-center gap-1 text-[var(--kaptu-accent)] hover:underline"
                 >
                   <Copy size={11} />
-                  <span>{copiedKey === "mac-link" ? "Copied!" : "Copy"}</span>
+                  <span>{copiedKey === "mac-link" ? "Copied!" : "Copy All"}</span>
                 </button>
               </div>
-              <pre class="kaptu-mono-nums overflow-x-auto rounded-[var(--kaptu-radius-sm)] border border-[var(--kaptu-border-subtle)] bg-black/45 p-2.5 text-[11px] text-[var(--kaptu-text-primary)]">{MACOS_LINK_CMD}</pre>
+              <pre class="kaptu-mono-nums kaptu-selectable overflow-x-auto rounded-[var(--kaptu-radius-sm)] border border-[var(--kaptu-border-subtle)] bg-black/45 p-2.5 text-[11px] text-[var(--kaptu-text-primary)]">{MACOS_LINK_CMD}</pre>
             </div>
 
             <div class="flex flex-col gap-1">
@@ -511,22 +511,22 @@ exec-once = kaptu daemon`;
                 <button
                   type="button"
                   onclick={() => void copySnippet("mac-skhd", MACOS_SKHD_SNIPPET)}
-                  class="flex items-center gap-1 text-[var(--kaptu-accent)] hover:underline"
+                  class="flex select-none items-center gap-1 text-[var(--kaptu-accent)] hover:underline"
                 >
                   <Copy size={11} />
-                  <span>{copiedKey === "mac-skhd" ? "Copied!" : "Copy"}</span>
+                  <span>{copiedKey === "mac-skhd" ? "Copied!" : "Copy All"}</span>
                 </button>
               </div>
-              <pre class="kaptu-mono-nums overflow-x-auto rounded-[var(--kaptu-radius-sm)] border border-[var(--kaptu-border-subtle)] bg-black/45 p-2.5 text-[11px] text-[var(--kaptu-text-primary)]">{MACOS_SKHD_SNIPPET}</pre>
+              <pre class="kaptu-mono-nums kaptu-selectable overflow-x-auto rounded-[var(--kaptu-radius-sm)] border border-[var(--kaptu-border-subtle)] bg-black/45 p-2.5 text-[11px] text-[var(--kaptu-text-primary)]">{MACOS_SKHD_SNIPPET}</pre>
             </div>
 
-            <p class="text-[11px] text-[var(--kaptu-text-muted)]">
-              Tip: Enable <strong>System Settings → Privacy &amp; Security → Screen Recording → Kaptu</strong> so captures show desktop windows. Built-in native global shortcuts arrive in Milestone 5.
+            <p class="kaptu-selectable text-[11px] text-[var(--kaptu-text-muted)]">
+              Tip: Enable <strong>System Settings → Privacy &amp; Security → Screen Recording → Kaptu</strong> so captures show desktop windows.
             </p>
           </div>
         {:else if guideOs === "linux"}
           <div class="flex flex-col gap-2 text-xs text-[var(--kaptu-text-secondary)]">
-            <p>
+            <p class="kaptu-selectable">
               On Omarchy / Hyprland, bind Kaptu CLI commands directly in your compositor config for zero-latency Wayland triggers:
             </p>
             <div class="flex flex-col gap-1">
@@ -535,18 +535,18 @@ exec-once = kaptu daemon`;
                 <button
                   type="button"
                   onclick={() => void copySnippet("hypr", HYPRLAND_SNIPPET)}
-                  class="flex items-center gap-1 text-[var(--kaptu-accent)] hover:underline"
+                  class="flex select-none items-center gap-1 text-[var(--kaptu-accent)] hover:underline"
                 >
                   <Copy size={11} />
-                  <span>{copiedKey === "hypr" ? "Copied!" : "Copy"}</span>
+                  <span>{copiedKey === "hypr" ? "Copied!" : "Copy All"}</span>
                 </button>
               </div>
-              <pre class="kaptu-mono-nums overflow-x-auto rounded-[var(--kaptu-radius-sm)] border border-[var(--kaptu-border-subtle)] bg-black/45 p-2.5 text-[11px] text-[var(--kaptu-text-primary)]">{HYPRLAND_SNIPPET}</pre>
+              <pre class="kaptu-mono-nums kaptu-selectable overflow-x-auto rounded-[var(--kaptu-radius-sm)] border border-[var(--kaptu-border-subtle)] bg-black/45 p-2.5 text-[11px] text-[var(--kaptu-text-primary)]">{HYPRLAND_SNIPPET}</pre>
             </div>
           </div>
         {:else}
           <div class="flex flex-col gap-2 text-xs text-[var(--kaptu-text-secondary)]">
-            <p>
+            <p class="kaptu-selectable">
               Bind Kaptu CLI triggers via AutoHotkey v2, Windows Shortcut keys, or PowerToys Keyboard Manager:
             </p>
             <div class="flex flex-col gap-1">
@@ -555,13 +555,13 @@ exec-once = kaptu daemon`;
                 <button
                   type="button"
                   onclick={() => void copySnippet("win-ahk", WINDOWS_AHK_SNIPPET)}
-                  class="flex items-center gap-1 text-[var(--kaptu-accent)] hover:underline"
+                  class="flex select-none items-center gap-1 text-[var(--kaptu-accent)] hover:underline"
                 >
                   <Copy size={11} />
-                  <span>{copiedKey === "win-ahk" ? "Copied!" : "Copy"}</span>
+                  <span>{copiedKey === "win-ahk" ? "Copied!" : "Copy All"}</span>
                 </button>
               </div>
-              <pre class="kaptu-mono-nums overflow-x-auto rounded-[var(--kaptu-radius-sm)] border border-[var(--kaptu-border-subtle)] bg-black/45 p-2.5 text-[11px] text-[var(--kaptu-text-primary)]">{WINDOWS_AHK_SNIPPET}</pre>
+              <pre class="kaptu-mono-nums kaptu-selectable overflow-x-auto rounded-[var(--kaptu-radius-sm)] border border-[var(--kaptu-border-subtle)] bg-black/45 p-2.5 text-[11px] text-[var(--kaptu-text-primary)]">{WINDOWS_AHK_SNIPPET}</pre>
             </div>
           </div>
         {/if}
