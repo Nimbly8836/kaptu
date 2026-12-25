@@ -52,7 +52,7 @@ mod ffi {
         pub fn gtk_widget_get_window(widget: *mut c_void) -> *mut c_void;
         pub fn gtk_widget_hide(widget: *mut c_void);
         pub fn gtk_widget_unrealize(widget: *mut c_void);
-        pub fn gtk_widget_show(widget: *mut c_void);
+        pub fn gtk_widget_show_all(widget: *mut c_void);
         pub fn gtk_widget_input_shape_combine_region(widget: *mut c_void, region: *mut c_void);
 
         pub fn gdk_window_input_shape_combine_region(
@@ -293,7 +293,11 @@ impl OverlaySurface for LayerShellOverlaySurface {
                 ffi::gtk_layer_set_keyboard_mode(win, ffi::GTK_LAYER_SHELL_KEYBOARD_MODE_NONE);
             }
 
-            ffi::gtk_widget_show(win);
+            // Must call `gtk_widget_show_all` (not `gtk_widget_show`) so child GtkBox +
+            // WebKitWebView widgets inside a `.visible(false)` Tauri window are also shown;
+            // otherwise 2-edge-anchored floating bars (record-bar / scroll-bar) have 0x0 size
+            // and Wayland refuses to map them!
+            ffi::gtk_widget_show_all(win);
 
             if click_through {
                 // Apply a truly empty (0x0) Cairo input region directly on the realized GtkWidget
