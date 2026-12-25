@@ -399,14 +399,15 @@
     }
   }
 
-  async function captureFullDisplay() {
-    if (!session) return;
-    await finalizeSelection({
-      x: 0,
-      y: 0,
-      width: session.display.logical_width,
-      height: session.display.logical_height,
-    });
+  function selectWindowRect(hit: WindowInfo) {
+    hoveredWindow = null;
+    engine.setHoveredWindow(null, null);
+    const local = toLocalRect(hit.rect);
+    selection = local;
+    engine.setSelection(local);
+    if (mode === "window") {
+      mode = "area";
+    }
   }
 
   function cycleDelayTimer() {
@@ -720,18 +721,7 @@
     if (mode === "window" && !selection) {
       const hit = hitTestWindow(point);
       if (hit) {
-        const local = toLocalRect(hit.rect);
-        if (event.shiftKey) {
-          // Shift+Click snaps window into an editable selection box for edge tweaking / annotate / record.
-          mode = "area";
-          hoveredWindow = null;
-          engine.setHoveredWindow(null, null);
-          selection = local;
-          engine.setSelection(local);
-          showToast("Snapped window — adjust edges or press Enter");
-        } else {
-          void finalizeSelection(local);
-        }
+        selectWindowRect(hit);
         return;
       }
     }
@@ -848,28 +838,10 @@
       const clickPoint = { x: selection.x, y: selection.y };
       selection = null;
       engine.setSelection(null);
-      if (mode === "all_in_one") {
+      if (mode === "all_in_one" || mode === "record" || mode === "scrolling") {
         const hit = hitTestWindow(clickPoint);
         if (hit) {
-          const local = toLocalRect(hit.rect);
-          if (event.shiftKey) {
-            hoveredWindow = null;
-            engine.setHoveredWindow(null, null);
-            selection = local;
-            engine.setSelection(local);
-            showToast("Snapped window — adjust edges or press Enter");
-          } else {
-            void finalizeSelection(local);
-          }
-        }
-      } else if (mode === "record" || mode === "scrolling") {
-        const hit = hitTestWindow(clickPoint);
-        if (hit) {
-          hoveredWindow = null;
-          engine.setHoveredWindow(null, null);
-          const local = toLocalRect(hit.rect);
-          selection = local;
-          engine.setSelection(local);
+          selectWindowRect(hit);
         }
       }
       return;
@@ -957,6 +929,18 @@
         <span class="font-medium text-[var(--kaptu-accent)]">Color Picker</span>
         <span>Click pixel to copy HEX</span>
         <span class="flex items-center gap-1"><span class="kaptu-kbd">Esc</span> Exit</span>
+      {:else if mode === "record"}
+        <span class="flex items-center gap-1.5 font-medium text-rose-400">
+          <span class="h-2 w-2 rounded-full bg-rose-500"></span>
+          Record Screen
+        </span>
+        <span>Drag area or click window</span>
+        <span class="flex items-center gap-1"><span class="kaptu-kbd">{modKeycap}A</span> Full</span>
+        <span class="flex items-center gap-1"><span class="kaptu-kbd">Esc</span> Cancel</span>
+      {:else if mode === "scrolling"}
+        <span class="font-medium text-[var(--kaptu-accent)]">Scrolling Capture</span>
+        <span>Drag scrollable area or click window</span>
+        <span class="flex items-center gap-1"><span class="kaptu-kbd">Esc</span> Cancel</span>
       {:else}
         <span>Drag area or click window</span>
         <span class="flex items-center gap-1"><span class="kaptu-kbd">Space</span> Mode</span>
@@ -1146,11 +1130,7 @@
       <button
         type="button"
         onclick={() => {
-          if (mode === "record" || mode === "scrolling") {
-            selectFullDisplayRect();
-          } else {
-            void captureFullDisplay();
-          }
+          selectFullDisplayRect();
         }}
         class="flex min-w-[54px] flex-col items-center justify-center gap-0.5 rounded-[9px] px-2 py-1.5 transition-colors {mode === 'fullscreen'
           ? 'bg-white/[0.11] text-[var(--kaptu-text-primary)]'
@@ -1163,10 +1143,18 @@
       <button
         type="button"
         onclick={() => {
-          mode = "window";
+          // Keep `record` / `scrolling` mode active so users can pick Record first then pick a Window!
+          if (mode !== "record" && mode !== "scrolling") {
+            mode = "window";
+          }
           selection = null;
           engine.setSelection(null);
           engine.setShowLoupe(false);
+          if (mode === "record") {
+            showToast("Click any window to select it for recording");
+          } else if (mode === "scrolling") {
+            showToast("Click any window to select it for scrolling capture");
+          }
         }}
         class="flex min-w-[48px] flex-col items-center justify-center gap-0.5 rounded-[9px] px-2 py-1.5 transition-colors {mode === 'window'
           ? 'bg-white/[0.11] text-[var(--kaptu-text-primary)]'

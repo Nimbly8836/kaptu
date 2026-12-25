@@ -48,7 +48,21 @@ mod ffi {
         pub fn gtk_layer_set_keyboard_mode(window: *mut c_void, mode: c_int);
 
         pub fn gtk_widget_get_realized(widget: *mut c_void) -> GBoolean;
+        pub fn gtk_widget_get_visible(widget: *mut c_void) -> GBoolean;
+        pub fn gtk_widget_get_window(widget: *mut c_void) -> *mut c_void;
+        pub fn gtk_widget_hide(widget: *mut c_void);
         pub fn gtk_widget_unrealize(widget: *mut c_void);
+        pub fn gtk_widget_show(widget: *mut c_void);
+        pub fn gtk_widget_input_shape_combine_region(widget: *mut c_void, region: *mut c_void);
+
+        pub fn gdk_window_input_shape_combine_region(
+            window: *mut c_void,
+            shape_region: *const c_void,
+            offset_x: c_int,
+            offset_y: c_int,
+        );
+        pub fn cairo_region_create() -> *mut c_void;
+        pub fn cairo_region_destroy(region: *mut c_void);
 
         pub fn gdk_display_get_default() -> *mut c_void;
         pub fn gdk_display_get_n_monitors(display: *mut c_void) -> c_int;
@@ -59,6 +73,22 @@ mod ffi {
 
 #[cfg(target_os = "linux")]
 impl LayerShellOverlaySurface {
+    /// Safely initialize a `GtkWindow` as a `gtk-layer-shell` surface.
+    /// If the window was already realized/shown by GTK (e.g. Tauri's default `visible(true)`),
+    /// we MUST hide it before unrealizing; otherwise GTK still considers `visible == TRUE`
+    /// and a subsequent `window.show()` becomes a silent no-op!
+    unsafe fn ensure_layer_window(win: *mut std::ffi::c_void) {
+        if unsafe { ffi::gtk_layer_is_layer_window(win) } == 0 {
+            if unsafe { ffi::gtk_widget_get_visible(win) } != 0 {
+                unsafe { ffi::gtk_widget_hide(win) };
+            }
+            if unsafe { ffi::gtk_widget_get_realized(win) } != 0 {
+                unsafe { ffi::gtk_widget_unrealize(win) };
+            }
+            unsafe { ffi::gtk_layer_init_for_window(win) };
+        }
+    }
+
     fn window_ptr(handle: &OverlayHandle) -> Result<*mut std::ffi::c_void> {
         let raw = handle.native_ptr.ok_or_else(|| {
             KaptuError::Overlay(format!(
@@ -115,12 +145,7 @@ impl OverlaySurface for LayerShellOverlaySurface {
         let win = Self::window_ptr(handle)?;
         // SAFETY: `win` is a valid GtkWindow* owned by Tauri on the GTK main thread.
         unsafe {
-            if ffi::gtk_layer_is_layer_window(win) == 0 {
-                if ffi::gtk_widget_get_realized(win) != 0 {
-                    ffi::gtk_widget_unrealize(win);
-                }
-                ffi::gtk_layer_init_for_window(win);
-            }
+            Self::ensure_layer_window(win);
 
             ffi::gtk_layer_set_namespace(win, c"kaptu-overlay".as_ptr());
             ffi::gtk_layer_set_layer(win, ffi::GTK_LAYER_SHELL_LAYER_OVERLAY);
@@ -187,12 +212,7 @@ impl OverlaySurface for LayerShellOverlaySurface {
 
         // SAFETY: Called on GTK main thread with valid Tauri GtkWindow*.
         unsafe {
-            if ffi::gtk_layer_is_layer_window(win) == 0 {
-                if ffi::gtk_widget_get_realized(win) != 0 {
-                    ffi::gtk_widget_unrealize(win);
-                }
-                ffi::gtk_layer_init_for_window(win);
-            }
+            Self::ensure_layer_window(win);
 
             ffi::gtk_layer_set_namespace(win, c"kaptu-quick-access".as_ptr());
             ffi::gtk_layer_set_layer(win, ffi::GTK_LAYER_SHELL_LAYER_TOP);
@@ -226,6 +246,72 @@ impl OverlaySurface for LayerShellOverlaySurface {
             "configured gtk-layer-shell floating Quick Access panel"
         );
         Ok(())
+    }
+
+    fn show_passive_overlay(
+        &self,
+        handle: &OverlayHandle,
+        display: Option<&DisplayFrameMeta>,
+        click_through: bool,
+    ) -> Result<bool> {
+        if unsafe { ffi::gtk_layer_is_supported() } == 0 {
+            return Ok(false);
+        }
+
+        let win = Self::window_ptr(handle)?;
+        // SAFETY: Called on GTK main thread with valid Tauri GtkWindow*.
+        unsafe {
+            Self::ensure_layer_window(win);
+
+            if click_through {
+                // Full-screen passive HUD (dashed recording/scroll border + keystrokes + clicks):
+                // stays on Layer::Top so interactive control pills (record-bar / scroll-bar)
+                // on Layer::Overlay always render above it and remain 100% clickable.
+                ffi::gtk_layer_set_namespace(win, c"kaptu-hud".as_ptr());
+                ffi::gtk_layer_set_layer(win, ffi::GTK_LAYER_SHELL_LAYER_TOP);
+                ffi::gtk_layer_set_exclusive_zone(win, -1);
+                ffi::gtk_layer_set_anchor(win, ffi::GTK_LAYER_SHELL_EDGE_LEFT, 1);
+                ffi::gtk_layer_set_anchor(win, ffi::GTK_LAYER_SHELL_EDGE_RIGHT, 1);
+                ffi::gtk_layer_set_anchor(win, ffi::GTK_LAYER_SHELL_EDGE_TOP, 1);
+                ffi::gtk_layer_set_anchor(win, ffi::GTK_LAYER_SHELL_EDGE_BOTTOM, 1);
+                ffi::gtk_layer_set_keyboard_mode(win, ffi::GTK_LAYER_SHELL_KEYBOARD_MODE_NONE);
+                if let Some(disp) = display {
+                    let monitor = Self::find_gdk_monitor(disp);
+                    ffi::gtk_layer_set_monitor(win, monitor);
+                }
+            } else {
+                // Interactive floating control pill (record-bar / scroll-bar / quick-access):
+                // place record-bar & scroll-bar on Layer::Overlay above the passive HUD.
+                if handle.window_label == "record-bar" || handle.window_label == "scroll-bar" {
+                    ffi::gtk_layer_set_namespace(win, c"kaptu-controls".as_ptr());
+                    ffi::gtk_layer_set_layer(win, ffi::GTK_LAYER_SHELL_LAYER_OVERLAY);
+                }
+                if let Some(disp) = display {
+                    let monitor = Self::find_gdk_monitor(disp);
+                    ffi::gtk_layer_set_monitor(win, monitor);
+                }
+                ffi::gtk_layer_set_keyboard_mode(win, ffi::GTK_LAYER_SHELL_KEYBOARD_MODE_NONE);
+            }
+
+            ffi::gtk_widget_show(win);
+
+            if click_through {
+                // Apply a truly empty (0x0) Cairo input region directly on the realized GtkWidget
+                // and GdkWindow. Avoids tao's async `CursorIgnoreEvents` (which panics on `.unwrap()`
+                // if queued across an unrealize, and still leaves a 1x1 clickable pixel).
+                let empty_region = ffi::cairo_region_create();
+                if !empty_region.is_null() {
+                    ffi::gtk_widget_input_shape_combine_region(win, empty_region);
+                    let gdk_win = ffi::gtk_widget_get_window(win);
+                    if !gdk_win.is_null() {
+                        ffi::gdk_window_input_shape_combine_region(gdk_win, empty_region, 0, 0);
+                    }
+                    ffi::cairo_region_destroy(empty_region);
+                }
+            }
+        }
+
+        Ok(true)
     }
 }
 

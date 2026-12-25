@@ -98,7 +98,6 @@ pub fn show_hud_layer(
     exclude_from_capture: bool,
 ) {
     let app_handle = app.clone();
-    #[cfg(not(target_os = "linux"))]
     let display_meta = display.clone();
     let payload = InputHudConfigPayload {
         show_keystrokes,
@@ -130,6 +129,7 @@ pub fn show_hud_layer(
             .resizable(false)
             .focused(false)
             .skip_taskbar(true)
+            .visible(false)
             .build()
             .ok()
         };
@@ -141,30 +141,27 @@ pub fn show_hud_layer(
                 .services
                 .overlay
                 .set_capture_excluded(&handle, exclude_from_capture);
-            let _ = window.set_ignore_cursor_events(true);
             let _ = window.emit("kaptu://input-hud-config", &payload);
 
-            #[cfg(target_os = "linux")]
-            {
-                let _ = state.services.overlay.configure_overlay(&handle);
+            // On Linux, `show_passive_overlay(..., true)` places `input-hud` on Layer::Top
+            // (strictly BELOW `record-bar` / `scroll-bar` on Layer::Overlay) and realizes it cleanly.
+            // On macOS, it uses NSScreenSaverWindowLevel + Stationary + IgnoresMouseEvents.
+            let handled = state
+                .services
+                .overlay
+                .show_passive_overlay(&handle, Some(&display_meta), true)
+                .unwrap_or(false);
+            if !handled {
+                let _ = state.services.overlay.show_overlay(&handle, &display_meta);
+                #[cfg(not(target_os = "linux"))]
+                span_window_to_display(&window, &display_meta);
                 let _ = window.show();
             }
+            // On Linux, `show_passive_overlay(..., true)` applies a truly empty 0x0 Cairo input
+            // region synchronously on the realized GtkWidget/GdkWindow (avoiding tao's async
+            // `CursorIgnoreEvents` `.unwrap()` panic). On macOS/Windows, also call Tauri's API.
             #[cfg(not(target_os = "linux"))]
-            {
-                // On macOS, show_passive_overlay sets NSScreenSaverWindowLevel + Stationary +
-                // setIgnoresMouseEvents(true) + orderFrontRegardless() so neither yabai tiles it
-                // nor does it steal keyboard/trackpad-scroll focus from the target app!
-                let handled = state
-                    .services
-                    .overlay
-                    .show_passive_overlay(&handle, Some(&display_meta), true)
-                    .unwrap_or(false);
-                if !handled {
-                    let _ = state.services.overlay.show_overlay(&handle, &display_meta);
-                    span_window_to_display(&window, &display_meta);
-                    let _ = window.show();
-                }
-            }
+            let _ = window.set_ignore_cursor_events(true);
         }
     });
 }
@@ -231,6 +228,7 @@ fn show_record_bar_window(
     progress: &RecordingProgress,
 ) {
     let app_handle = app.clone();
+    let display_meta = display.clone();
     let (bar_x, bar_y) =
         compute_floating_bar_position(display, selection, RECORD_BAR_WIDTH, RECORD_BAR_HEIGHT);
     let progress_payload = progress.clone();
@@ -254,6 +252,7 @@ fn show_record_bar_window(
             .focused(false)
             .skip_taskbar(true)
             .accept_first_mouse(true)
+            .visible(false)
             .build()
             .ok()
         };
@@ -263,7 +262,8 @@ fn show_record_bar_window(
             let handle = overlay_handle_for_window(&window);
             let _ = state.services.overlay.set_capture_excluded(&handle, true);
             // On macOS, NSStatusWindowLevel + Stationary prevents yabai from tiling the floating pill;
-            // on Linux, Layer::Top anchors it neatly without Hyprland tiling.
+            // on Linux, layer-shell anchors it neatly at TopRight and `show_passive_overlay` elevates it
+            // to Layer::Overlay strictly above the passive `input-hud`.
             let _ = state.services.overlay.configure_floating_panel(
                 &handle,
                 ScreenCorner::TopRight,
@@ -296,7 +296,7 @@ fn show_record_bar_window(
             let handled = state
                 .services
                 .overlay
-                .show_passive_overlay(&handle, None, false)
+                .show_passive_overlay(&handle, Some(&display_meta), false)
                 .unwrap_or(false);
             if !handled {
                 let _ = window.show();
@@ -312,6 +312,9 @@ fn emit_record_bar_progress(app: &AppHandle, progress: Option<&RecordingProgress
         if let Some(window) = app_handle.get_webview_window("record-bar") {
             let _ = window.emit("kaptu://recording-progress", &payload);
             if payload.is_none() {
+                let state = app_handle.state::<AppState>();
+                let handle = overlay_handle_for_window(&window);
+                let _ = state.services.overlay.hide_overlay(&handle);
                 let _ = window.hide();
             }
         }
@@ -439,7 +442,7 @@ pub fn start_recording(app: &AppHandle, spec: RecordingSpec) -> Result<Recording
         .ok_or_else(|| "recording selection outside display".to_string())?;
 
     let (actual_format, output_path, out_w, out_h, encoder_name, backend_handle) =
-        spawn_recorder_backend(
+        match spawn_recorder_backend(
             app,
             &target,
             spec.selection,
@@ -448,7 +451,14 @@ pub fn start_recording(app: &AppHandle, spec: RecordingSpec) -> Result<Recording
             &spec,
             &config,
             paused.clone(),
-        )?;
+        ) {
+            Ok(started) => started,
+            Err(err) => {
+                hide_hud_layer(app);
+                crate::quick_access::resume_after_activity(app);
+                return Err(err);
+            }
+        };
 
     let stop_timer = Arc::new(AtomicBool::new(false));
 
@@ -574,20 +584,45 @@ fn spawn_recorder_backend(
                 if spec.record_microphone || spec.record_system_audio {
                     cmd.arg("--audio");
                 }
-                if let Ok(child) = cmd
+                if let Ok(mut child) = cmd
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
-                    .stderr(Stdio::null())
+                    .stderr(Stdio::piped())
                     .spawn()
                 {
-                    return Ok((
-                        RecordingFormat::Mp4,
-                        out_path,
-                        phys_w,
-                        phys_h,
-                        "wl-screenrec (GPU)".to_string(),
-                        RecorderBackendHandle::ExternalProcess { child },
-                    ));
+                    // Probe briefly: on ARM64 / Asahi or GPUs without VA-API, `wl-screenrec`
+                    // exits immediately; detect that and fall through to wf-recorder / ffmpeg / GIF.
+                    std::thread::sleep(Duration::from_millis(180));
+                    match child.try_wait() {
+                        Ok(None) => {
+                            return Ok((
+                                RecordingFormat::Mp4,
+                                out_path,
+                                phys_w,
+                                phys_h,
+                                "wl-screenrec (GPU)".to_string(),
+                                RecorderBackendHandle::ExternalProcess { child },
+                            ));
+                        }
+                        Ok(Some(status)) => {
+                            let mut err_msg = String::new();
+                            if let Some(mut err_pipe) = child.stderr.take() {
+                                let _ = std::io::Read::read_to_string(&mut err_pipe, &mut err_msg);
+                            }
+                            warn!(
+                                %status,
+                                stderr = err_msg.trim(),
+                                "wl-screenrec exited prematurely; falling back to next recorder"
+                            );
+                            let _ = fs::remove_file(&out_path);
+                        }
+                        Err(err) => {
+                            warn!(error = %err, "failed to probe wl-screenrec; falling back");
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            let _ = fs::remove_file(&out_path);
+                        }
+                    }
                 }
             }
 
@@ -597,20 +632,43 @@ fn spawn_recorder_backend(
                 if spec.record_microphone || spec.record_system_audio {
                     cmd.arg("-a");
                 }
-                if let Ok(child) = cmd
+                if let Ok(mut child) = cmd
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
-                    .stderr(Stdio::null())
+                    .stderr(Stdio::piped())
                     .spawn()
                 {
-                    return Ok((
-                        RecordingFormat::Mp4,
-                        out_path,
-                        phys_w,
-                        phys_h,
-                        "wf-recorder".to_string(),
-                        RecorderBackendHandle::ExternalProcess { child },
-                    ));
+                    std::thread::sleep(Duration::from_millis(180));
+                    match child.try_wait() {
+                        Ok(None) => {
+                            return Ok((
+                                RecordingFormat::Mp4,
+                                out_path,
+                                phys_w,
+                                phys_h,
+                                "wf-recorder".to_string(),
+                                RecorderBackendHandle::ExternalProcess { child },
+                            ));
+                        }
+                        Ok(Some(status)) => {
+                            let mut err_msg = String::new();
+                            if let Some(mut err_pipe) = child.stderr.take() {
+                                let _ = std::io::Read::read_to_string(&mut err_pipe, &mut err_msg);
+                            }
+                            warn!(
+                                %status,
+                                stderr = err_msg.trim(),
+                                "wf-recorder exited prematurely; falling back to next recorder"
+                            );
+                            let _ = fs::remove_file(&out_path);
+                        }
+                        Err(err) => {
+                            warn!(error = %err, "failed to probe wf-recorder; falling back");
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            let _ = fs::remove_file(&out_path);
+                        }
+                    }
                 }
             }
         }

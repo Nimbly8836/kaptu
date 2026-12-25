@@ -62,6 +62,7 @@ fn show_scroll_bar_window(
     progress: &ScrollProgress,
 ) {
     let app_handle = app.clone();
+    let display_meta = display.clone();
     let (bar_x, bar_y) =
         compute_floating_bar_position(display, selection, SCROLL_BAR_WIDTH, SCROLL_BAR_HEIGHT);
     let payload = progress.clone();
@@ -85,6 +86,7 @@ fn show_scroll_bar_window(
             .focused(false)
             .skip_taskbar(true)
             .accept_first_mouse(true)
+            .visible(false)
             .build()
             .ok()
         };
@@ -125,7 +127,7 @@ fn show_scroll_bar_window(
             let handled = state
                 .services
                 .overlay
-                .show_passive_overlay(&handle, None, false)
+                .show_passive_overlay(&handle, Some(&display_meta), false)
                 .unwrap_or(false);
             if !handled {
                 let _ = window.show();
