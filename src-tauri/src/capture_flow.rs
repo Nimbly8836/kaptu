@@ -491,6 +491,19 @@ fn capture_region_now(
     let (phys_rect, cropped_rgba) = frame
         .crop_logical(selection)
         .map_err(|err| err.to_string())?;
+    info!(
+        sel_x = selection.x.round() as i32,
+        sel_y = selection.y.round() as i32,
+        sel_w = selection.width.round() as u32,
+        sel_h = selection.height.round() as u32,
+        phys_x = phys_rect.x,
+        phys_y = phys_rect.y,
+        phys_w = phys_rect.width,
+        phys_h = phys_rect.height,
+        disp_log_w = frame.meta.logical_width,
+        disp_log_h = frame.meta.logical_height,
+        "cropped capture region"
+    );
     let png_bytes = encode_rgba_to_png(phys_rect.width, phys_rect.height, &cropped_rgba)
         .map_err(|err| err.to_string())?;
 
@@ -618,6 +631,19 @@ pub fn confirm_capture(
     let (phys_rect, cropped_rgba) = frame
         .crop_logical(selection)
         .map_err(|err| err.to_string())?;
+    info!(
+        sel_x = selection.x.round() as i32,
+        sel_y = selection.y.round() as i32,
+        sel_w = selection.width.round() as u32,
+        sel_h = selection.height.round() as u32,
+        phys_x = phys_rect.x,
+        phys_y = phys_rect.y,
+        phys_w = phys_rect.width,
+        phys_h = phys_rect.height,
+        disp_log_w = frame.meta.logical_width,
+        disp_log_h = frame.meta.logical_height,
+        "cropped capture region"
+    );
     let png_bytes = encode_rgba_to_png(phys_rect.width, phys_rect.height, &cropped_rgba)
         .map_err(|err| err.to_string())?;
 

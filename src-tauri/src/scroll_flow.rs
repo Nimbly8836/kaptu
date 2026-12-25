@@ -20,8 +20,8 @@ use crate::platform::overlay_handle_for_window;
 use crate::record_flow::compute_floating_bar_position;
 use crate::{gallery, quick_access, record_flow};
 
-const SCROLL_BAR_WIDTH: f64 = 408.0;
-const SCROLL_BAR_HEIGHT: f64 = 58.0;
+const SCROLL_BAR_WIDTH: f64 = 440.0;
+const SCROLL_BAR_HEIGHT: f64 = 64.0;
 
 /// Live progress snapshot emitted to the selection-following draggable `scroll-bar` pill.
 #[derive(Debug, Clone, Serialize)]

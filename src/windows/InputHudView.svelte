@@ -23,8 +23,20 @@
   let showKeystrokes = $state(true);
   let showMouseClicks = $state(true);
   let displayOrigin = $state({ x: 0, y: 0 });
+  let displayLogicalSize = $state({ w: 0, h: 0 });
+  let viewportCssSize = $state({ w: window.innerWidth || 1, h: window.innerHeight || 1 });
   let borderRect = $state<NormalizedRect | null>(null);
   let borderColor = $state("#f43f5e");
+
+  function logicalToCssScale(): { sx: number; sy: number } {
+    if (displayLogicalSize.w <= 0 || displayLogicalSize.h <= 0) {
+      return { sx: 1, sy: 1 };
+    }
+    return {
+      sx: displayLogicalSize.w / Math.max(1, viewportCssSize.w),
+      sy: displayLogicalSize.h / Math.max(1, viewportCssSize.h),
+    };
+  }
 
   let keyBubbles = $state<KeyBubble[]>([]);
   let ripples = $state<ClickRipple[]>([]);
@@ -102,8 +114,9 @@
   function pushRipple(button: MouseButton, globalX: number, globalY: number) {
     if (!showMouseClicks) return;
     const id = seq++;
-    const x = globalX - displayOrigin.x;
-    const y = globalY - displayOrigin.y;
+    const { sx, sy } = logicalToCssScale();
+    const x = (globalX - displayOrigin.x) / sx;
+    const y = (globalY - displayOrigin.y) / sy;
     ripples = [...ripples, { id, x, y, button }];
     setTimeout(() => {
       ripples = ripples.filter((r) => r.id !== id);
@@ -120,6 +133,7 @@
     showKeystrokes = cfg.show_keystrokes;
     showMouseClicks = cfg.show_mouse_clicks;
     displayOrigin = { x: cfg.display_x, y: cfg.display_y };
+    displayLogicalSize = { w: cfg.display_width, h: cfg.display_height };
     borderRect = cfg.border_rect;
     borderColor = cfg.border_color || "#f43f5e";
   }
@@ -127,6 +141,10 @@
   onMount(() => {
     let unlistenEvents: (() => void) | null = null;
     let unlistenConfig: (() => void) | null = null;
+    const onResize = () => {
+      viewportCssSize = { w: window.innerWidth || 1, h: window.innerHeight || 1 };
+    };
+    window.addEventListener("resize", onResize);
 
     void (async () => {
       const [info, initialCfg] = await Promise.all([getUiPlatformInfo(), getInputHudConfig()]);
@@ -152,6 +170,7 @@
     })();
 
     return () => {
+      window.removeEventListener("resize", onResize);
       if (unlistenEvents) unlistenEvents();
       if (unlistenConfig) unlistenConfig();
       for (const timer of bubbleTimers.values()) clearTimeout(timer);
@@ -164,10 +183,11 @@
   <!-- Hollow Dashed Capture/Recording Border (drawn 6px OUTSIDE selection, zero inward shadow bleed) -->
   {#if borderRect && borderRect.width > 0 && borderRect.height > 0}
     {@const pad = 6}
-    {@const bx = borderRect.x - displayOrigin.x - pad}
-    {@const by = borderRect.y - displayOrigin.y - pad}
-    {@const bw = borderRect.width + pad * 2}
-    {@const bh = borderRect.height + pad * 2}
+    {@const scale = logicalToCssScale()}
+    {@const bx = (borderRect.x - displayOrigin.x) / scale.sx - pad}
+    {@const by = (borderRect.y - displayOrigin.y) / scale.sy - pad}
+    {@const bw = borderRect.width / scale.sx + pad * 2}
+    {@const bh = borderRect.height / scale.sy + pad * 2}
     <div
       style="left: {Math.round(bx)}px; top: {Math.round(by)}px; width: {Math.round(bw)}px; height: {Math.round(bh)}px; border-color: {borderColor};"
       class="pointer-events-none fixed rounded-[6px] border-2 border-dashed"
@@ -188,9 +208,12 @@
 
   <!-- CleanShot X-style Floating Keystroke Pill Stack (anchored inside recorded region when set) -->
   {#if showKeystrokes && keyBubbles.length > 0}
+    {@const scale = logicalToCssScale()}
+    {@const cssBorderW = borderRect ? borderRect.width / scale.sx : 0}
+    {@const cssBorderH = borderRect ? borderRect.height / scale.sy : 0}
     {@const keyStyle =
-      borderRect && borderRect.width > 80 && borderRect.height > 80
-        ? `left: ${Math.round(borderRect.x - displayOrigin.x + borderRect.width * 0.5)}px; top: ${Math.round(Math.max(24, borderRect.y - displayOrigin.y + borderRect.height - 64))}px;`
+      borderRect && cssBorderW > 80 && cssBorderH > 80
+        ? `left: ${Math.round((borderRect.x - displayOrigin.x) / scale.sx + cssBorderW * 0.5)}px; top: ${Math.round(Math.max(24, (borderRect.y - displayOrigin.y) / scale.sy + cssBorderH - 64))}px;`
         : "left: 50%; bottom: 48px;"}
     <div
       style={keyStyle}

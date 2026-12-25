@@ -25,8 +25,8 @@ use crate::platform::overlay_handle_for_window;
 #[cfg(not(target_os = "linux"))]
 use crate::platform::span_window_to_display;
 
-const RECORD_BAR_WIDTH: f64 = 388.0;
-const RECORD_BAR_HEIGHT: f64 = 58.0;
+const RECORD_BAR_WIDTH: f64 = 440.0;
+const RECORD_BAR_HEIGHT: f64 = 64.0;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct InputHudConfigPayload {
@@ -34,6 +34,8 @@ pub struct InputHudConfigPayload {
     pub show_mouse_clicks: bool,
     pub display_x: f64,
     pub display_y: f64,
+    pub display_width: f64,
+    pub display_height: f64,
     /// Optional hollow dashed border rendered inside the full-screen `input-hud` layer
     /// (avoids spawning separate windows that tiling WMs like yabai or Hyprland would tile!).
     pub border_rect: Option<NormalizedRect>,
@@ -104,6 +106,8 @@ pub fn show_hud_layer(
         show_mouse_clicks,
         display_x: display.logical_x,
         display_y: display.logical_y,
+        display_width: display.logical_width,
+        display_height: display.logical_height,
         border_rect,
         border_color: border_color.to_string(),
     };
@@ -963,6 +967,8 @@ pub fn toggle_recording_hud(
             show_mouse_clicks: active.show_mouse_clicks.load(Ordering::Relaxed),
             display_x: active.display.logical_x,
             display_y: active.display.logical_y,
+            display_width: active.display.logical_width,
+            display_height: active.display.logical_height,
             border_rect: Some(active.selection),
             border_color: if active.paused.load(Ordering::Relaxed) {
                 "#fbbf24".to_string()

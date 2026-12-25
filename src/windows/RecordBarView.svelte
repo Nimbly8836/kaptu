@@ -58,10 +58,10 @@
   });
 </script>
 
-<main class="flex h-full w-full items-center justify-center p-1">
+<main class="flex h-full w-full items-center justify-center p-0.5">
   {#if progress}
     <div
-      class="kaptu-hud flex h-11 w-full items-center justify-between gap-2 rounded-full px-2.5 shadow-2xl"
+      class="kaptu-hud flex h-10 w-full items-center justify-between gap-1.5 rounded-full px-2 shadow-2xl"
     >
       <!-- Freely Draggable Handle + Live REC Timer -->
       <div

@@ -403,6 +403,8 @@ export interface InputHudConfig {
   show_mouse_clicks: boolean;
   display_x: number;
   display_y: number;
+  display_width: number;
+  display_height: number;
   border_rect: NormalizedRect | null;
   border_color: string;
 }

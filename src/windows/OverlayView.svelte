@@ -91,10 +91,41 @@
   const isTauri = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
   const modKeycap = $derived(modifierStyle === "meta" ? "⌘" : "Ctrl+");
 
-  const viewportBounds = () => ({
-    width: viewportSize.w || session?.display.logical_width || canvasEl?.clientWidth || window.innerWidth,
-    height: viewportSize.h || session?.display.logical_height || canvasEl?.clientHeight || window.innerHeight,
-  });
+  const viewportBounds = () => {
+    const rect = canvasEl?.getBoundingClientRect();
+    return {
+      width: (rect && rect.width > 0 ? rect.width : 0) || viewportSize.w || window.innerWidth || session?.display.logical_width || 1,
+      height: (rect && rect.height > 0 ? rect.height : 0) || viewportSize.h || window.innerHeight || session?.display.logical_height || 1,
+    };
+  };
+
+  /**
+   * Ratio between OS/Wayland logical display coordinates (`session.display.logical_*`) and
+   * WebView CSS viewport pixels (`canvasEl.clientWidth/Height`).
+   *
+   * Critical on Linux Wayland/WebKitGTK when GNOME `text-scaling-factor` (e.g. 1.3636) or
+   * browser zoom scales the WebView CSS pixel space relative to the compositor's logical output
+   * (e.g. 1760×990 CSS px covering a 2400×1350 logical / 3840×2160 physical monitor).
+   */
+  function cssToLogicalScale(): { sx: number; sy: number } {
+    if (!session || session.display.logical_width <= 0 || session.display.logical_height <= 0) {
+      return { sx: 1, sy: 1 };
+    }
+    const { width, height } = viewportBounds();
+    return {
+      sx: session.display.logical_width / Math.max(1, width),
+      sy: session.display.logical_height / Math.max(1, height),
+    };
+  }
+
+  function pointerToCanvasPoint(event: PointerEvent): LogicalPoint {
+    const rect = canvasEl?.getBoundingClientRect();
+    if (!rect) return { x: event.clientX, y: event.clientY };
+    return {
+      x: event.clientX - rect.left,
+      y: event.clientY - rect.top,
+    };
+  }
 
   function showToast(message: string) {
     toastText = message;
@@ -106,21 +137,23 @@
 
   function toLocalRect(globalRect: NormalizedRect): NormalizedRect {
     if (!session) return globalRect;
+    const { sx, sy } = cssToLogicalScale();
     return {
-      x: globalRect.x - session.display.logical_x,
-      y: globalRect.y - session.display.logical_y,
-      width: globalRect.width,
-      height: globalRect.height,
+      x: (globalRect.x - session.display.logical_x) / sx,
+      y: (globalRect.y - session.display.logical_y) / sy,
+      width: globalRect.width / sx,
+      height: globalRect.height / sy,
     };
   }
 
   function toGlobalRect(localRect: NormalizedRect): NormalizedRect {
     if (!session) return localRect;
+    const { sx, sy } = cssToLogicalScale();
     return {
-      x: localRect.x + session.display.logical_x,
-      y: localRect.y + session.display.logical_y,
-      width: localRect.width,
-      height: localRect.height,
+      x: session.display.logical_x + localRect.x * sx,
+      y: session.display.logical_y + localRect.y * sy,
+      width: localRect.width * sx,
+      height: localRect.height * sy,
     };
   }
 
@@ -160,9 +193,10 @@
     pendingColorModeAfterFreeze = false;
 
     session = next;
+    const liveRect = canvasEl?.getBoundingClientRect();
     viewportSize = {
-      w: Math.round(next.display.logical_width) || viewportSize.w,
-      h: Math.round(next.display.logical_height) || viewportSize.h,
+      w: Math.round((liveRect && liveRect.width > 0 ? liveRect.width : window.innerWidth) || next.display.logical_width),
+      h: Math.round((liveRect && liveRect.height > 0 ? liveRect.height : window.innerHeight) || next.display.logical_height),
     };
     mode = enterColor ? "color" : next.mode;
     selection = null;
@@ -191,6 +225,13 @@
       engine.renderNow();
       setTimeout(() => {
         void overlayReady(next.session_id);
+        requestAnimationFrame(() => {
+          const r = canvasEl?.getBoundingClientRect();
+          if (r && r.width > 0 && r.height > 0) {
+            viewportSize = { w: Math.round(r.width), h: Math.round(r.height) };
+          }
+          engine.resizeToContainer();
+        });
       }, 0);
       return;
     }
@@ -244,8 +285,9 @@
 
   function hitTestWindow(localPoint: LogicalPoint): WindowInfo | null {
     if (!session) return null;
-    const gx = localPoint.x + session.display.logical_x;
-    const gy = localPoint.y + session.display.logical_y;
+    const { sx, sy } = cssToLogicalScale();
+    const gx = session.display.logical_x + localPoint.x * sx;
+    const gy = session.display.logical_y + localPoint.y * sy;
     for (const win of session.windows) {
       if (
         gx >= win.rect.x &&
@@ -709,7 +751,7 @@
   function handlePointerDown(event: PointerEvent) {
     if (event.button !== 0 || busy) return;
 
-    const point = { x: event.clientX, y: event.clientY };
+    const point = pointerToCanvasPoint(event);
 
     if (mode === "color") {
       void pickColorAt(point);
@@ -745,7 +787,7 @@
   }
 
   function handlePointerMove(event: PointerEvent) {
-    const point = { x: event.clientX, y: event.clientY };
+    const point = pointerToCanvasPoint(event);
     engine.setCursor(point);
 
     if (mode === "color") {
