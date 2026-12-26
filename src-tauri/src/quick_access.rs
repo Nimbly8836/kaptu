@@ -17,8 +17,8 @@ use crate::platform::{overlay_handle_for_window, position_corner_window};
 #[cfg(not(target_os = "linux"))]
 use crate::record_flow::compute_floating_bar_position;
 
-const QUICK_ACCESS_WIDTH: f64 = 292.0;
-const QUICK_ACCESS_CARD_HEIGHT: f64 = 184.0;
+const QUICK_ACCESS_WIDTH: f64 = 240.0;
+const QUICK_ACCESS_CARD_HEIGHT: f64 = 152.0;
 const COUNTDOWN_WIDTH: f64 = 200.0;
 const COUNTDOWN_HEIGHT: f64 = 52.0;
 const OCR_TOAST_WIDTH: f64 = 340.0;
@@ -303,30 +303,41 @@ fn show_quick_access_non_activating(
 
 /// Update placement/layer config on the `quick-access` window if it is currently open.
 pub fn refresh_quick_access_placement(app: &AppHandle) {
-    let Some(window) = app.get_webview_window("quick-access") else {
-        return;
-    };
-    let state = app.state::<AppState>();
-    let place = placement_from_state(&state);
-    let handle = overlay_handle_for_window(&window);
-    let _ = state.services.overlay.set_capture_excluded(&handle, true);
-    if let Err(err) = state.services.overlay.configure_floating_panel(
-        &handle,
-        place.corner,
-        place.margin_x,
-        place.margin_y,
-    ) {
-        warn!(error = %err, "quick-access floating panel configuration warning");
-    }
-    let _ = window.set_always_on_top(place.always_on_top);
-    position_corner_window(
-        &window,
-        place.corner,
-        QUICK_ACCESS_WIDTH,
-        QUICK_ACCESS_CARD_HEIGHT,
-        f64::from(place.margin_x),
-        f64::from(place.margin_y),
-    );
+    let app_handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Some(window) = app_handle.get_webview_window("quick-access") else {
+            return;
+        };
+        let state = app_handle.state::<AppState>();
+        let place = placement_from_state(&state);
+        let handle = overlay_handle_for_window(&window);
+        let _ = state.services.overlay.set_capture_excluded(&handle, true);
+        if let Err(err) = state.services.overlay.configure_floating_panel(
+            &handle,
+            place.corner,
+            place.margin_x,
+            place.margin_y,
+        ) {
+            warn!(error = %err, "quick-access floating panel configuration warning");
+        }
+        let _ = window.set_always_on_top(place.always_on_top);
+        #[cfg(target_os = "linux")]
+        let _ = state.services.overlay.position_floating_window(
+            &handle,
+            0.0,
+            0.0,
+            QUICK_ACCESS_WIDTH,
+            QUICK_ACCESS_CARD_HEIGHT,
+        );
+        position_corner_window(
+            &window,
+            place.corner,
+            QUICK_ACCESS_WIDTH,
+            QUICK_ACCESS_CARD_HEIGHT,
+            f64::from(place.margin_x),
+            f64::from(place.margin_y),
+        );
+    });
 }
 
 /// Temporarily hide Quick Access while a capture overlay, scrolling capture, or

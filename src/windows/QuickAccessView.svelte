@@ -196,11 +196,21 @@
     let unlistenOcrToast: (() => void) | null = null;
     let dismissInterval: ReturnType<typeof setInterval> | null = null;
 
-    const onBlur = () => {
+    const onLeave = () => {
       hovered = false;
     };
+    const onMouseOut = (event: MouseEvent) => {
+      // On Wayland / WebKitGTK, fast pointer exits from a small frameless layer-shell
+      // window often skip inner `pointerleave` but reliably deliver window `mouseout`
+      // with `relatedTarget === null` or document `mouseleave`.
+      if (!event.relatedTarget) {
+        hovered = false;
+      }
+    };
     window.addEventListener("keydown", handleKeyDown);
-    window.addEventListener("blur", onBlur);
+    window.addEventListener("blur", onLeave);
+    window.addEventListener("mouseout", onMouseOut);
+    document.addEventListener("mouseleave", onLeave);
 
     void (async () => {
       const [loadedItems, transient, cfg] = await Promise.all([
@@ -236,7 +246,9 @@
 
     return () => {
       window.removeEventListener("keydown", handleKeyDown);
-      window.removeEventListener("blur", onBlur);
+      window.removeEventListener("blur", onLeave);
+      window.removeEventListener("mouseout", onMouseOut);
+      document.removeEventListener("mouseleave", onLeave);
       if (unlistenItems) unlistenItems();
       if (unlistenCountdown) unlistenCountdown();
       if (unlistenOcrToast) unlistenOcrToast();
@@ -248,8 +260,11 @@
 
 <main
   onpointerenter={() => (hovered = true)}
+  onpointermove={() => {
+    if (!hovered) hovered = true;
+  }}
   onpointerleave={() => (hovered = false)}
-  class="flex h-full w-full flex-col justify-center gap-2 p-1"
+  class="flex h-full w-full flex-col justify-center gap-1.5 p-1"
 >
   <!-- Selection-Following Self-Timer Countdown Pill (hides preview card while counting down) -->
   {#if countdown !== null}
@@ -318,7 +333,7 @@
       onwheel={handleWheel}
       in:fly={{ y: 14, duration: 170, easing: cubicOut }}
       out:fade={{ duration: 120 }}
-      class="group relative flex h-full min-h-[164px] w-full flex-1 items-center justify-center overflow-hidden rounded-[13px] border border-[var(--kaptu-border-strong)] bg-[#101218] shadow-[0_12px_30px_rgba(0,0,0,0.48)]"
+      class="group relative flex h-full min-h-0 w-full flex-1 items-center justify-center overflow-hidden rounded-[11px] border border-[var(--kaptu-border-strong)] bg-[#101218] shadow-[0_10px_26px_rgba(0,0,0,0.48)]"
     >
       <!-- Animated Vertical Photo Carousel -->
       {#key currentItem.id}
@@ -330,27 +345,27 @@
           onclick={(e) => onKeyboardClick(e, () => void handleOpenGallery())}
           title="Click to open 3×3 Gallery · Scroll to switch photos"
           aria-label="Open 3×3 Capture Gallery"
-          class="absolute inset-0 flex h-full w-full items-center justify-center p-1.5"
+          class="absolute inset-0 flex h-full w-full items-center justify-center p-1"
         >
           <img
             src={frameUrl(currentItem.frame_key)}
             alt="Captured screenshot"
             draggable="false"
-            class="pointer-events-none max-h-full max-w-full rounded-[8px] object-contain transition-transform duration-200 {hovered ? 'scale-[1.015]' : ''}"
+            class="pointer-events-none max-h-full max-w-full rounded-[7px] object-contain transition-transform duration-200 {hovered ? 'scale-[1.015]' : ''}"
           />
         </button>
       {/key}
 
       <!-- Hover-Only Inside-Image Controls Layer (100% hidden at rest until mouse hovers) -->
       <div
-        class="pointer-events-none absolute inset-0 z-10 bg-black/42 transition-opacity duration-150 {hovered
+        class="pointer-events-none absolute inset-0 z-10 bg-black/44 transition-opacity duration-150 {hovered
           ? 'opacity-100'
           : 'opacity-0'}"
       >
         <!-- TOP-LEFT: Compact Index Pill (only when multiple captures exist) -->
         {#if items.length > 1}
           <div
-            class="kaptu-mono-nums absolute top-2.5 left-2.5 rounded-full border border-white/14 bg-[rgba(14,16,22,0.74)] px-2 py-0.5 text-[10px] font-semibold text-white/90"
+            class="kaptu-mono-nums absolute top-1.5 left-1.5 rounded-full border border-white/14 bg-[rgba(14,16,22,0.78)] px-1.5 py-0.5 text-[9.5px] leading-none font-semibold text-white/90"
           >
             {activeIndex + 1}/{items.length}
           </div>
@@ -363,14 +378,14 @@
           onclick={(e) => onKeyboardClick(e, () => void handleDismiss(currentItem.id))}
           title="Close (Esc)"
           aria-label="Close Quick Access"
-          class="{hovered ? 'pointer-events-auto' : 'pointer-events-none'} absolute top-2.5 right-2.5 flex h-8 w-8 items-center justify-center rounded-[9px] border border-white/18 bg-[rgba(16,18,24,0.8)] text-white/85 shadow-md transition-all hover:scale-105 hover:border-[rgba(244,63,94,0.6)] hover:bg-[rgba(244,63,94,0.28)] hover:text-white active:scale-95"
+          class="{hovered ? 'pointer-events-auto' : 'pointer-events-none'} absolute top-1.5 right-1.5 flex h-6 w-6 items-center justify-center rounded-[7px] border border-white/18 bg-[rgba(16,18,24,0.84)] text-white/85 shadow-md transition-all hover:scale-105 hover:border-[rgba(244,63,94,0.6)] hover:bg-[rgba(244,63,94,0.28)] hover:text-white active:scale-95"
         >
-          <X size={16} />
+          <X size={13} />
         </button>
 
         <!-- CENTER ROW: Streamlined 4 Core Actions (Copy, Save, Edit, Pin) -->
         <div
-          class="{hovered ? 'pointer-events-auto' : 'pointer-events-none'} absolute top-1/2 left-1/2 flex -translate-x-1/2 -translate-y-1/2 items-center gap-2"
+          class="{hovered ? 'pointer-events-auto' : 'pointer-events-none'} absolute top-1/2 left-1/2 flex -translate-x-1/2 -translate-y-1/2 items-center gap-1.5"
         >
           <button
             type="button"
@@ -378,14 +393,14 @@
             onclick={(e) => onKeyboardClick(e, () => void handleCopy(currentItem.id))}
             title="Copy PNG"
             aria-label="Copy PNG"
-            class="flex h-10 w-10 items-center justify-center rounded-[11px] border border-white/20 bg-[rgba(16,18,24,0.84)] shadow-lg transition-all hover:scale-108 hover:border-[var(--kaptu-border-accent)] hover:bg-[rgba(24,28,38,0.96)] active:scale-95 {copiedId === currentItem.id
+            class="flex h-7 w-7 items-center justify-center rounded-[8px] border border-white/20 bg-[rgba(16,18,24,0.86)] shadow-lg transition-all hover:scale-108 hover:border-[var(--kaptu-border-accent)] hover:bg-[rgba(24,28,38,0.96)] active:scale-95 {copiedId === currentItem.id
               ? 'border-[var(--kaptu-success)] text-[var(--kaptu-success)]'
               : 'text-[var(--kaptu-text-primary)]'}"
           >
             {#if copiedId === currentItem.id}
-              <Check size={18} />
+              <Check size={14} />
             {:else}
-              <Copy size={18} />
+              <Copy size={14} />
             {/if}
           </button>
 
@@ -395,14 +410,14 @@
             onclick={(e) => onKeyboardClick(e, () => void handleSave(currentItem.id))}
             title="Save PNG"
             aria-label="Save PNG"
-            class="flex h-10 w-10 items-center justify-center rounded-[11px] border border-white/20 bg-[rgba(16,18,24,0.84)] shadow-lg transition-all hover:scale-108 hover:border-[var(--kaptu-border-accent)] hover:bg-[rgba(24,28,38,0.96)] active:scale-95 {savedId === currentItem.id
+            class="flex h-7 w-7 items-center justify-center rounded-[8px] border border-white/20 bg-[rgba(16,18,24,0.86)] shadow-lg transition-all hover:scale-108 hover:border-[var(--kaptu-border-accent)] hover:bg-[rgba(24,28,38,0.96)] active:scale-95 {savedId === currentItem.id
               ? 'border-[var(--kaptu-success)] text-[var(--kaptu-success)]'
               : 'text-[var(--kaptu-text-primary)]'}"
           >
             {#if savedId === currentItem.id}
-              <Check size={18} />
+              <Check size={14} />
             {:else}
-              <Download size={18} />
+              <Download size={14} />
             {/if}
           </button>
 
@@ -412,9 +427,9 @@
             onclick={(e) => onKeyboardClick(e, () => void handleAnnotate(currentItem.id))}
             title="Annotate & Beautify"
             aria-label="Annotate and Beautify"
-            class="flex h-10 w-10 items-center justify-center rounded-[11px] border border-white/20 bg-[rgba(16,18,24,0.84)] text-[var(--kaptu-text-primary)] shadow-lg transition-all hover:scale-108 hover:border-[var(--kaptu-border-accent)] hover:bg-[rgba(24,28,38,0.96)] active:scale-95"
+            class="flex h-7 w-7 items-center justify-center rounded-[8px] border border-white/20 bg-[rgba(16,18,24,0.86)] text-[var(--kaptu-text-primary)] shadow-lg transition-all hover:scale-108 hover:border-[var(--kaptu-border-accent)] hover:bg-[rgba(24,28,38,0.96)] active:scale-95"
           >
-            <Pencil size={18} />
+            <Pencil size={14} />
           </button>
 
           <button
@@ -423,9 +438,9 @@
             onclick={(e) => onKeyboardClick(e, () => void handlePin(currentItem.id))}
             title="Pin to Screen"
             aria-label="Pin to Screen"
-            class="flex h-10 w-10 items-center justify-center rounded-[11px] border border-white/20 bg-[rgba(16,18,24,0.84)] text-[var(--kaptu-text-primary)] shadow-lg transition-all hover:scale-108 hover:border-[var(--kaptu-border-accent)] hover:bg-[rgba(24,28,38,0.96)] active:scale-95"
+            class="flex h-7 w-7 items-center justify-center rounded-[8px] border border-white/20 bg-[rgba(16,18,24,0.86)] text-[var(--kaptu-text-primary)] shadow-lg transition-all hover:scale-108 hover:border-[var(--kaptu-border-accent)] hover:bg-[rgba(24,28,38,0.96)] active:scale-95"
           >
-            <Pin size={18} />
+            <Pin size={14} />
           </button>
         </div>
 
@@ -436,15 +451,15 @@
           onclick={(e) => onKeyboardClick(e, () => void handleOpenGallery())}
           title="Open 3×3 Capture Gallery"
           aria-label="Open 3×3 Capture Gallery"
-          class="{hovered ? 'pointer-events-auto' : 'pointer-events-none'} absolute bottom-2.5 left-2.5 flex h-8 w-8 items-center justify-center rounded-[9px] border border-[rgba(56,189,248,0.38)] bg-[rgba(16,18,24,0.82)] text-[var(--kaptu-accent)] shadow-md transition-all hover:scale-105 hover:border-[var(--kaptu-border-accent)] hover:bg-[rgba(56,189,248,0.2)] active:scale-95"
+          class="{hovered ? 'pointer-events-auto' : 'pointer-events-none'} absolute bottom-1.5 left-1.5 flex h-6 w-6 items-center justify-center rounded-[7px] border border-[rgba(56,189,248,0.38)] bg-[rgba(16,18,24,0.84)] text-[var(--kaptu-accent)] shadow-md transition-all hover:scale-105 hover:border-[var(--kaptu-border-accent)] hover:bg-[rgba(56,189,248,0.2)] active:scale-95"
         >
-          <Grid3x3 size={15} />
+          <Grid3x3 size={13} />
         </button>
 
         <!-- BOTTOM-RIGHT: Up / Down Photo Switcher (only when multiple captures exist) -->
         {#if items.length > 1}
           <div
-            class="{hovered ? 'pointer-events-auto' : 'pointer-events-none'} absolute right-2.5 bottom-2.5 flex items-center gap-0.5 rounded-[9px] border border-white/18 bg-[rgba(16,18,24,0.82)] p-0.5 shadow-md"
+            class="{hovered ? 'pointer-events-auto' : 'pointer-events-none'} absolute right-1.5 bottom-1.5 flex items-center gap-0.5 rounded-[7px] border border-white/18 bg-[rgba(16,18,24,0.84)] p-0.5 shadow-md"
           >
             <button
               type="button"
@@ -453,9 +468,9 @@
               onclick={(e) => onKeyboardClick(e, () => stepPhoto(-1))}
               title="Previous (newer) screenshot (↑)"
               aria-label="Previous screenshot"
-              class="flex h-7 w-7 items-center justify-center rounded-[7px] text-[var(--kaptu-text-primary)] transition-colors hover:bg-white/12 active:scale-95 disabled:pointer-events-none disabled:opacity-28"
+              class="flex h-5 w-5 items-center justify-center rounded-[5px] text-[var(--kaptu-text-primary)] transition-colors hover:bg-white/12 active:scale-95 disabled:pointer-events-none disabled:opacity-28"
             >
-              <ChevronUp size={16} />
+              <ChevronUp size={13} />
             </button>
             <button
               type="button"
@@ -464,9 +479,9 @@
               onclick={(e) => onKeyboardClick(e, () => stepPhoto(1))}
               title="Next (older) screenshot (↓)"
               aria-label="Next screenshot"
-              class="flex h-7 w-7 items-center justify-center rounded-[7px] text-[var(--kaptu-text-primary)] transition-colors hover:bg-white/12 active:scale-95 disabled:pointer-events-none disabled:opacity-28"
+              class="flex h-5 w-5 items-center justify-center rounded-[5px] text-[var(--kaptu-text-primary)] transition-colors hover:bg-white/12 active:scale-95 disabled:pointer-events-none disabled:opacity-28"
             >
-              <ChevronDown size={16} />
+              <ChevronDown size={13} />
             </button>
           </div>
         {/if}

@@ -24,10 +24,10 @@
   import type { Action, KaptuConfig, ScreenCorner } from "../lib/types";
 
   const CORNERS: { value: ScreenCorner; label: string }[] = [
-    { value: "bottom_left", label: "Bottom Left" },
-    { value: "bottom_right", label: "Bottom Right" },
-    { value: "top_left", label: "Top Left" },
-    { value: "top_right", label: "Top Right" },
+    { value: "top_left", label: "↖ Top Left" },
+    { value: "top_right", label: "↗ Top Right" },
+    { value: "bottom_left", label: "↙ Bottom Left" },
+    { value: "bottom_right", label: "↘ Bottom Right" },
   ];
 
   const DELAYS = [0, 3, 5] as const;
@@ -287,14 +287,23 @@ exec-once = kaptu daemon`;
           <div class="grid grid-cols-3 gap-3 border-t border-[var(--kaptu-border-subtle)] pt-3">
             <div class="flex flex-col gap-1.5">
               <span class="text-[11px] text-[var(--kaptu-text-muted)]">Quick Access Corner</span>
-              <select
-                bind:value={config.general.quick_access_corner}
-                class="rounded-[var(--kaptu-radius-sm)] border border-[var(--kaptu-border-subtle)] bg-black/35 px-2.5 py-1.5 text-xs text-[var(--kaptu-text-primary)] outline-none focus:border-[var(--kaptu-border-accent)]"
-              >
+              <div class="grid grid-cols-2 gap-1">
                 {#each CORNERS as opt (opt.value)}
-                  <option value={opt.value}>{opt.label}</option>
+                  <button
+                    type="button"
+                    onclick={() => {
+                      if (!config) return;
+                      config.general.quick_access_corner = opt.value;
+                      void handleSave();
+                    }}
+                    class="rounded-[var(--kaptu-radius-sm)] border px-2 py-1 text-[11px] transition-colors {config.general.quick_access_corner === opt.value
+                      ? 'border-[var(--kaptu-border-accent)] bg-[var(--kaptu-accent-soft)] font-medium text-[var(--kaptu-accent)]'
+                      : 'border-[var(--kaptu-border-subtle)] bg-black/25 text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)]'}"
+                  >
+                    {opt.label}
+                  </button>
                 {/each}
-              </select>
+              </div>
             </div>
 
             <div class="flex flex-col gap-1.5">
