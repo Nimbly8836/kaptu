@@ -144,8 +144,18 @@ impl WindowLocator for WindowsWindowLocator {
             }
             let title = win.title().unwrap_or_default();
             let app_id = win.app_name().unwrap_or_default();
-            if title == "Kaptu Overlay" || title == "Kaptu Quick Access" || title == "Kaptu Gallery"
-            {
+            if matches!(
+                title.as_str(),
+                "Kaptu"
+                    | "Kaptu Overlay"
+                    | "Kaptu Quick Access"
+                    | "Kaptu Gallery"
+                    | "Kaptu Input HUD"
+                    | "Kaptu Recording"
+                    | "Kaptu Scrolling"
+                    | "Kaptu Editor"
+                    | "Kaptu Pin"
+            ) {
                 continue;
             }
             let display_id = monitor.and_then(|m| m.id().ok()).map(|id| id.to_string());

@@ -490,7 +490,7 @@ impl OverlaySurface for MacOsOverlaySurface {
         win.setHidesOnDeactivate(false);
         win.setIgnoresMouseEvents(click_through);
 
-        if let Some(d) = display {
+        if click_through && let Some(d) = display {
             win.setLevel(objc2_app_kit::NSScreenSaverWindowLevel);
             win.setMovable(false);
             win.setMovableByWindowBackground(false);

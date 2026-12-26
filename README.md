@@ -2,6 +2,21 @@
 
 ---
 
+## 全平台下载与安装
+
+所有平台的预编译安装包均随每个 Release 自动构建并发布至 **[GitHub Releases](https://github.com/Nimbly8836/kaptu/releases/latest)**：
+
+| 平台 | 安装包 / 安装方式 | 架构支持 |
+| --- | --- | --- |
+| **macOS** | `.dmg`（拖拽 `Kaptu.app` 至 `Applications`） | Apple Silicon (`aarch64`) · Intel (`x86_64`) |
+| **Windows** | `.msi` / `.exe` (NSIS) 安装程序 | `x86_64` |
+| **Omarchy / Arch Linux** | 预编译 `.pkg.tar.zst`（`pacman -U`）或 `scripts/omarchy.sh` | `x86_64` · `aarch64` (Asahi ARM) |
+| **Debian / Ubuntu / Fedora** | `.deb` · `.rpm` | `x86_64` |
+
+> macOS / Windows 也可直接运行 `kaptu update` 快速打开最新 Releases 页面；macOS 首次启动如遇未公证提示，可在「系统设置 → 隐私与安全性」中点击允许并授予「屏幕录制 / 辅助功能」权限。
+
+---
+
 ## 快速安装（Omarchy / Arch Linux）
 
 Kaptu 无需等待 AUR 即可通过 **GitHub Releases 预编译 `.pkg.tar.zst`** 或一键脚本 [`scripts/omarchy.sh`](scripts/omarchy.sh) 安装，完整支持 `x86_64` 与 `aarch64`（如 Apple Silicon Asahi / Omarchy ARM），并由 `pacman` 原生纳管。
