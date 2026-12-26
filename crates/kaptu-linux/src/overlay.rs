@@ -1,4 +1,9 @@
 #[cfg(target_os = "linux")]
+use std::collections::HashSet;
+#[cfg(target_os = "linux")]
+use std::sync::{Mutex, OnceLock};
+
+#[cfg(target_os = "linux")]
 use kaptu_core::ScreenCorner;
 use kaptu_core::{DisplayFrameMeta, KaptuError, OverlayHandle, OverlaySurface, Result};
 
@@ -90,6 +95,77 @@ impl LayerShellOverlaySurface {
             }
             unsafe { ffi::gtk_layer_init_for_window(win) };
         }
+    }
+
+    fn try_hyprland_ipc(command: &str) -> Option<String> {
+        use std::io::{Read, Write};
+        use std::os::unix::net::UnixStream;
+        use std::time::Duration;
+
+        let socket = crate::window::resolve_hyprland_socket().ok()?;
+        let mut stream = UnixStream::connect(socket).ok()?;
+        let _ = stream.set_read_timeout(Some(Duration::from_millis(120)));
+        let _ = stream.set_write_timeout(Some(Duration::from_millis(120)));
+        stream.write_all(command.as_bytes()).ok()?;
+        let mut resp = String::new();
+        let _ = stream.read_to_string(&mut resp);
+        Some(resp)
+    }
+
+    /// Register a runtime Hyprland floating+centered window rule over IPC so windows like
+    /// `Kaptu Gallery` float centered over tiled workspaces WITHOUT disturbing the tiling layout
+    /// while remaining full Hyprland clients (supporting native `Super+F` fullscreen, `Super+W`
+    /// close, move, and resize).
+    fn register_hyprland_floating_centered(title: &str, width: i32, height: i32) -> bool {
+        static REGISTERED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+        let key = format!("{title}:{width}x{height}");
+        let set = REGISTERED.get_or_init(|| Mutex::new(HashSet::new()));
+        if set.lock().is_ok_and(|g| g.contains(&key)) {
+            return true;
+        }
+
+        // Hyprland 0.57+ Lua runtime eval (`hl.window_rule`)
+        let lua_cmd = format!(
+            "eval hl.window_rule({{ match = {{ title = \"^{title}$\" }}, float = true, center = true, size = {{ {width}, {height} }} }})"
+        );
+        if Self::try_hyprland_ipc(&lua_cmd)
+            .is_some_and(|resp| resp.trim().eq_ignore_ascii_case("ok"))
+        {
+            if let Ok(mut g) = set.lock() {
+                g.insert(key);
+            }
+            tracing::info!(
+                title,
+                width,
+                height,
+                "registered Hyprland Lua floating+centered rule"
+            );
+            return true;
+        }
+
+        // Legacy Hyprland (< 0.57) `keyword windowrulev2` fallback
+        let r1 = Self::try_hyprland_ipc(&format!("keyword windowrulev2 float,title:^{title}$"));
+        let r2 = Self::try_hyprland_ipc(&format!("keyword windowrulev2 center,title:^{title}$"));
+        let r3 = Self::try_hyprland_ipc(&format!(
+            "keyword windowrulev2 size {width} {height},title:^{title}$"
+        ));
+        if r1.is_some_and(|r| r.trim().eq_ignore_ascii_case("ok"))
+            && r2.is_some_and(|r| r.trim().eq_ignore_ascii_case("ok"))
+            && r3.is_some_and(|r| r.trim().eq_ignore_ascii_case("ok"))
+        {
+            if let Ok(mut g) = set.lock() {
+                g.insert(key);
+            }
+            tracing::info!(
+                title,
+                width,
+                height,
+                "registered legacy Hyprland floating+centered rule"
+            );
+            return true;
+        }
+
+        false
     }
 
     fn window_ptr(handle: &OverlayHandle) -> Result<*mut std::ffi::c_void> {
@@ -376,9 +452,17 @@ impl OverlaySurface for LayerShellOverlaySurface {
         let w = clamped_w.round().max(320.0) as std::ffi::c_int;
         let h = clamped_h.round().max(240.0) as std::ffi::c_int;
 
+        // On Hyprland, prefer a native floating+centered `xdg_toplevel` window via runtime
+        // window rule so Gallery floats cleanly over tiled workspaces AND supports native
+        // compositor actions like `Super+F` fullscreen, `Super+W` close, move & resize!
+        if handle.window_label == "gallery"
+            && Self::register_hyprland_floating_centered("Kaptu Gallery", w, h)
+        {
+            return Ok(false);
+        }
+
+        // Non-Hyprland Wayland compositors (Sway, River, etc.): use centered `gtk-layer-shell`.
         // SAFETY: Called on GTK main thread with valid Tauri GtkWindow*.
-        // Anchoring zero edges in `zwlr_layer_shell_v1` centers the surface cleanly over
-        // the active monitor without disturbing Hyprland's tiled layout.
         unsafe {
             Self::ensure_layer_window(win);
 
