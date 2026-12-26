@@ -353,6 +353,63 @@ impl OverlaySurface for LayerShellOverlaySurface {
 
         Ok(true)
     }
+
+    fn show_centered_overlay(
+        &self,
+        handle: &OverlayHandle,
+        display: Option<&DisplayFrameMeta>,
+        width: f64,
+        height: f64,
+    ) -> Result<bool> {
+        if unsafe { ffi::gtk_layer_is_supported() } == 0 {
+            return Ok(false);
+        }
+
+        let win = Self::window_ptr(handle)?;
+        let (clamped_w, clamped_h) = if let Some(disp) = display {
+            let max_w = (disp.logical_width - 64.0).max(480.0);
+            let max_h = (disp.logical_height - 64.0).max(360.0);
+            (width.min(max_w), height.min(max_h))
+        } else {
+            (width, height)
+        };
+        let w = clamped_w.round().max(320.0) as std::ffi::c_int;
+        let h = clamped_h.round().max(240.0) as std::ffi::c_int;
+
+        // SAFETY: Called on GTK main thread with valid Tauri GtkWindow*.
+        // Anchoring zero edges in `zwlr_layer_shell_v1` centers the surface cleanly over
+        // the active monitor without disturbing Hyprland's tiled layout.
+        unsafe {
+            Self::ensure_layer_window(win);
+
+            ffi::gtk_layer_set_namespace(win, c"kaptu-gallery".as_ptr());
+            ffi::gtk_layer_set_layer(win, ffi::GTK_LAYER_SHELL_LAYER_OVERLAY);
+            ffi::gtk_layer_set_exclusive_zone(win, 0);
+            ffi::gtk_layer_set_anchor(win, ffi::GTK_LAYER_SHELL_EDGE_LEFT, 0);
+            ffi::gtk_layer_set_anchor(win, ffi::GTK_LAYER_SHELL_EDGE_RIGHT, 0);
+            ffi::gtk_layer_set_anchor(win, ffi::GTK_LAYER_SHELL_EDGE_TOP, 0);
+            ffi::gtk_layer_set_anchor(win, ffi::GTK_LAYER_SHELL_EDGE_BOTTOM, 0);
+
+            if let Some(disp) = display {
+                let monitor = Self::find_gdk_monitor(disp);
+                ffi::gtk_layer_set_monitor(win, monitor);
+            }
+
+            ffi::gtk_widget_set_size_request(win, w, h);
+            ffi::gtk_window_set_default_size(win, w, h);
+            ffi::gtk_window_resize(win, w, h);
+            ffi::gtk_layer_set_keyboard_mode(win, ffi::GTK_LAYER_SHELL_KEYBOARD_MODE_EXCLUSIVE);
+            ffi::gtk_widget_show_all(win);
+        }
+
+        tracing::info!(
+            window = %handle.window_label,
+            width = w,
+            height = h,
+            "opened centered gtk-layer-shell overlay panel"
+        );
+        Ok(true)
+    }
 }
 
 #[cfg(not(target_os = "linux"))]

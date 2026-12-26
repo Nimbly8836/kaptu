@@ -1056,14 +1056,18 @@ pub fn handle_action(app: &AppHandle, action: Action) -> Result<ActionDispatchRe
                 message: "Settings window opened".to_string(),
             })
         }
-        Action::OpenHistory => {
-            let records = gallery::open_gallery(app)?;
-            Ok(ActionDispatchResponse {
+        Action::OpenHistory => match gallery::toggle_gallery(app)? {
+            Some(records) => Ok(ActionDispatchResponse {
                 accepted: true,
                 action,
                 message: format!("Capture Gallery opened ({} items)", records.len()),
-            })
-        }
+            }),
+            None => Ok(ActionDispatchResponse {
+                accepted: true,
+                action,
+                message: "Capture Gallery closed".to_string(),
+            }),
+        },
         Action::PinClipboard => Ok(ActionDispatchResponse {
             accepted: true,
             action,

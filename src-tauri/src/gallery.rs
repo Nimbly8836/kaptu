@@ -8,7 +8,10 @@ use tracing::info;
 use uuid::Uuid;
 
 use crate::commands::AppState;
-use crate::platform::configure_frameless_closable_window;
+use crate::platform::{configure_frameless_closable_window, overlay_handle_for_window};
+
+const GALLERY_WIDTH: f64 = 1040.0;
+const GALLERY_HEIGHT: f64 = 720.0;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct PackZipResult {
@@ -22,20 +25,63 @@ pub struct BatchSaveResult {
     pub paths: Vec<String>,
 }
 
-/// Open the centered 3×3 Capture Gallery window with refreshed local history.
-/// Lazily creates the window on demand and destroys it on close to free WebKit RAM.
+/// Toggle the 3×3 Capture Gallery (closes immediately if already open, like Omarchy's panel toggles).
+pub fn toggle_gallery(app: &AppHandle) -> Result<Option<Vec<HistoryRecord>>, String> {
+    if app.get_webview_window("gallery").is_some() {
+        close_gallery(app);
+        return Ok(None);
+    }
+    open_gallery(app).map(Some)
+}
+
+/// Open the centered 3×3 Capture Gallery as a floating overlay panel (layer-shell on Linux/Hyprland
+/// so tiled workspaces are never disturbed, lazily created and destroyed on close to free WebKit RAM).
 pub fn open_gallery(app: &AppHandle) -> Result<Vec<HistoryRecord>, String> {
     let state = app.state::<AppState>();
     let records = state.history.refresh().map_err(|err| err.to_string())?;
+    let target_display = state
+        .services
+        .capture
+        .list_displays()
+        .ok()
+        .and_then(|displays| {
+            let cursor = state.services.windows.cursor_position();
+            if let Some(pt) = cursor
+                && let Some(found) = displays
+                    .iter()
+                    .find(|d| d.logical_rect().contains_point(pt))
+            {
+                return Some(found.clone());
+            }
+            displays
+                .iter()
+                .find(|d| d.is_primary)
+                .or_else(|| displays.first())
+                .cloned()
+        });
 
     let app_handle = app.clone();
     let records_for_event = records.clone();
     app.run_on_main_thread(move || {
+        let state = app_handle.state::<AppState>();
         if let Some(window) = app_handle.get_webview_window("gallery") {
             let _ = window.emit("kaptu://gallery-updated", &records_for_event);
-            let _ = window.center();
-            let _ = window.show();
-            let _ = window.set_focus();
+            let handle = overlay_handle_for_window(&window);
+            let handled = state
+                .services
+                .overlay
+                .show_centered_overlay(
+                    &handle,
+                    target_display.as_ref(),
+                    GALLERY_WIDTH,
+                    GALLERY_HEIGHT,
+                )
+                .unwrap_or(false);
+            if !handled {
+                let _ = window.center();
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
             return;
         }
         if let Ok(window) = WebviewWindowBuilder::new(
@@ -44,19 +90,35 @@ pub fn open_gallery(app: &AppHandle) -> Result<Vec<HistoryRecord>, String> {
             WebviewUrl::App("index.html?view=gallery".into()),
         )
         .title("Kaptu Gallery")
-        .inner_size(980.0, 690.0)
+        .inner_size(GALLERY_WIDTH, GALLERY_HEIGHT)
         .min_inner_size(720.0, 520.0)
         .decorations(false)
         .transparent(true)
         .shadow(false)
         .resizable(true)
+        .skip_taskbar(true)
         .accept_first_mouse(true)
-        .center()
+        .visible(false)
         .build()
         {
-            configure_frameless_closable_window(&window);
+            let handle = overlay_handle_for_window(&window);
             let _ = window.emit("kaptu://gallery-updated", &records_for_event);
-            let _ = window.set_focus();
+            let handled = state
+                .services
+                .overlay
+                .show_centered_overlay(
+                    &handle,
+                    target_display.as_ref(),
+                    GALLERY_WIDTH,
+                    GALLERY_HEIGHT,
+                )
+                .unwrap_or(false);
+            if !handled {
+                configure_frameless_closable_window(&window);
+                let _ = window.center();
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
         }
     })
     .map_err(|err| err.to_string())?;
@@ -65,11 +127,15 @@ pub fn open_gallery(app: &AppHandle) -> Result<Vec<HistoryRecord>, String> {
     Ok(records)
 }
 
-/// Close and destroy the 3×3 Capture Gallery window so its WebKitWebProcess exits immediately.
+/// Close and destroy the 3×3 Capture Gallery overlay so keyboard focus is released
+/// and its WebKitWebProcess exits immediately.
 pub fn close_gallery(app: &AppHandle) {
     let app_handle = app.clone();
     let _ = app.run_on_main_thread(move || {
         if let Some(window) = app_handle.get_webview_window("gallery") {
+            let state = app_handle.state::<AppState>();
+            let handle = overlay_handle_for_window(&window);
+            let _ = state.services.overlay.hide_overlay(&handle);
             let _ = window.destroy();
         }
     });

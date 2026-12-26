@@ -84,6 +84,20 @@ pub trait OverlaySurface: Send + Sync {
         Ok(false)
     }
 
+    /// Configure and reveal a centered floating overlay panel above tiled desktop windows
+    /// with exclusive keyboard focus (e.g. `gtk-layer-shell` centered `Layer::Overlay` on Linux
+    /// so tiling WMs like Hyprland never split or shift the workspace).
+    /// Returns `Ok(true)` when the OS backend handled presentation natively.
+    fn show_centered_overlay(
+        &self,
+        _handle: &OverlayHandle,
+        _display: Option<&DisplayFrameMeta>,
+        _width: f64,
+        _height: f64,
+    ) -> Result<bool> {
+        Ok(false)
+    }
+
     /// Control whether this window is excluded from OS screen capture streams
     /// (e.g. `NSWindowSharingNone` on macOS so scrolling/recording HUD bars are
     /// visible to the user but NEVER baked into captured screenshots or recordings).
