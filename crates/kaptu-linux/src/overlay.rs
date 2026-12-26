@@ -168,6 +168,45 @@ impl LayerShellOverlaySurface {
         false
     }
 
+    /// Register a runtime Hyprland `float + pin` rule so `Kaptu Pin` windows always open
+    /// floating above tiled workspaces and stay pinned across workspace switches.
+    fn register_hyprland_floating_pin(title: &str) -> bool {
+        static REGISTERED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+        let set = REGISTERED.get_or_init(|| Mutex::new(HashSet::new()));
+        if set.lock().is_ok_and(|g| g.contains(title)) {
+            return true;
+        }
+
+        // Hyprland 0.57+ Lua runtime eval (`hl.window_rule`)
+        let lua_cmd = format!(
+            "eval hl.window_rule({{ match = {{ title = \"^{title}$\" }}, float = true, pin = true }})"
+        );
+        if Self::try_hyprland_ipc(&lua_cmd)
+            .is_some_and(|resp| resp.trim().eq_ignore_ascii_case("ok"))
+        {
+            if let Ok(mut g) = set.lock() {
+                g.insert(title.to_string());
+            }
+            tracing::info!(title, "registered Hyprland Lua float+pin rule");
+            return true;
+        }
+
+        // Legacy Hyprland (< 0.57) `keyword windowrulev2` fallback
+        let r1 = Self::try_hyprland_ipc(&format!("keyword windowrulev2 float,title:^{title}$"));
+        let r2 = Self::try_hyprland_ipc(&format!("keyword windowrulev2 pin,title:^{title}$"));
+        if r1.is_some_and(|r| r.trim().eq_ignore_ascii_case("ok"))
+            && r2.is_some_and(|r| r.trim().eq_ignore_ascii_case("ok"))
+        {
+            if let Ok(mut g) = set.lock() {
+                g.insert(title.to_string());
+            }
+            tracing::info!(title, "registered legacy Hyprland float+pin rule");
+            return true;
+        }
+
+        false
+    }
+
     fn window_ptr(handle: &OverlayHandle) -> Result<*mut std::ffi::c_void> {
         let raw = handle.native_ptr.ok_or_else(|| {
             KaptuError::Overlay(format!(
@@ -238,6 +277,8 @@ impl OverlaySurface for LayerShellOverlaySurface {
         }
 
         tracing::info!(window = %handle.window_label, "configured gtk-layer-shell Overlay surface");
+        // Pre-register Hyprland runtime float+pin rule for `Kaptu Pin` windows at daemon boot.
+        let _ = Self::register_hyprland_floating_pin("Kaptu Pin");
         Ok(())
     }
 
@@ -493,6 +534,13 @@ impl OverlaySurface for LayerShellOverlaySurface {
             "opened centered gtk-layer-shell overlay panel"
         );
         Ok(true)
+    }
+
+    fn configure_frameless_closable(&self, handle: &OverlayHandle) -> Result<()> {
+        if handle.window_label.starts_with("pin-") {
+            let _ = Self::register_hyprland_floating_pin("Kaptu Pin");
+        }
+        Ok(())
     }
 }
 

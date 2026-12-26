@@ -139,9 +139,11 @@ pub fn export_pin(
         .shadow(false)
         .skip_taskbar(true)
         .accept_first_mouse(true)
+        .visible(false)
         .build()
         .map_err(|err| err.to_string())?;
     configure_frameless_closable_window(&win);
+    let _ = win.show();
 
     info!(frame_key, w, h, "pinned annotated capture");
     Ok(EditorExportResult {

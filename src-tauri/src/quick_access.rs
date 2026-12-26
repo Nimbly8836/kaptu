@@ -816,8 +816,10 @@ pub fn open_pin_for_item(app: &AppHandle, id: Uuid) -> Result<(), String> {
         .shadow(false)
         .skip_taskbar(true)
         .accept_first_mouse(true)
+        .visible(false)
         .build()
         .map_err(|err| err.to_string())?;
     crate::platform::configure_frameless_closable_window(&win);
+    let _ = win.show();
     Ok(())
 }
