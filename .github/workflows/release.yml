@@ -152,7 +152,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/arch-cargo
-          key: arch-cargo-${{ matrix.arch }}-${{ hashFiles('**/Cargo.lock') }}
+          key: arch-cargo-${{ matrix.arch }}-${{ hashFiles('**/Cargo.toml') }}
           restore-keys: |
             arch-cargo-${{ matrix.arch }}-
 
@@ -175,10 +175,15 @@ jobs:
             "${ARCH_IMAGE}" \
             bash -euo pipefail -c '
               if [[ "$ARCH_KEYRING" == "archlinuxarm" ]]; then
-                if ! pacman-key --list-keys >/dev/null 2>&1; then
-                  pacman-key --init
-                fi
-                pacman-key --populate archlinuxarm || true
+                pacman-key --init
+                pacman-key --populate archlinuxarm
+              fi
+
+              # Docker's default seccomp profile blocks Landlock syscalls used by pacman 7's
+              # download sandbox (official archlinux:base-devel sets DisableSandbox already,
+              # while archlinuxarm images may leave it disabled).
+              if ! grep -q '^DisableSandbox' /etc/pacman.conf; then
+                sed -i '/^\[options\]/a DisableSandbox' /etc/pacman.conf
               fi
 
               pacman -Syu --noconfirm --needed \
