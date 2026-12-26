@@ -2,6 +2,8 @@
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 
+use crate::cli::UpdateSource;
+
 #[cfg(target_os = "linux")]
 const REPO_URL: &str = "https://github.com/Nimbly8836/kaptu.git";
 #[cfg(target_os = "linux")]
@@ -10,15 +12,15 @@ const RAW_SCRIPT_URL: &str =
 const RELEASES_URL: &str = "https://github.com/Nimbly8836/kaptu/releases/latest";
 
 /// Run `kaptu update` directly in the terminal before starting the GUI/Tauri runtime.
-pub fn run_self_update(use_aur: bool) -> ExitCode {
+pub fn run_self_update(source: UpdateSource) -> ExitCode {
     #[cfg(target_os = "linux")]
     {
-        run_linux_update(use_aur)
+        run_linux_update(source)
     }
 
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = use_aur;
+        let _ = source;
         println!("Kaptu v{}", env!("CARGO_PKG_VERSION"));
         println!("Download the latest release from: {RELEASES_URL}");
         #[cfg(target_os = "macos")]
@@ -36,33 +38,49 @@ pub fn run_self_update(use_aur: bool) -> ExitCode {
 }
 
 #[cfg(target_os = "linux")]
-fn run_linux_update(use_aur: bool) -> ExitCode {
+fn run_linux_update(source: UpdateSource) -> ExitCode {
     println!(
         "Kaptu v{} — checking for updates...",
         env!("CARGO_PKG_VERSION")
     );
 
     let mut script_args: Vec<&str> = vec!["upgrade"];
-    if use_aur {
-        script_args.push("--aur");
+    match source {
+        UpdateSource::Auto => {}
+        UpdateSource::Prebuilt => script_args.push("--prebuilt"),
+        UpdateSource::Source => script_args.push("--source"),
+        UpdateSource::Aur => script_args.push("--aur"),
     }
 
-    // Prefer fetching the latest main branch via git into ~/.cache/kaptu-build/src
-    // so we bypass GitHub raw CDN caching and always execute the newest omarchy.sh.
-    if !use_aur && let Some(script_path) = sync_source_cache_and_find_script() {
+    // For `--source`, sync the git cache first so we always run the newest omarchy.sh
+    // without GitHub raw CDN lag.
+    if source == UpdateSource::Source
+        && let Some(script_path) = sync_source_cache_and_find_script()
+    {
         return exec_bash_script(&script_path, &script_args);
     }
 
-    // For `--aur` (or when git sync isn't available), prefer the packaged helper script.
+    // For `auto` / `--prebuilt` / `--aur`, prefer the packaged helper script so
+    // prebuilt upgrades complete in seconds without cloning the git repo.
     let packaged_script = PathBuf::from("/usr/share/kaptu/scripts/omarchy.sh");
     if packaged_script.is_file() {
         return exec_bash_script(&packaged_script, &script_args);
     }
 
+    // If not installed via pacman, fall back to git-synced script.
+    if source != UpdateSource::Aur
+        && let Some(script_path) = sync_source_cache_and_find_script()
+    {
+        return exec_bash_script(&script_path, &script_args);
+    }
+
     // Final fallback: stream the script from GitHub raw.
     let mut cmd_str = format!("curl -fsSL '{RAW_SCRIPT_URL}' | bash -s -- upgrade");
-    if use_aur {
-        cmd_str.push_str(" --aur");
+    match source {
+        UpdateSource::Auto => {}
+        UpdateSource::Prebuilt => cmd_str.push_str(" --prebuilt"),
+        UpdateSource::Source => cmd_str.push_str(" --source"),
+        UpdateSource::Aur => cmd_str.push_str(" --aur"),
     }
     match Command::new("bash").args(["-c", &cmd_str]).status() {
         Ok(status) if status.success() => ExitCode::SUCCESS,

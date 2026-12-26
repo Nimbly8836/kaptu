@@ -6,14 +6,25 @@ import qs.Ui
 
 BarWidget {
   id: root
-  moduleName: "kaptu.capture"
+  moduleName: "io.github.nimbly8836.kaptu"
 
   property bool popupOpen: false
   property bool kaptuInstalled: true
   property bool autoCheck: true
   property bool copiedCmd: false
 
-  readonly property string installCmd: "curl -fsSL https://raw.githubusercontent.com/Nimbly8836/kaptu/main/scripts/omarchy.sh | bash"
+  readonly property string releasesUrl: "https://github.com/Nimbly8836/kaptu/releases/latest"
+  readonly property string installCmd: "sudo pacman -U \"https://github.com/Nimbly8836/kaptu/releases/latest/download/kaptu-$(uname -m).pkg.tar.zst\""
+
+  readonly property var allowedActions: [
+    "capture",
+    "scroll",
+    "record",
+    "ocr",
+    "history",
+    "pin",
+    "settings"
+  ]
 
   function close() {
     popupOpen = false
@@ -30,20 +41,12 @@ BarWidget {
       root.popupOpen = true
       return
     }
+    if (root.allowedActions.indexOf(subcommand) === -1) {
+      return
+    }
     root.popupOpen = false
     if (root.bar) {
       root.bar.run("kaptu " + subcommand)
-    }
-  }
-
-  function launchInstaller() {
-    root.popupOpen = false
-    if (root.bar) {
-      root.bar.run(
-        "xdg-terminal-exec --title='Install Kaptu' -- bash -c '" +
-        "curl -fsSL https://raw.githubusercontent.com/Nimbly8836/kaptu/main/scripts/omarchy.sh | bash; " +
-        "echo; read -n 1 -s -r -p \"Press any key to close...\"'"
-      )
     }
   }
 
@@ -52,6 +55,13 @@ BarWidget {
       copyProc.running = true
     }
     root.copiedCmd = true
+  }
+
+  function openReleases() {
+    root.popupOpen = false
+    if (!openReleasesProc.running) {
+      openReleasesProc.running = true
+    }
   }
 
   Component.onCompleted: {
@@ -80,6 +90,11 @@ BarWidget {
   Process {
     id: copyProc
     command: ["wl-copy", "--", root.installCmd]
+  }
+
+  Process {
+    id: openReleasesProc
+    command: ["xdg-open", root.releasesUrl]
   }
 
   Translations {
@@ -122,7 +137,7 @@ BarWidget {
     contentWidth: popup.fittedContentWidth(
       root.kaptuInstalled
         ? Math.max(Style.space(220), menuContentWidth + Style.spacing.popupPadding * 2)
-        : Style.space(300)
+        : Style.space(320)
     )
     contentHeight: popup.fittedContentHeight(column.implicitHeight)
 
@@ -316,9 +331,9 @@ BarWidget {
           selected: true
           foreground: Commons.Color.popups.text
           accent: Commons.Color.accent
-          iconText: "󰇚"
-          text: strings.t("missing.install")
-          onClicked: root.launchInstaller()
+          iconText: root.copiedCmd ? "󰄬" : "󰆏"
+          text: root.copiedCmd ? strings.t("missing.copied") : strings.t("missing.copy")
+          onClicked: root.copyInstallCmd()
         }
 
         PanelSeparator {
@@ -326,8 +341,8 @@ BarWidget {
         }
 
         PopupMenuRow {
-          text: (root.copiedCmd ? "󰄬  " : "󰆏  ") + (root.copiedCmd ? strings.t("missing.copied") : strings.t("missing.copy"))
-          onTriggered: root.copyInstallCmd()
+          text: "󰏌  " + strings.t("missing.releases")
+          onTriggered: root.openReleases()
         }
 
         PopupMenuRow {

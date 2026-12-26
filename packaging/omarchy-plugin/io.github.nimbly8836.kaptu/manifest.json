@@ -1,11 +1,11 @@
 {
   "schemaVersion": 1,
-  "id": "kaptu.capture",
+  "id": "io.github.nimbly8836.kaptu",
   "name": "Kaptu",
   "version": "1.0.0",
   "author": "Nimbly8836",
   "license": "MIT",
-  "description": "Quick screenshot, scrolling capture, screen recording, OCR & gallery launcher for Kaptu",
+  "description": "Quick screenshot, scrolling capture, screen recording, OCR & 3x3 gallery launcher for Kaptu",
   "kinds": [
     "bar-widget"
   ],

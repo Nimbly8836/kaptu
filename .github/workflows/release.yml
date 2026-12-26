@@ -111,3 +111,126 @@ jobs:
             target/${{ matrix.target }}/release/bundle/nsis/*.exe
             target/${{ matrix.target }}/release/bundle/deb/*.deb
             target/${{ matrix.target }}/release/bundle/rpm/*.rpm
+
+  build-arch:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: ubuntu-24.04
+            arch: x86_64
+            image: archlinux:base-devel
+            keyring: archlinux
+            artifact_name: kaptu-arch-x86_64
+          - platform: ubuntu-24.04-arm
+            arch: aarch64
+            image: menci/archlinuxarm:base-devel
+            keyring: archlinuxarm
+            artifact_name: kaptu-arch-aarch64
+
+    runs-on: ${{ matrix.platform }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve package version
+        id: meta
+        shell: bash
+        run: |
+          raw_tag="${{ inputs.release_tag || (startsWith(github.ref, 'refs/tags/v') && github.ref_name || '') }}"
+          if [[ -n "$raw_tag" ]]; then
+            pkgver="${raw_tag#v}"
+          else
+            pkgver="$(grep -m1 '^version = ' Cargo.toml | sed -E 's/^version = "([^"]+)"/\1/')"
+          fi
+          # makepkg pkgver cannot contain hyphens
+          pkgver="${pkgver//-/_}"
+          echo "pkgver=$pkgver" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Cargo registry for Arch (${{ matrix.arch }})
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/arch-cargo
+          key: arch-cargo-${{ matrix.arch }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            arch-cargo-${{ matrix.arch }}-
+
+      - name: Build Arch Linux package (${{ matrix.arch }})
+        shell: bash
+        env:
+          PKGVER: ${{ steps.meta.outputs.pkgver }}
+          ARCH_NAME: ${{ matrix.arch }}
+          ARCH_IMAGE: ${{ matrix.image }}
+          ARCH_KEYRING: ${{ matrix.keyring }}
+        run: |
+          mkdir -p "${PWD}/arch-dist" "${{ runner.temp }}/arch-cargo"
+          docker run --rm \
+            --volume "${PWD}:/src" \
+            --volume "${PWD}/arch-dist:/out" \
+            --volume "${{ runner.temp }}/arch-cargo:/cargo-cache" \
+            --env "PKGVER=${PKGVER}" \
+            --env "ARCH_NAME=${ARCH_NAME}" \
+            --env "ARCH_KEYRING=${ARCH_KEYRING}" \
+            "${ARCH_IMAGE}" \
+            bash -euo pipefail -c '
+              if [[ "$ARCH_KEYRING" == "archlinuxarm" ]]; then
+                if ! pacman-key --list-keys >/dev/null 2>&1; then
+                  pacman-key --init
+                fi
+                pacman-key --populate archlinuxarm || true
+              fi
+
+              pacman -Syu --noconfirm --needed \
+                base-devel \
+                git \
+                curl \
+                unzip \
+                zstd \
+                rust \
+                pkgconf \
+                gtk3 \
+                gtk-layer-shell \
+                webkit2gtk-4.1 \
+                libayatana-appindicator
+
+              useradd -m builder
+              mkdir -p /build/pkg
+              cp /src/packaging/aur/PKGBUILD /build/pkg/PKGBUILD
+              sed -i "s/^pkgver=.*/pkgver=${PKGVER}/" /build/pkg/PKGBUILD
+              chown -R builder:builder /src /out /build /cargo-cache
+
+              su - builder -c "
+                set -euo pipefail
+                export CARGO_HOME=/cargo-cache
+                curl -fsSL https://bun.sh/install | bash
+                export PATH=\"\$HOME/.bun/bin:\$PATH\"
+                cd /build/pkg
+                PKGEXT=.pkg.tar.zst KAPTU_SRC_DIR=/src makepkg -d --noconfirm
+                pkg_file=\$(ls -1 kaptu-*.pkg.tar.zst | head -n1)
+                cp \"\$pkg_file\" \"/out/\$pkg_file\"
+                cp \"\$pkg_file\" \"/out/kaptu-${ARCH_NAME}.pkg.tar.zst\"
+                (cd /out && sha256sum \"\$pkg_file\" \"kaptu-${ARCH_NAME}.pkg.tar.zst\" > \"kaptu-${ARCH_NAME}.pkg.tar.zst.sha256\")
+              "
+            '
+          ls -lh arch-dist/
+
+      - name: Upload Arch package artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: |
+            arch-dist/*.pkg.tar.zst
+            arch-dist/*.sha256
+          if-no-files-found: error
+
+      - name: Publish Arch packages to GitHub Release
+        if: >
+          startsWith(github.ref, 'refs/tags/v') ||
+          inputs.release_tag != ''
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.release_tag || github.ref_name }}
+          files: |
+            arch-dist/*.pkg.tar.zst
+            arch-dist/*.sha256

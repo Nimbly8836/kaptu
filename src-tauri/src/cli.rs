@@ -1,5 +1,18 @@
 use kaptu_core::Action;
 
+/// Update strategy for `kaptu update`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateSource {
+    /// Try prebuilt GitHub Release `.pkg.tar.zst` first, falling back to source build.
+    Auto,
+    /// Require prebuilt GitHub Release `.pkg.tar.zst` (no compilation).
+    Prebuilt,
+    /// Always pull latest `main` source and rebuild via `makepkg`.
+    Source,
+    /// Install/upgrade from AUR.
+    Aur,
+}
+
 /// Startup mode resolved from CLI arguments before initializing Tauri/GTK.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LaunchMode {
@@ -9,8 +22,8 @@ pub enum LaunchMode {
     Daemon,
     /// Dispatch a specific unified [`Action`] (forwards to running daemon if alive).
     Action(Action),
-    /// Self-update Kaptu (pulls latest source or AUR package, reinstalls, restarts daemon).
-    Update { use_aur: bool },
+    /// Self-update Kaptu (prebuilt release, latest source, or AUR), sync plugin & restart daemon.
+    Update { source: UpdateSource },
     /// Print version string and exit cleanly.
     Version,
     /// Print usage text and exit cleanly.
@@ -36,7 +49,7 @@ COMMANDS:
   history        Open local capture history
   settings       Open Kaptu settings
   daemon         Start resident background daemon without showing a window
-  update [--aur] Pull latest Kaptu, rebuild/reinstall, sync plugin & restart daemon
+  update         Upgrade Kaptu ([--prebuilt|--source|--aur]), sync plugin & restart daemon
   -V, --version  Show Kaptu version
   -h, --help     Show this help message
 
@@ -61,19 +74,21 @@ where
         "-V" | "--version" | "version" => Ok(LaunchMode::Version),
         "daemon" | "--daemon" => Ok(LaunchMode::Daemon),
         "update" | "upgrade" => {
-            let mut use_aur = false;
+            let mut source = UpdateSource::Auto;
             for flag in iter {
                 match flag.as_ref() {
-                    "--aur" => use_aur = true,
+                    "--prebuilt" => source = UpdateSource::Prebuilt,
+                    "--source" => source = UpdateSource::Source,
+                    "--aur" => source = UpdateSource::Aur,
                     "-h" | "--help" => return Ok(LaunchMode::Help),
                     other => {
                         return Err(format!(
-                            "unknown option '{other}' for `kaptu update`. Expected `--aur`."
+                            "unknown option '{other}' for `kaptu update`. Expected `--prebuilt`, `--source`, or `--aur`."
                         ));
                     }
                 }
             }
-            Ok(LaunchMode::Update { use_aur })
+            Ok(LaunchMode::Update { source })
         }
         cmd => Action::from_cli_subcommand(cmd)
             .map(LaunchMode::Action)
@@ -99,11 +114,27 @@ mod tests {
         );
         assert_eq!(
             parse_args(["kaptu", "update"]).unwrap(),
-            LaunchMode::Update { use_aur: false }
+            LaunchMode::Update {
+                source: UpdateSource::Auto
+            }
+        );
+        assert_eq!(
+            parse_args(["kaptu", "update", "--prebuilt"]).unwrap(),
+            LaunchMode::Update {
+                source: UpdateSource::Prebuilt
+            }
+        );
+        assert_eq!(
+            parse_args(["kaptu", "update", "--source"]).unwrap(),
+            LaunchMode::Update {
+                source: UpdateSource::Source
+            }
         );
         assert_eq!(
             parse_args(["kaptu", "upgrade", "--aur"]).unwrap(),
-            LaunchMode::Update { use_aur: true }
+            LaunchMode::Update {
+                source: UpdateSource::Aur
+            }
         );
         assert!(parse_args(["kaptu", "update", "--bogus"]).is_err());
         assert_eq!(

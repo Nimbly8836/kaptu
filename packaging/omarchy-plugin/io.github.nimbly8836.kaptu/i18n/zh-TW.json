@@ -11,9 +11,9 @@
   "action.history": "3×3 歷史圖庫",
   "action.pin": "剪貼簿釘選",
   "action.settings": "偏好設定",
-  "missing.body": "未在 PATH 中偵測到 kaptu 程式。點擊下方按鈕在終端一鍵安裝本體，即可使用截圖、長截圖、錄影與 OCR：",
-  "missing.install": "在終端一鍵安裝 Kaptu",
+  "missing.body": "未在 PATH 中偵測到 kaptu 程式。請在終端執行下方指令安裝預編譯 Arch 套件，即可啟用截圖、長截圖、錄影與 OCR：",
   "missing.copy": "複製安裝指令",
   "missing.copied": "已複製安裝指令",
+  "missing.releases": "開啟 GitHub Releases",
   "missing.recheck": "重新偵測"
 }

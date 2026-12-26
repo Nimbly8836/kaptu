@@ -11,9 +11,9 @@
   "action.history": "3×3 Capture Gallery",
   "action.pin": "Pin Clipboard",
   "action.settings": "Settings",
-  "missing.body": "The kaptu binary was not found in PATH. Install Kaptu in terminal to enable screenshot, OCR, scrolling capture & recording:",
-  "missing.install": "Install Kaptu in Terminal",
+  "missing.body": "The kaptu binary was not found in PATH. Install the prebuilt Arch package in your terminal to enable screenshot, scrolling capture, recording & OCR:",
   "missing.copy": "Copy Install Command",
   "missing.copied": "Install Command Copied",
+  "missing.releases": "Open GitHub Releases",
   "missing.recheck": "Check Again"
 }

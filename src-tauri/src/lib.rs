@@ -89,8 +89,8 @@ pub fn run() {
             println!("kaptu {}", env!("CARGO_PKG_VERSION"));
             return;
         }
-        Ok(LaunchMode::Update { use_aur }) => {
-            let code = updater::run_self_update(use_aur);
+        Ok(LaunchMode::Update { source }) => {
+            let code = updater::run_self_update(source);
             if code != std::process::ExitCode::SUCCESS {
                 std::process::exit(1);
             }

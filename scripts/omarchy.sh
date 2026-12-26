@@ -3,18 +3,21 @@
 #
 # Quick usage:
 #   Install:   curl -fsSL https://raw.githubusercontent.com/Nimbly8836/kaptu/main/scripts/omarchy.sh | bash
-#   Upgrade:   curl -fsSL https://raw.githubusercontent.com/Nimbly8836/kaptu/main/scripts/omarchy.sh | bash -s -- upgrade
+#   Upgrade:   kaptu update
 #   Uninstall: curl -fsSL https://raw.githubusercontent.com/Nimbly8836/kaptu/main/scripts/omarchy.sh | bash -s -- uninstall
 #   Purge all: curl -fsSL https://raw.githubusercontent.com/Nimbly8836/kaptu/main/scripts/omarchy.sh | bash -s -- uninstall --purge
 
 set -euo pipefail
 
 REPO_URL="https://github.com/Nimbly8836/kaptu.git"
+RELEASE_BASE_URL="https://github.com/Nimbly8836/kaptu/releases/latest/download"
 CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/kaptu-build"
 SRC_CACHE="$CACHE_DIR/src"
 PKG_CACHE="$CACHE_DIR/pkg"
-PLUGIN_ID="kaptu.capture"
+PLUGIN_ID="io.github.nimbly8836.kaptu"
+LEGACY_PLUGIN_ID="kaptu.capture"
 PLUGIN_USER_DIR="$HOME/.config/omarchy/plugins/$PLUGIN_ID"
+LEGACY_PLUGIN_USER_DIR="$HOME/.config/omarchy/plugins/$LEGACY_PLUGIN_ID"
 PLUGIN_SYS_DIR="/usr/share/kaptu/omarchy-plugin/$PLUGIN_ID"
 SHELL_JSON="$HOME/.config/omarchy/shell.json"
 AUTOSTART_LUA="$HOME/.config/hypr/autostart.lua"
@@ -23,7 +26,7 @@ CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/kaptu"
 DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/kaptu"
 
 ACTION="install"
-USE_AUR=0
+INSTALL_MODE="auto" # auto | prebuilt | source | aur
 PURGE=0
 SETUP_AUTOSTART=1
 SETUP_BAR=1
@@ -48,21 +51,29 @@ Usage:
   omarchy.sh [install|upgrade|uninstall] [options]
 
 Commands:
-  install       Build & install Kaptu + Omarchy bar plugin + autostart (default)
-  upgrade       Pull latest Kaptu, rebuild/reinstall, refresh plugin & restart daemon
+  install       Install Kaptu + Omarchy bar plugin + autostart (default)
+  upgrade       Upgrade Kaptu, sync bar plugin & restart daemon
   uninstall     Stop daemon, remove bar plugin, autostart entry & pacman package
 
 Options:
+  --prebuilt      Install or upgrade prebuilt .pkg.tar.zst from GitHub Releases (fast, no compile)
+  --source        Build and install from latest main source via makepkg
   --aur           Install or upgrade from AUR (once published: omarchy pkg aur add kaptu)
   --purge         (uninstall) Also delete ~/.config/kaptu and ~/.local/share/kaptu
   --no-autostart  Do not modify ~/.config/hypr/autostart.lua
-  --no-bar        Do not add kaptu.capture to the Omarchy top bar
+  --no-bar        Do not add io.github.nimbly8836.kaptu to the Omarchy top bar
   -h, --help      Show this help message
+
+Default behavior (auto):
+  - When invoked inside a local git checkout of kaptu, builds from that checkout.
+  - Otherwise tries the prebuilt GitHub Release package (kaptu-<arch>.pkg.tar.zst)
+    first via `pacman -U`, and falls back to building from `main` if no release
+    asset exists yet for the current architecture.
 
 Examples:
   ./scripts/omarchy.sh install
-  ./scripts/omarchy.sh upgrade
-  ./scripts/omarchy.sh install --aur
+  ./scripts/omarchy.sh install --prebuilt
+  ./scripts/omarchy.sh upgrade --source
   ./scripts/omarchy.sh uninstall
   ./scripts/omarchy.sh uninstall --purge
 EOF
@@ -75,8 +86,16 @@ parse_args() {
         ACTION="$1"
         shift
         ;;
+      --prebuilt)
+        INSTALL_MODE="prebuilt"
+        shift
+        ;;
+      --source)
+        INSTALL_MODE="source"
+        shift
+        ;;
       --aur)
-        USE_AUR=1
+        INSTALL_MODE="aur"
         shift
         ;;
       --purge)
@@ -125,7 +144,7 @@ detect_local_repo() {
 }
 
 ensure_runtime_deps() {
-  local deps=(gtk3 gtk-layer-shell webkit2gtk-4.1 libayatana-appindicator pkgconf)
+  local deps=(gtk3 gtk-layer-shell webkit2gtk-4.1 libayatana-appindicator)
   local missing=()
   for pkg in "${deps[@]}"; do
     if ! pacman -Qi "$pkg" >/dev/null 2>&1; then
@@ -166,6 +185,37 @@ check_build_tools() {
   if [[ $missing -ne 0 ]]; then
     exit 1
   fi
+}
+
+try_install_prebuilt() {
+  local strict="${1:-0}"
+  local arch pkg_url
+  arch="$(uname -m)"
+  pkg_url="${RELEASE_BASE_URL}/kaptu-${arch}.pkg.tar.zst"
+
+  if ! command -v curl >/dev/null 2>&1; then
+    if [[ "$strict" -eq 1 ]]; then
+      error "curl not found; cannot download prebuilt package."
+      exit 1
+    fi
+    return 1
+  fi
+
+  info "Checking prebuilt Arch package for ${arch}..."
+  if ! curl -fsIL --connect-timeout 8 --max-time 20 "$pkg_url" >/dev/null 2>&1; then
+    if [[ "$strict" -eq 1 ]]; then
+      error "No prebuilt package found at: $pkg_url"
+      echo "  Build from source instead: $0 $ACTION --source" >&2
+      exit 1
+    fi
+    warn "No prebuilt GitHub Release package available for ${arch} yet; falling back to source build."
+    return 1
+  fi
+
+  ensure_runtime_deps
+  info "Installing prebuilt package via pacman: $pkg_url"
+  sudo pacman -U --noconfirm "$pkg_url"
+  return 0
 }
 
 RESOLVED_SRC_DIR=""
@@ -217,6 +267,13 @@ build_and_install_package() {
   local src_dir="$1"
   check_build_tools
   ensure_runtime_deps
+  if ! pacman -Qi pkgconf >/dev/null 2>&1; then
+    if command -v omarchy >/dev/null 2>&1; then
+      omarchy pkg add pkgconf
+    else
+      sudo pacman -S --needed --noconfirm pkgconf
+    fi
+  fi
 
   rm -rf "$PKG_CACHE"
   mkdir -p "$PKG_CACHE"
@@ -225,13 +282,79 @@ build_and_install_package() {
   info "Building and installing pacman package (kaptu)..."
   (
     cd "$PKG_CACHE"
-    KAPTU_SRC_DIR="$src_dir" makepkg -sfi -d --noconfirm
+    PKGEXT='.pkg.tar.zst' KAPTU_SRC_DIR="$src_dir" makepkg -sfi -d --noconfirm
   )
+}
+
+remove_plugin_from_shell_json() {
+  local target_id="$1"
+  if [[ ! -f "$SHELL_JSON" ]] || ! grep -q "\"$target_id\"" "$SHELL_JSON"; then
+    return 0
+  fi
+  if ! command -v python3 >/dev/null 2>&1; then
+    warn "python3 not found; please remove \"$target_id\" from $SHELL_JSON manually."
+    return 0
+  fi
+
+  cp "$SHELL_JSON" "${SHELL_JSON}.bak.$(date +%Y%m%d%H%M%S)"
+  python3 - "$SHELL_JSON" "$target_id" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+plugin_id = sys.argv[2]
+data = json.loads(path.read_text(encoding="utf-8"))
+changed = False
+
+bar = data.get("bar")
+if isinstance(bar, dict):
+    layout = bar.get("layout")
+    if isinstance(layout, dict):
+        for section, items in list(layout.items()):
+            if isinstance(items, list):
+                filtered = [
+                    item for item in items
+                    if not (isinstance(item, dict) and item.get("id") == plugin_id)
+                ]
+                if len(filtered) != len(items):
+                    layout[section] = filtered
+                    changed = True
+
+plugins = data.get("plugins")
+if isinstance(plugins, list):
+    filtered = [
+        item for item in plugins
+        if not (isinstance(item, dict) and item.get("id") == plugin_id)
+    ]
+    if len(filtered) != len(plugins):
+        data["plugins"] = filtered
+        changed = True
+
+if changed:
+    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+PY
+  ok "Removed $target_id from $SHELL_JSON"
+}
+
+cleanup_legacy_plugin() {
+  if [[ -L "$LEGACY_PLUGIN_USER_DIR" || -e "$LEGACY_PLUGIN_USER_DIR" ]]; then
+    if command -v omarchy >/dev/null 2>&1; then
+      omarchy plugin disable "$LEGACY_PLUGIN_ID" >/dev/null 2>&1 || true
+    fi
+    remove_plugin_from_shell_json "$LEGACY_PLUGIN_ID"
+    rm -rf "$LEGACY_PLUGIN_USER_DIR"
+    ok "Migrated legacy plugin $LEGACY_PLUGIN_ID -> $PLUGIN_ID"
+  elif [[ -f "$SHELL_JSON" ]] && grep -q "\"$LEGACY_PLUGIN_ID\"" "$SHELL_JSON"; then
+    remove_plugin_from_shell_json "$LEGACY_PLUGIN_ID"
+  fi
 }
 
 link_omarchy_plugin() {
   local src_dir="${1:-}"
   local plugin_source=""
+
+  cleanup_legacy_plugin
 
   if [[ -d "$PLUGIN_SYS_DIR" ]]; then
     plugin_source="$PLUGIN_SYS_DIR"
@@ -244,20 +367,22 @@ link_omarchy_plugin() {
 
   mkdir -p "$(dirname "$PLUGIN_USER_DIR")"
 
-  if [[ -L "$PLUGIN_USER_DIR" ]]; then
+  if [[ -d "$PLUGIN_USER_DIR/.git" ]]; then
+    info "Detected git-managed Omarchy plugin at $PLUGIN_USER_DIR (installed via omarchy plugin add); keeping it intact."
+  elif [[ -L "$PLUGIN_USER_DIR" ]]; then
     ln -sfn "$plugin_source" "$PLUGIN_USER_DIR"
+    ok "Linked Omarchy bar plugin: $PLUGIN_USER_DIR -> $plugin_source"
   elif [[ -e "$PLUGIN_USER_DIR" ]]; then
-    # Replace copied plugin directory with symlink to packaged plugin so future upgrades stay in sync.
     rm -rf "$PLUGIN_USER_DIR"
     ln -s "$plugin_source" "$PLUGIN_USER_DIR"
+    ok "Linked Omarchy bar plugin: $PLUGIN_USER_DIR -> $plugin_source"
   else
     ln -s "$plugin_source" "$PLUGIN_USER_DIR"
+    ok "Linked Omarchy bar plugin: $PLUGIN_USER_DIR -> $plugin_source"
   fi
-  ok "Linked Omarchy bar plugin: $PLUGIN_USER_DIR -> $plugin_source"
 
   if command -v omarchy-shell >/dev/null 2>&1; then
     omarchy-shell shell rescanPlugins >/dev/null 2>&1 || true
-    # Wait briefly for async rescan to register the newly linked plugin.
     if command -v omarchy >/dev/null 2>&1; then
       for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
         if omarchy plugin list 2>/dev/null | grep -q "^$PLUGIN_ID[[:space:]]"; then
@@ -324,56 +449,6 @@ start_daemon() {
   fi
 }
 
-remove_from_shell_json() {
-  if [[ ! -f "$SHELL_JSON" ]] || ! grep -q "\"$PLUGIN_ID\"" "$SHELL_JSON"; then
-    return 0
-  fi
-  if ! command -v python3 >/dev/null 2>&1; then
-    warn "python3 not found; please remove \"$PLUGIN_ID\" from $SHELL_JSON manually."
-    return 0
-  fi
-
-  cp "$SHELL_JSON" "${SHELL_JSON}.bak.$(date +%Y%m%d%H%M%S)"
-  python3 - "$SHELL_JSON" "$PLUGIN_ID" <<'PY'
-import json
-import sys
-from pathlib import Path
-
-path = Path(sys.argv[1])
-plugin_id = sys.argv[2]
-data = json.loads(path.read_text(encoding="utf-8"))
-changed = False
-
-bar = data.get("bar")
-if isinstance(bar, dict):
-    layout = bar.get("layout")
-    if isinstance(layout, dict):
-        for section, items in list(layout.items()):
-            if isinstance(items, list):
-                filtered = [
-                    item for item in items
-                    if not (isinstance(item, dict) and item.get("id") == plugin_id)
-                ]
-                if len(filtered) != len(items):
-                    layout[section] = filtered
-                    changed = True
-
-plugins = data.get("plugins")
-if isinstance(plugins, list):
-    filtered = [
-        item for item in plugins
-        if not (isinstance(item, dict) and item.get("id") == plugin_id)
-    ]
-    if len(filtered) != len(plugins):
-        data["plugins"] = filtered
-        changed = True
-
-if changed:
-    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-PY
-  ok "Removed $PLUGIN_ID from $SHELL_JSON"
-}
-
 remove_autostart_entry() {
   if [[ ! -f "$AUTOSTART_LUA" ]] || ! grep -q 'kaptu daemon' "$AUTOSTART_LUA"; then
     return 0
@@ -402,12 +477,29 @@ do_install_or_upgrade() {
   require_non_root
   RESOLVED_SRC_DIR=""
 
-  if [[ $USE_AUR -eq 1 ]]; then
-    install_from_aur
-  else
-    prepare_source
-    build_and_install_package "$RESOLVED_SRC_DIR"
-  fi
+  case "$INSTALL_MODE" in
+    aur)
+      install_from_aur
+      ;;
+    prebuilt)
+      try_install_prebuilt 1
+      ;;
+    source)
+      prepare_source
+      build_and_install_package "$RESOLVED_SRC_DIR"
+      ;;
+    auto)
+      if detect_local_repo >/dev/null 2>&1; then
+        prepare_source
+        build_and_install_package "$RESOLVED_SRC_DIR"
+      else
+        if ! try_install_prebuilt 0; then
+          prepare_source
+          build_and_install_package "$RESOLVED_SRC_DIR"
+        fi
+      fi
+      ;;
+  esac
 
   link_omarchy_plugin "$RESOLVED_SRC_DIR"
   configure_autostart
@@ -418,7 +510,7 @@ do_install_or_upgrade() {
   echo "  • Run capture:   kaptu capture  (or left-click the camera icon in the top bar)"
   echo "  • Right-click:   Open full Kaptu menu (Capture / Scroll / Record / OCR / Gallery / Pin)"
   echo "  • Optional OCR:  omarchy pkg add tesseract tesseract-data-eng tesseract-data-chi_sim"
-  echo "  • Upgrade:       kaptu update  (or: kaptu update --aur)"
+  echo "  • Upgrade:       kaptu update  (or: kaptu update --source / --prebuilt / --aur)"
   echo "  • Uninstall:     curl -fsSL https://raw.githubusercontent.com/Nimbly8836/kaptu/main/scripts/omarchy.sh | bash -s -- uninstall"
 }
 
@@ -429,13 +521,17 @@ do_uninstall() {
   stop_daemon
   if command -v omarchy >/dev/null 2>&1; then
     omarchy plugin disable "$PLUGIN_ID" >/dev/null 2>&1 || true
+    omarchy plugin disable "$LEGACY_PLUGIN_ID" >/dev/null 2>&1 || true
   fi
-  remove_from_shell_json
+  remove_plugin_from_shell_json "$PLUGIN_ID"
+  remove_plugin_from_shell_json "$LEGACY_PLUGIN_ID"
 
-  if [[ -L "$PLUGIN_USER_DIR" || -e "$PLUGIN_USER_DIR" ]]; then
-    rm -rf "$PLUGIN_USER_DIR"
-    ok "Removed Omarchy bar plugin: $PLUGIN_USER_DIR"
-  fi
+  for dir in "$PLUGIN_USER_DIR" "$LEGACY_PLUGIN_USER_DIR"; do
+    if [[ -L "$dir" || -e "$dir" ]]; then
+      rm -rf "$dir"
+      ok "Removed Omarchy bar plugin: $dir"
+    fi
+  done
 
   if command -v omarchy-shell >/dev/null 2>&1; then
     omarchy-shell shell rescanPlugins >/dev/null 2>&1 || true
