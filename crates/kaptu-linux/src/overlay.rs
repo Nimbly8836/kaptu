@@ -126,11 +126,16 @@ impl LayerShellOverlaySurface {
 
         // Hyprland 0.57+ Lua runtime eval (`hl.window_rule`)
         let lua_cmd = format!(
-            "eval hl.window_rule({{ match = {{ title = \"^{title}$\" }}, float = true, center = true, size = {{ {width}, {height} }} }})"
+            "eval hl.window_rule({{ match = {{ title = \"^{title}$\" }}, float = true, center = true, size = {{ {width}, {height} }}, border_size = 0 }})"
         );
         if Self::try_hyprland_ipc(&lua_cmd)
             .is_some_and(|resp| resp.trim().eq_ignore_ascii_case("ok"))
         {
+            // Best-effort opt-out of Omarchy's `hyprbars` floating titlebar plugin so self-framed
+            // Kaptu windows never show duplicate titlebars or close buttons.
+            let _ = Self::try_hyprland_ipc(&format!(
+                "eval hl.window_rule({{ match = {{ title = \"^{title}$\" }}, [\"hyprbars:no_bar\"] = true }})"
+            ));
             if let Ok(mut g) = set.lock() {
                 g.insert(key);
             }
@@ -138,7 +143,7 @@ impl LayerShellOverlaySurface {
                 title,
                 width,
                 height,
-                "registered Hyprland Lua floating+centered rule"
+                "registered Hyprland Lua floating+centered+frameless rule"
             );
             return true;
         }
@@ -148,6 +153,10 @@ impl LayerShellOverlaySurface {
         let r2 = Self::try_hyprland_ipc(&format!("keyword windowrulev2 center,title:^{title}$"));
         let r3 = Self::try_hyprland_ipc(&format!(
             "keyword windowrulev2 size {width} {height},title:^{title}$"
+        ));
+        let _ = Self::try_hyprland_ipc(&format!("keyword windowrulev2 noborder,title:^{title}$"));
+        let _ = Self::try_hyprland_ipc(&format!(
+            "keyword windowrulev2 plugin:hyprbars:nobar,title:^{title}$"
         ));
         if r1.is_some_and(|r| r.trim().eq_ignore_ascii_case("ok"))
             && r2.is_some_and(|r| r.trim().eq_ignore_ascii_case("ok"))
@@ -179,21 +188,33 @@ impl LayerShellOverlaySurface {
 
         // Hyprland 0.57+ Lua runtime eval (`hl.window_rule`)
         let lua_cmd = format!(
-            "eval hl.window_rule({{ match = {{ title = \"^{title}$\" }}, float = true, pin = true }})"
+            "eval hl.window_rule({{ match = {{ title = \"^{title}$\" }}, float = true, pin = true, border_size = 0 }})"
         );
         if Self::try_hyprland_ipc(&lua_cmd)
             .is_some_and(|resp| resp.trim().eq_ignore_ascii_case("ok"))
         {
+            // Opt out of Omarchy's `hyprbars` floating titlebar plugin for both `Kaptu Pin`
+            // and all self-framed `kaptu` windows (Gallery, Editor, Settings).
+            let _ = Self::try_hyprland_ipc(&format!(
+                "eval hl.window_rule({{ match = {{ title = \"^{title}$\" }}, [\"hyprbars:no_bar\"] = true }})"
+            ));
+            let _ = Self::try_hyprland_ipc(
+                "eval hl.window_rule({ match = { class = \"^kaptu$\" }, [\"hyprbars:no_bar\"] = true })",
+            );
             if let Ok(mut g) = set.lock() {
                 g.insert(title.to_string());
             }
-            tracing::info!(title, "registered Hyprland Lua float+pin rule");
+            tracing::info!(title, "registered Hyprland Lua float+pin+frameless rule");
             return true;
         }
 
         // Legacy Hyprland (< 0.57) `keyword windowrulev2` fallback
         let r1 = Self::try_hyprland_ipc(&format!("keyword windowrulev2 float,title:^{title}$"));
         let r2 = Self::try_hyprland_ipc(&format!("keyword windowrulev2 pin,title:^{title}$"));
+        let _ = Self::try_hyprland_ipc(&format!("keyword windowrulev2 noborder,title:^{title}$"));
+        let _ = Self::try_hyprland_ipc(&format!(
+            "keyword windowrulev2 plugin:hyprbars:nobar,title:^{title}$"
+        ));
         if r1.is_some_and(|r| r.trim().eq_ignore_ascii_case("ok"))
             && r2.is_some_and(|r| r.trim().eq_ignore_ascii_case("ok"))
         {
