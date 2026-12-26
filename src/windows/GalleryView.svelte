@@ -463,11 +463,11 @@
         </div>
       </div>
 
-      <div class="flex items-center gap-2">
+      <div class="flex items-center gap-1.5">
         <button
           type="button"
           onclick={selectAllOnPage}
-          class="flex items-center gap-1.5 rounded-[var(--kaptu-radius-sm)] px-2.5 py-1.5 text-xs text-[var(--kaptu-text-secondary)] transition-colors hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)] active:scale-[0.97]"
+          class="flex items-center gap-1.5 rounded-[var(--kaptu-radius-sm)] px-2 py-1 text-xs text-[var(--kaptu-text-secondary)] transition-colors hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)] active:scale-[0.97]"
         >
           <CheckSquare size={13} />
           <span>Select Page</span>
@@ -477,7 +477,7 @@
           <button
             type="button"
             onclick={() => (selectedIds = [])}
-            class="rounded-[var(--kaptu-radius-sm)] px-2 py-1.5 text-xs text-[var(--kaptu-text-muted)] transition-colors hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]"
+            class="rounded-[var(--kaptu-radius-sm)] px-2 py-1 text-xs text-[var(--kaptu-text-muted)] transition-colors hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]"
           >
             Clear
           </button>
@@ -488,11 +488,10 @@
           disabled={refreshing}
           onclick={() => void handleRefresh()}
           title="Refresh captures (R)"
-          class="flex items-center gap-1.5 rounded-[var(--kaptu-radius-sm)] border border-[var(--kaptu-border-subtle)] bg-white/[0.02] px-2.5 py-1.5 text-xs text-[var(--kaptu-text-secondary)] transition-colors hover:border-[var(--kaptu-border-strong)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)] active:scale-[0.97]"
+          aria-label="Refresh captures"
+          class="flex h-7 w-7 items-center justify-center rounded-[var(--kaptu-radius-sm)] text-[var(--kaptu-text-muted)] transition-colors hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)] active:scale-[0.97]"
         >
           <RefreshCw size={13} class={refreshing ? "animate-spin" : ""} />
-          <span>Refresh</span>
-          <span class="kaptu-kbd">R</span>
         </button>
 
         <button
@@ -717,15 +716,15 @@
                   ? 'border-white/40 shadow-[0_0_0_1px_rgba(255,255,255,0.22),0_10px_24px_rgba(0,0,0,0.4)]'
                   : 'border-[var(--kaptu-border-subtle)] hover:border-white/28'}"
             >
-              <!-- Matte Checkerboard Preview Area -->
+              <!-- Clean Full-Bleed Thumbnail Area (no resolution / copied clutter) -->
               <div
-                class="kaptu-checker relative flex flex-1 items-center justify-center overflow-hidden p-2"
+                class="kaptu-checker relative flex flex-1 items-center justify-center overflow-hidden p-1.5"
               >
                 <img
                   src={frameUrl(rec.frame_key)}
                   alt="Captured screenshot"
                   draggable="false"
-                  class="max-h-full max-w-full rounded-[4px] object-contain shadow-md transition-transform duration-200 group-hover:scale-[1.025]"
+                  class="max-h-full max-w-full rounded-[5px] object-contain shadow-md transition-transform duration-200 group-hover:scale-[1.02]"
                 />
 
                 <!-- Multi-Select Numbered Order Badge -->
@@ -737,27 +736,27 @@
                     focusedIndex = globalIdx;
                     toggleSelect(rec.id);
                   }}
-                  class="kaptu-mono-nums absolute top-2 left-2 flex h-6 w-6 items-center justify-center rounded-[7px] border text-[11px] font-bold transition-all active:scale-95 {isSelected
+                  class="kaptu-mono-nums absolute top-1.5 left-1.5 flex h-5 w-5 items-center justify-center rounded-[6px] border text-[10px] font-bold transition-all active:scale-95 {isSelected
                     ? 'border-[var(--kaptu-accent)] bg-[var(--kaptu-accent)] text-slate-950 shadow-[var(--kaptu-accent-glow)]'
-                    : 'border-white/20 bg-black/65 text-white/75 opacity-0 group-hover:opacity-100'}"
+                    : 'border-white/20 bg-black/60 text-white/75 opacity-0 group-hover:opacity-100'}"
                 >
                   {#if isSelected}
                     {order}
                   {:else}
-                    <Square size={12} />
+                    <Square size={11} />
                   {/if}
                 </button>
 
-                <!-- Relative Time Chip -->
+                <!-- Subtle Minimal Relative Time Whisper (fades out on hover) -->
                 <span
-                  class="kaptu-mono-nums pointer-events-none absolute top-2 right-2 rounded-md border border-white/10 bg-black/72 px-1.5 py-0.5 text-[10px] text-[var(--kaptu-text-secondary)]"
+                  class="kaptu-mono-nums pointer-events-none absolute right-1.5 bottom-1.5 rounded bg-black/45 px-1.5 py-0.5 text-[9px] leading-none text-white/55 transition-opacity duration-150 group-hover:opacity-0"
                 >
                   {formatRelativeTime(rec.created_at_unix_ms)}
                 </span>
 
                 <!-- Floating Hover Quick-Action Pill -->
                 <div
-                  class="kaptu-hud absolute right-2 bottom-2 flex items-center gap-0.5 rounded-[8px] p-0.5 opacity-0 transition-opacity duration-150 group-hover:opacity-100"
+                  class="kaptu-hud absolute right-1.5 bottom-1.5 flex items-center gap-0.5 rounded-[7px] p-0.5 opacity-0 transition-opacity duration-150 group-hover:opacity-100"
                 >
                   <button
                     type="button"
@@ -767,52 +766,33 @@
                       focusedIndex = globalIdx;
                       openPreview(rec);
                     }}
-                    class="flex h-6 w-6 items-center justify-center rounded-[6px] text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]"
+                    class="flex h-6 w-6 items-center justify-center rounded-[5px] text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]"
                   >
                     <Eye size={12} />
                   </button>
                   <button
                     type="button"
-                    title="Copy (Enter)"
-                    onclick={(e) => {
-                      e.stopPropagation();
-                      void handleCopy(rec.id);
-                    }}
-                    class="flex h-6 w-6 items-center justify-center rounded-[6px] text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-accent)]"
-                  >
-                    <Copy size={12} />
-                  </button>
-                  <button
-                    type="button"
-                    title="Edit (E)"
+                    title="Edit & Annotate (E)"
                     onclick={(e) => {
                       e.stopPropagation();
                       void handleEdit([rec.id]);
                     }}
-                    class="flex h-6 w-6 items-center justify-center rounded-[6px] text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]"
+                    class="flex h-6 w-6 items-center justify-center rounded-[5px] text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]"
                   >
                     <Pencil size={12} />
                   </button>
+                  <button
+                    type="button"
+                    title="Copy PNG (Enter)"
+                    onclick={(e) => {
+                      e.stopPropagation();
+                      void handleCopy(rec.id);
+                    }}
+                    class="flex h-6 w-6 items-center justify-center rounded-[5px] text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]"
+                  >
+                    <Copy size={12} />
+                  </button>
                 </div>
-              </div>
-
-              <!-- Card Footer Metadata -->
-              <div
-                class="flex h-7 shrink-0 items-center justify-between border-t border-[var(--kaptu-border-subtle)] bg-[rgba(15,16,20,0.94)] px-2.5 text-[11px]"
-              >
-                <span class="kaptu-mono-nums text-[var(--kaptu-text-secondary)]">
-                  {rec.width} × {rec.height}
-                </span>
-                <span class="flex items-center gap-1.5 text-[10px] font-medium text-[var(--kaptu-text-muted)]">
-                  <span
-                    class="h-1.5 w-1.5 rounded-full {rec.saved_path
-                      ? 'bg-[var(--kaptu-success)]'
-                      : rec.copied
-                        ? 'bg-[var(--kaptu-accent)]'
-                        : 'bg-white/25'}"
-                  ></span>
-                  <span>{rec.saved_path ? "Saved" : rec.copied ? "Copied" : rec.mode}</span>
-                </span>
               </div>
             </div>
           {/each}
@@ -830,49 +810,22 @@
       {/if}
     </div>
 
-    <!-- Bottom Action & Pagination Dock -->
+    <!-- Bottom Action & Pagination Dock (understated uniform controls; no loud Copy highlight) -->
     <footer
-      class="flex h-14 shrink-0 items-center justify-between border-t border-[var(--kaptu-border-subtle)] bg-[rgba(14,15,19,0.96)] px-5"
+      class="flex h-12 shrink-0 items-center justify-between border-t border-[var(--kaptu-border-subtle)] bg-[rgba(14,15,19,0.96)] px-4"
     >
-      <div class="flex items-center gap-1.5">
-        {#if selectedIds.length <= 1}
-          <button
-            type="button"
-            disabled={effectiveTargetIds.length === 0 || busy}
-            onclick={() => void handleCopy()}
-            class="flex items-center gap-1.5 rounded-[var(--kaptu-radius-sm)] bg-[var(--kaptu-accent)] px-3 py-1.5 text-xs font-semibold text-slate-950 shadow-[var(--kaptu-accent-glow)] transition-opacity hover:opacity-90 active:scale-[0.97] disabled:opacity-40 disabled:shadow-none"
-          >
-            <Copy size={13} />
-            <span>Copy</span>
-            <kbd class="rounded bg-black/15 px-1 py-0.5 font-mono text-[9.5px] leading-none text-slate-950/80">↵</kbd>
-          </button>
-        {/if}
-
+      <div class="flex items-center gap-1">
         <button
           type="button"
           disabled={effectiveTargetIds.length === 0 || busy}
           onclick={() => void handleEdit()}
-          class="flex items-center gap-1.5 rounded-[var(--kaptu-radius-sm)] px-3 py-1.5 text-xs transition-all active:scale-[0.97] disabled:opacity-40 {selectedIds.length > 1
-            ? 'bg-[var(--kaptu-accent)] font-semibold text-slate-950 shadow-[var(--kaptu-accent-glow)]'
-            : 'border border-[var(--kaptu-border-subtle)] bg-white/[0.02] text-[var(--kaptu-text-primary)] hover:border-[var(--kaptu-border-strong)] hover:bg-[var(--kaptu-surface-hover)]'}"
+          title="Annotate & Beautify (E)"
+          class="flex items-center gap-1.5 rounded-[var(--kaptu-radius-sm)] px-2.5 py-1.5 text-xs transition-all active:scale-[0.97] disabled:opacity-40 {selectedIds.length > 1
+            ? 'bg-[var(--kaptu-accent-soft)] font-medium text-[var(--kaptu-accent)]'
+            : 'text-[var(--kaptu-text-primary)] hover:bg-[var(--kaptu-surface-hover)]'}"
         >
           <Pencil size={13} />
           <span>{selectedIds.length > 1 ? `Edit (${selectedIds.length})` : "Edit"}</span>
-          {#if selectedIds.length <= 1}
-            <span class="kaptu-kbd">E</span>
-          {/if}
-        </button>
-
-        <button
-          type="button"
-          disabled={effectiveTargetIds.length === 0 || busy}
-          onclick={() => void handlePackZip()}
-          title="Bundle selected screenshots into a ZIP archive (Z)"
-          class="flex items-center gap-1.5 rounded-[var(--kaptu-radius-sm)] border border-[var(--kaptu-border-subtle)] bg-white/[0.02] px-2.5 py-1.5 text-xs text-[var(--kaptu-text-primary)] transition-colors hover:border-[var(--kaptu-border-strong)] hover:bg-[var(--kaptu-surface-hover)] active:scale-[0.97] disabled:opacity-40"
-        >
-          <Archive size={13} />
-          <span>{selectedIds.length > 1 ? `Pack ZIP (${selectedIds.length})` : "ZIP"}</span>
-          <span class="kaptu-kbd">Z</span>
         </button>
 
         <button
@@ -880,21 +833,21 @@
           disabled={effectiveTargetIds.length < 2 || busy}
           onclick={() => void handleStitchCollage()}
           title="Stitch selected screenshots into one grid collage PNG (G)"
-          class="flex items-center gap-1.5 rounded-[var(--kaptu-radius-sm)] border border-[var(--kaptu-border-subtle)] bg-white/[0.02] px-2.5 py-1.5 text-xs text-[var(--kaptu-text-primary)] transition-colors hover:border-[var(--kaptu-border-strong)] hover:bg-[var(--kaptu-surface-hover)] active:scale-[0.97] disabled:opacity-35"
+          class="flex items-center gap-1.5 rounded-[var(--kaptu-radius-sm)] px-2.5 py-1.5 text-xs text-[var(--kaptu-text-secondary)] transition-colors hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)] active:scale-[0.97] disabled:opacity-35"
         >
           <LayoutGrid size={13} />
           <span>Collage</span>
-          <span class="kaptu-kbd">G</span>
         </button>
 
         <button
           type="button"
           disabled={effectiveTargetIds.length === 0 || busy}
-          onclick={() => void handleSave()}
+          onclick={() => void handlePackZip()}
+          title="Bundle selected screenshots into a ZIP archive (Z)"
           class="flex items-center gap-1.5 rounded-[var(--kaptu-radius-sm)] px-2.5 py-1.5 text-xs text-[var(--kaptu-text-secondary)] transition-colors hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)] active:scale-[0.97] disabled:opacity-40"
         >
-          <Download size={13} />
-          <span>{selectedIds.length > 1 ? `Save (${selectedIds.length})` : "Save"}</span>
+          <Archive size={13} />
+          <span>{selectedIds.length > 1 ? `ZIP (${selectedIds.length})` : "ZIP"}</span>
         </button>
 
         {#if selectedIds.length <= 1}
@@ -902,6 +855,7 @@
             type="button"
             disabled={effectiveTargetIds.length === 0 || busy}
             onclick={() => void handlePin()}
+            title="Pin to screen"
             class="flex items-center gap-1.5 rounded-[var(--kaptu-radius-sm)] px-2.5 py-1.5 text-xs text-[var(--kaptu-text-secondary)] transition-colors hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)] active:scale-[0.97] disabled:opacity-40"
           >
             <Pin size={13} />
@@ -912,7 +866,34 @@
         <button
           type="button"
           disabled={effectiveTargetIds.length === 0 || busy}
+          onclick={() => void handleSave()}
+          title="Save PNG"
+          class="flex items-center gap-1.5 rounded-[var(--kaptu-radius-sm)] px-2.5 py-1.5 text-xs text-[var(--kaptu-text-secondary)] transition-colors hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)] active:scale-[0.97] disabled:opacity-40"
+        >
+          <Download size={13} />
+          <span>{selectedIds.length > 1 ? `Save (${selectedIds.length})` : "Save"}</span>
+        </button>
+
+        {#if selectedIds.length <= 1}
+          <button
+            type="button"
+            disabled={effectiveTargetIds.length === 0 || busy}
+            onclick={() => void handleCopy()}
+            title="Copy PNG to clipboard (Enter)"
+            class="flex items-center gap-1.5 rounded-[var(--kaptu-radius-sm)] px-2.5 py-1.5 text-xs text-[var(--kaptu-text-secondary)] transition-colors hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)] active:scale-[0.97] disabled:opacity-40"
+          >
+            <Copy size={13} />
+            <span>Copy</span>
+          </button>
+        {/if}
+
+        <span class="mx-1 h-4 w-px bg-[var(--kaptu-border-subtle)]"></span>
+
+        <button
+          type="button"
+          disabled={effectiveTargetIds.length === 0 || busy}
           onclick={() => void handleDelete()}
+          title="Delete selected captures"
           aria-label="Delete selected captures"
           class="flex h-7 w-7 items-center justify-center rounded-[var(--kaptu-radius-sm)] text-[var(--kaptu-text-muted)] transition-colors hover:bg-[rgba(244,63,94,0.16)] hover:text-[var(--kaptu-danger)] disabled:opacity-35"
         >
