@@ -172,6 +172,8 @@ jobs:
             --env "PKGVER=${PKGVER}" \
             --env "ARCH_NAME=${ARCH_NAME}" \
             --env "ARCH_KEYRING=${ARCH_KEYRING}" \
+            --env "HOST_UID=$(id -u)" \
+            --env "HOST_GID=$(id -g)" \
             "${ARCH_IMAGE}" \
             bash /src/scripts/ci-build-arch.sh
           ls -lh arch-dist/

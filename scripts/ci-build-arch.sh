@@ -6,6 +6,15 @@ set -euo pipefail
 : "${PKGVER:?PKGVER must be set}"
 : "${ARCH_NAME:?ARCH_NAME must be set}"
 : "${ARCH_KEYRING:?ARCH_KEYRING must be set}"
+HOST_UID="${HOST_UID:-}"
+HOST_GID="${HOST_GID:-}"
+
+restore_host_ownership() {
+  if [[ -n "$HOST_UID" && -n "$HOST_GID" ]]; then
+    chown -R "${HOST_UID}:${HOST_GID}" /src /out /cargo-cache 2>/dev/null || true
+  fi
+}
+trap restore_host_ownership EXIT
 
 if [[ "$ARCH_KEYRING" == "archlinuxarm" ]]; then
   pacman-key --init
