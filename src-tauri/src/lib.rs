@@ -9,6 +9,7 @@ mod protocol;
 mod quick_access;
 mod record_flow;
 mod scroll_flow;
+mod shortcuts;
 mod updater;
 
 use std::sync::atomic::AtomicBool;
@@ -28,11 +29,11 @@ use crate::commands::{
     finish_scrolling_capture, freeze_active_capture, gallery_copy, gallery_delete, gallery_list,
     gallery_open_editor, gallery_open_pin, gallery_pack_zip, gallery_refresh, gallery_save,
     gallery_stitch_collage, get_active_session, get_config, get_input_hud_config,
-    get_recording_progress, get_scroll_progress, get_ui_platform_info, open_gallery, overlay_ready,
-    quick_access_copy, quick_access_dismiss, quick_access_list, quick_access_open_editor,
-    quick_access_open_pin, quick_access_save, quick_access_transient_state, save_config,
-    start_recording, start_scrolling_capture, stop_recording, toggle_recording_hud,
-    toggle_recording_pause,
+    get_recording_progress, get_scroll_progress, get_shortcut_statuses, get_ui_platform_info,
+    open_gallery, overlay_ready, quick_access_copy, quick_access_dismiss, quick_access_list,
+    quick_access_open_editor, quick_access_open_pin, quick_access_save,
+    quick_access_transient_state, save_config, set_global_shortcuts_paused, start_recording,
+    start_scrolling_capture, stop_recording, toggle_recording_hud, toggle_recording_pause,
 };
 use crate::ipc_server::{spawn_ipc_listener, try_send_action_to_running_instance};
 use crate::platform::{
@@ -156,7 +157,9 @@ pub fn run_with_launch_mode(mode: LaunchMode) {
 
     info!(?mode, "starting Kaptu resident host");
 
-    let builder = tauri::Builder::default()
+    let initial_shortcuts = config.shortcuts.clone();
+
+    let builder = shortcuts::attach_plugin(tauri::Builder::default())
         .manage(AppState {
             config: RwLock::new(config),
             services,
@@ -169,6 +172,7 @@ pub fn run_with_launch_mode(mode: LaunchMode) {
             last_selection: RwLock::new(None),
             quick_access: QuickAccessStore::default(),
             countdown_cancel: Arc::new(AtomicBool::new(false)),
+            shortcuts: shortcuts::GlobalShortcutManager::default(),
         })
         .register_uri_scheme_protocol("kaptu", move |_ctx, request| {
             handle_kaptu_uri(&protocol_frames, Some(&protocol_history), request)
@@ -204,6 +208,7 @@ pub fn run_with_launch_mode(mode: LaunchMode) {
             // and destroyed immediately when dismissed so resident daemon memory stays minimal.
             prewarm_overlay_window(&app_handle);
             spawn_ipc_listener(app_handle.clone());
+            let _ = shortcuts::sync_from_config(&app_handle, &initial_shortcuts);
 
             match mode {
                 LaunchMode::Gui => {
@@ -228,6 +233,8 @@ pub fn run_with_launch_mode(mode: LaunchMode) {
             get_ui_platform_info,
             get_config,
             save_config,
+            get_shortcut_statuses,
+            set_global_shortcuts_paused,
             dispatch_action,
             get_active_session,
             overlay_ready,

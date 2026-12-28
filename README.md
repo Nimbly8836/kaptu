@@ -22,7 +22,7 @@
 | --- | --- | --- |
 | **Omarchy / Arch Linux** | 预编译 `.pkg.tar.zst`（`pacman -U`）或一键脚本 | `x86_64` · `aarch64` (Asahi ARM) |
 | **macOS** | 下载 `.dmg`，将 `Kaptu.app` 拖入 `Applications` | Apple Silicon (`aarch64`) · Intel (`x86_64`) |
-| **Windows** | 下载 `.msi` 或 `.exe` (NSIS) 安装程序 | `x86_64` |
+| **Windows** | 下载 `.msi` 或 `.exe` (NSIS) 安装程序 | `x86_64` · `ARM64 (aarch64)` |
 | **Debian / Ubuntu / Fedora** | 下载 `.deb` 或 `.rpm` 安装包 | `x86_64` |
 
 ### Omarchy / Arch Linux
@@ -66,11 +66,13 @@ omarchy pkg add wl-screenrec   # 或 wf-recorder
 1. 前往 [GitHub Releases](https://github.com/Nimbly8836/kaptu/releases/latest) 下载对应架构的 `.dmg`（Apple Silicon 选 `aarch64`，Intel 选 `x64`）。
 2. 将 `Kaptu.app` 拖入「应用程序（Applications）」。
 3. 首次启动在「系统设置 → 隐私与安全性」中允许运行，并按提示授予**屏幕录制**（及键鼠 HUD 所需的**辅助功能**）权限。
+4. 内置默认全局快捷键开箱即用（`⌃⇧5` 全功能截图、`⌃⇧2` OCR、`⌃⇧H` 3×3 画廊、`⌃⇧P` 贴图），可在 **Settings → Shortcuts & CLI** 点击任意槽位直接录制修改（如想改用 `⌘⇧5`，在 macOS 系统设置中关闭系统自带截图快捷键即可）。
 
 ### Windows
 
-1. 前往 [GitHub Releases](https://github.com/Nimbly8836/kaptu/releases/latest) 下载 `.msi` 或 `.exe` 安装包并运行。
-2. OCR 直接调用系统内置 `Windows.Media.Ocr`（如需中文识别，可在 Windows「语言设置」中添加简体中文语言包）。
+1. 前往 [GitHub Releases](https://github.com/Nimbly8836/kaptu/releases/latest) 下载对应架构（`x64` 或 `arm64`）的 `.msi` / `.exe` 安装包并运行。
+2. 内置默认全局快捷键开箱即用（`Ctrl+Shift+5` 全功能截图、`Ctrl+Shift+2` OCR、`Ctrl+Shift+H` 3×3 画廊、`Ctrl+Shift+P` 贴图），可在 **Settings → Shortcuts & CLI** 随时录制自定义或暂停。
+3. OCR 直接调用系统内置 `Windows.Media.Ocr`（如需中文识别，可在 Windows「语言设置」中添加简体中文语言包）。
 
 ---
 

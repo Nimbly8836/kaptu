@@ -103,24 +103,88 @@ impl Default for HistoryConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ShortcutConfig {
+    /// Enable built-in native global hotkeys on macOS & Windows (ignored on Linux/Wayland).
+    pub enabled: bool,
     pub capture_all_in_one: String,
     pub capture_area: String,
     pub capture_window: String,
     pub capture_fullscreen: String,
+    pub capture_scrolling: String,
+    pub capture_record: String,
     pub capture_ocr: String,
+    pub open_history: String,
     pub pin_clipboard: String,
 }
 
 impl Default for ShortcutConfig {
     fn default() -> Self {
         Self {
-            capture_all_in_one: "Mod+Shift+5".to_string(),
-            capture_area: "Mod+Shift+4".to_string(),
-            capture_window: "Mod+Shift+W".to_string(),
-            capture_fullscreen: "Mod+Shift+3".to_string(),
-            capture_ocr: "Mod+Shift+2".to_string(),
-            pin_clipboard: "Mod+Shift+P".to_string(),
+            enabled: true,
+            // Conflict-free defaults on both macOS (avoids colliding with built-in ⌘⇧3/4/5)
+            // and Windows (avoids Win+Shift+S). Users can rebind any action in Settings.
+            capture_all_in_one: "Ctrl+Shift+5".to_string(),
+            capture_area: String::new(),
+            capture_window: String::new(),
+            capture_fullscreen: String::new(),
+            capture_scrolling: String::new(),
+            capture_record: String::new(),
+            capture_ocr: "Ctrl+Shift+2".to_string(),
+            open_history: "Ctrl+Shift+H".to_string(),
+            pin_clipboard: "Ctrl+Shift+P".to_string(),
         }
+    }
+}
+
+impl ShortcutConfig {
+    /// Return all configurable shortcut slots paired with their unified [`crate::Action`].
+    pub fn bindings(&self) -> Vec<(&'static str, crate::Action, &str)> {
+        vec![
+            (
+                "capture_all_in_one",
+                crate::Action::CaptureAllInOne,
+                self.capture_all_in_one.as_str(),
+            ),
+            (
+                "capture_area",
+                crate::Action::CaptureArea,
+                self.capture_area.as_str(),
+            ),
+            (
+                "capture_window",
+                crate::Action::CaptureWindow,
+                self.capture_window.as_str(),
+            ),
+            (
+                "capture_fullscreen",
+                crate::Action::CaptureFullscreen,
+                self.capture_fullscreen.as_str(),
+            ),
+            (
+                "capture_scrolling",
+                crate::Action::CaptureScrolling,
+                self.capture_scrolling.as_str(),
+            ),
+            (
+                "capture_record",
+                crate::Action::CaptureRecord,
+                self.capture_record.as_str(),
+            ),
+            (
+                "capture_ocr",
+                crate::Action::CaptureOcr,
+                self.capture_ocr.as_str(),
+            ),
+            (
+                "open_history",
+                crate::Action::OpenHistory,
+                self.open_history.as_str(),
+            ),
+            (
+                "pin_clipboard",
+                crate::Action::PinClipboard,
+                self.pin_clipboard.as_str(),
+            ),
+        ]
     }
 }
 

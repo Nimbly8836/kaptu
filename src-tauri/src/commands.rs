@@ -24,6 +24,7 @@ use crate::protocol::FrameStore;
 use crate::quick_access::{self, QuickAccessStore};
 use crate::record_flow::{self, ActiveRecording, InputHudConfigPayload};
 use crate::scroll_flow::{self, ActiveScroll, ScrollProgress};
+use crate::shortcuts::{self, GlobalShortcutManager, ShortcutBindingStatus};
 
 /// Shared application state managed by Tauri.
 pub struct AppState {
@@ -38,6 +39,7 @@ pub struct AppState {
     pub last_selection: RwLock<Option<NormalizedRect>>,
     pub quick_access: QuickAccessStore,
     pub countdown_cancel: Arc<AtomicBool>,
+    pub shortcuts: GlobalShortcutManager,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -51,6 +53,8 @@ pub struct ActionDispatchResponse {
 pub struct UiPlatformInfo {
     pub modifier_style: ModifierStyle,
     pub config_path: String,
+    pub supports_global_shortcuts: bool,
+    pub app_version: String,
 }
 
 #[tauri::command]
@@ -58,7 +62,19 @@ pub fn get_ui_platform_info() -> UiPlatformInfo {
     UiPlatformInfo {
         modifier_style: modifier_style(),
         config_path: KaptuConfig::default_path().to_string_lossy().into_owned(),
+        supports_global_shortcuts: shortcuts::supports_global_shortcuts(),
+        app_version: env!("CARGO_PKG_VERSION").to_string(),
     }
+}
+
+#[tauri::command]
+pub fn get_shortcut_statuses(state: State<'_, AppState>) -> Vec<ShortcutBindingStatus> {
+    state.shortcuts.statuses()
+}
+
+#[tauri::command]
+pub fn set_global_shortcuts_paused(app: AppHandle, paused: bool) {
+    shortcuts::set_paused(&app, paused);
 }
 
 #[tauri::command]
@@ -77,6 +93,7 @@ pub fn save_config(
     config: KaptuConfig,
 ) -> Result<(), String> {
     config.save_default().map_err(|err| err.to_string())?;
+    let shortcuts_cfg = config.shortcuts.clone();
     {
         let mut guard = state
             .config
@@ -85,6 +102,7 @@ pub fn save_config(
         *guard = config;
     }
     quick_access::refresh_quick_access_placement(&app);
+    let _ = shortcuts::sync_from_config(&app, &shortcuts_cfg);
     Ok(())
 }
 

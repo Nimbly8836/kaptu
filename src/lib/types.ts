@@ -90,6 +90,15 @@ export type ModifierStyle = "meta" | "ctrl";
 export interface UiPlatformInfo {
   modifier_style: ModifierStyle;
   config_path: string;
+  supports_global_shortcuts: boolean;
+  app_version: string;
+}
+
+export interface ShortcutBindingStatus {
+  key: string;
+  shortcut: string;
+  active: boolean;
+  error: string | null;
 }
 
 export interface ActionDispatchResponse {
@@ -385,11 +394,15 @@ export interface HistoryConfig {
 }
 
 export interface ShortcutConfig {
+  enabled: boolean;
   capture_all_in_one: string;
   capture_area: string;
   capture_window: string;
   capture_fullscreen: string;
+  capture_scrolling: string;
+  capture_record: string;
   capture_ocr: string;
+  open_history: string;
   pin_clipboard: string;
 }
 

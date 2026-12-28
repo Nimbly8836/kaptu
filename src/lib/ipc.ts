@@ -20,6 +20,7 @@ import type {
   RecordingProgress,
   RecordingSpec,
   ScrollProgress,
+  ShortcutBindingStatus,
   UiPlatformInfo,
 } from "./types";
 
@@ -73,12 +74,16 @@ const FALLBACK_CONFIG: KaptuConfig = {
     max_entries: 50,
   },
   shortcuts: {
-    capture_all_in_one: "Mod+Shift+5",
-    capture_area: "Mod+Shift+4",
-    capture_window: "Mod+Shift+W",
-    capture_fullscreen: "Mod+Shift+3",
-    capture_ocr: "Mod+Shift+2",
-    pin_clipboard: "Mod+Shift+P",
+    enabled: true,
+    capture_all_in_one: "Ctrl+Shift+5",
+    capture_area: "",
+    capture_window: "",
+    capture_fullscreen: "",
+    capture_scrolling: "",
+    capture_record: "",
+    capture_ocr: "Ctrl+Shift+2",
+    open_history: "Ctrl+Shift+H",
+    pin_clipboard: "Ctrl+Shift+P",
   },
 };
 
@@ -87,9 +92,25 @@ export async function getUiPlatformInfo(): Promise<UiPlatformInfo> {
     return {
       modifier_style: "ctrl",
       config_path: "~/.config/kaptu/config.toml",
+      supports_global_shortcuts: false,
+      app_version: "0.2.1",
     };
   }
   return invoke<UiPlatformInfo>("get_ui_platform_info");
+}
+
+export async function getShortcutStatuses(): Promise<ShortcutBindingStatus[]> {
+  if (!isTauriRuntime()) {
+    return [];
+  }
+  return invoke<ShortcutBindingStatus[]>("get_shortcut_statuses");
+}
+
+export async function setGlobalShortcutsPaused(paused: boolean): Promise<void> {
+  if (!isTauriRuntime()) {
+    return;
+  }
+  await invoke("set_global_shortcuts_paused", { paused });
 }
 
 export async function getConfig(): Promise<KaptuConfig> {
@@ -440,20 +461,31 @@ export function frameUrl(sessionId: string): string {
 
 /**
  * The sole permitted UI-level OS formatting helper:
- * renders logical `Mod` shortcuts as `⌘` on macOS and `Ctrl` on Linux/Windows.
+ * renders logical `Mod` / `Cmd` / `Ctrl` / `Alt` / `Shift` tokens cleanly per OS.
  */
 export function formatShortcut(shortcut: string, style: ModifierStyle): string {
-  const modSymbol = style === "meta" ? "⌘" : "Ctrl";
-  const shiftSymbol = style === "meta" ? "⇧" : "Shift";
-  const separator = style === "meta" ? "" : " + ";
+  if (!shortcut.trim()) return "";
+  const isMac = style === "meta";
+  const separator = isMac ? "" : " + ";
 
   return shortcut
     .split("+")
     .map((part) => {
       const token = part.trim();
-      if (token === "Mod") return modSymbol;
-      if (token === "Shift") return shiftSymbol;
-      return token;
+      const lower = token.toLowerCase();
+      if (lower === "mod" || lower === "cmdorctrl" || lower === "commandorcontrol") {
+        return isMac ? "⌘" : "Ctrl";
+      }
+      if (lower === "cmd" || lower === "command" || lower === "meta" || lower === "super") {
+        return isMac ? "⌘" : "Win";
+      }
+      if (lower === "ctrl" || lower === "control") return isMac ? "⌃" : "Ctrl";
+      if (lower === "alt" || lower === "option" || lower === "opt") return isMac ? "⌥" : "Alt";
+      if (lower === "shift") return isMac ? "⇧" : "Shift";
+      if (lower === "printscreen" || lower === "prtsc") return "PrtSc";
+      if (lower.startsWith("key") && token.length === 4) return token.slice(3).toUpperCase();
+      if (lower.startsWith("digit") && token.length === 6) return token.slice(5);
+      return token.length === 1 ? token.toUpperCase() : token;
     })
     .join(separator);
 }
