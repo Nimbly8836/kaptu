@@ -103,13 +103,17 @@
 cmd + shift - 5 : /Applications/Kaptu.app/Contents/MacOS/kaptu capture
 cmd + shift - h : /Applications/Kaptu.app/Contents/MacOS/kaptu history`;
 
-  const HYPRLAND_SNIPPET = `# ~/.config/hypr/bindings.lua
-o.bind("SUPER SHIFT", "5", "exec, kaptu capture")
-o.bind("SUPER SHIFT", "2", "exec, kaptu ocr")
-o.bind("SUPER SHIFT", "3", "exec, kaptu history")
-o.bind("SUPER SHIFT", "4", "exec, kaptu record")
+  const HYPRLAND_SNIPPET = `-- ~/.config/hypr/bindings.lua
+o.bind("SUPER + ALT + 5", "Kaptu Capture", "kaptu capture")
+o.bind("SUPER + ALT + 2", "Kaptu OCR", "kaptu ocr")
+o.bind("SUPER + ALT + H", "Kaptu Gallery", "kaptu history")
+o.bind("SUPER + ALT + R", "Kaptu Record", "kaptu record")
+o.bind("SUPER + ALT + P", "Kaptu Pin", "kaptu pin")
 
-# ~/.config/hypr/autostart.lua
+-- Or replace an existing default key with o.rebind(...):
+-- o.rebind("SUPER + SHIFT + S", "Kaptu Capture", "kaptu capture")
+
+-- ~/.config/hypr/autostart.lua
 o.launch_on_start("kaptu daemon")`;
 
   const WINDOWS_AHK_SNIPPET = `; Optional: AutoHotkey v2 — External Triggers for Kaptu

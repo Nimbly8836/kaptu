@@ -108,10 +108,14 @@ o.launch_on_start("kaptu daemon")
 在 `~/.config/hypr/bindings.lua` 中按需绑定快捷键（也可在 Kaptu 设置页 → `CLI & Shortcuts` 一键复制）：
 
 ```lua
-o.bind("SUPER SHIFT", "5", "exec, kaptu capture")
-o.bind("SUPER SHIFT", "2", "exec, kaptu ocr")
-o.bind("SUPER SHIFT", "3", "exec, kaptu history")
-o.bind("SUPER SHIFT", "4", "exec, kaptu record")
+o.bind("SUPER + ALT + 5", "Kaptu Capture", "kaptu capture")
+o.bind("SUPER + ALT + 2", "Kaptu OCR", "kaptu ocr")
+o.bind("SUPER + ALT + H", "Kaptu Gallery", "kaptu history")
+o.bind("SUPER + ALT + R", "Kaptu Record", "kaptu record")
+o.bind("SUPER + ALT + P", "Kaptu Pin", "kaptu pin")
+
+-- 如需覆盖 Omarchy 已有默认快捷键，请使用 o.rebind(...)：
+-- o.rebind("SUPER + SHIFT + S", "Kaptu Capture", "kaptu capture")
 ```
 
 ### 截图选区快捷键

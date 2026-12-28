@@ -5,8 +5,6 @@
   import { listen } from "@tauri-apps/api/event";
   import {
     Check,
-    ChevronDown,
-    ChevronUp,
     Copy,
     Download,
     Grid3x3,
@@ -100,8 +98,6 @@
   }
 
   let currentItem = $derived(items[activeIndex] ?? items[0] ?? null);
-  let canPrev = $derived(activeIndex > 0);
-  let canNext = $derived(activeIndex < items.length - 1);
 
   /** Smooth directional slide + micro-scale + opacity transition for fast photo flipping. */
   function photoSlide(
@@ -457,7 +453,7 @@
         </button>
 
         <!-- BOTTOM EDGE BAR: Compact Dock (hides Copy/Save when auto-copy/auto-save are enabled) -->
-        <div class="absolute inset-x-1.5 bottom-1.5 flex items-center justify-between gap-1">
+        <div class="absolute inset-x-1.5 bottom-1.5 flex items-center justify-center">
           <div
             class="{hovered ? 'pointer-events-auto' : 'pointer-events-none'} flex items-center gap-0.5 rounded-[8px] border border-white/15 bg-[rgba(14,16,22,0.86)] p-0.5 shadow-lg"
           >
@@ -532,36 +528,6 @@
               <Grid3x3 size={13} />
             </button>
           </div>
-
-          <!-- BOTTOM-RIGHT: Up / Down Photo Switcher (only when multiple captures exist) -->
-          {#if items.length > 1}
-            <div
-              class="{hovered ? 'pointer-events-auto' : 'pointer-events-none'} flex items-center gap-0.5 rounded-[8px] border border-white/15 bg-[rgba(14,16,22,0.86)] p-0.5 shadow-lg"
-            >
-              <button
-                type="button"
-                disabled={!canPrev}
-                onpointerdown={(e) => onPrimaryDown(e, () => stepPhoto(-1))}
-                onclick={(e) => onKeyboardClick(e, () => stepPhoto(-1))}
-                title="Previous (newer) screenshot (↑)"
-                aria-label="Previous screenshot"
-                class="flex h-6 w-5 items-center justify-center rounded-[5px] text-[var(--kaptu-text-primary)] transition-colors hover:bg-white/12 active:scale-95 disabled:pointer-events-none disabled:opacity-28"
-              >
-                <ChevronUp size={13} />
-              </button>
-              <button
-                type="button"
-                disabled={!canNext}
-                onpointerdown={(e) => onPrimaryDown(e, () => stepPhoto(1))}
-                onclick={(e) => onKeyboardClick(e, () => stepPhoto(1))}
-                title="Next (older) screenshot (↓)"
-                aria-label="Next screenshot"
-                class="flex h-6 w-5 items-center justify-center rounded-[5px] text-[var(--kaptu-text-primary)] transition-colors hover:bg-white/12 active:scale-95 disabled:pointer-events-none disabled:opacity-28"
-              >
-                <ChevronDown size={13} />
-              </button>
-            </div>
-          {/if}
         </div>
       </div>
     </article>
