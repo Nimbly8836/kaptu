@@ -60,32 +60,13 @@ pub fn open_gallery(app: &AppHandle) -> Result<Vec<HistoryRecord>, String> {
                 .cloned()
         });
 
-    let app_handle = app.clone();
-    let records_for_event = records.clone();
-    app.run_on_main_thread(move || {
-        let state = app_handle.state::<AppState>();
-        if let Some(window) = app_handle.get_webview_window("gallery") {
-            let _ = window.emit("kaptu://gallery-updated", &records_for_event);
-            let handle = overlay_handle_for_window(&window);
-            let handled = state
-                .services
-                .overlay
-                .show_centered_overlay(
-                    &handle,
-                    target_display.as_ref(),
-                    GALLERY_WIDTH,
-                    GALLERY_HEIGHT,
-                )
-                .unwrap_or(false);
-            if !handled {
-                let _ = window.center();
-                let _ = window.show();
-                let _ = window.set_focus();
-            }
-            return;
-        }
-        if let Ok(window) = WebviewWindowBuilder::new(
-            &app_handle,
+    // IMPORTANT (Windows WebView2): `WebviewWindowBuilder::build()` MUST run off the main UI
+    // thread or it permanently deadlocks WebView2. `open_gallery` is always called from a worker
+    // thread (`async` command / `spawn_blocking` / IPC / hotkey thread), so we build here first
+    // and only use `run_on_main_thread` afterwards for native surface presentation.
+    let created_new = if app.get_webview_window("gallery").is_none() {
+        WebviewWindowBuilder::new(
+            app,
             "gallery",
             WebviewUrl::App("index.html?view=gallery".into()),
         )
@@ -100,25 +81,39 @@ pub fn open_gallery(app: &AppHandle) -> Result<Vec<HistoryRecord>, String> {
         .accept_first_mouse(true)
         .visible(false)
         .build()
-        {
-            let handle = overlay_handle_for_window(&window);
-            let _ = window.emit("kaptu://gallery-updated", &records_for_event);
-            let handled = state
-                .services
-                .overlay
-                .show_centered_overlay(
-                    &handle,
-                    target_display.as_ref(),
-                    GALLERY_WIDTH,
-                    GALLERY_HEIGHT,
-                )
-                .unwrap_or(false);
-            if !handled {
+        .map_err(|err| err.to_string())?;
+        true
+    } else {
+        false
+    };
+
+    let app_handle = app.clone();
+    let records_for_event = records.clone();
+    app.run_on_main_thread(move || {
+        let Some(window) = app_handle.get_webview_window("gallery") else {
+            return;
+        };
+        let state = app_handle.state::<AppState>();
+        let handle = overlay_handle_for_window(&window);
+        let _ = window.emit("kaptu://gallery-updated", &records_for_event);
+        let handled = state
+            .services
+            .overlay
+            .show_centered_overlay(
+                &handle,
+                target_display.as_ref(),
+                GALLERY_WIDTH,
+                GALLERY_HEIGHT,
+            )
+            .unwrap_or(false);
+        if !handled {
+            if created_new {
                 configure_frameless_closable_window(&window);
-                let _ = window.center();
-                let _ = window.show();
-                let _ = window.set_focus();
             }
+            let _ = window.unminimize();
+            let _ = window.center();
+            let _ = window.show();
+            let _ = window.set_focus();
         }
     })
     .map_err(|err| err.to_string())?;

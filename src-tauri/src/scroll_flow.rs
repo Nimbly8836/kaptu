@@ -67,11 +67,9 @@ fn show_scroll_bar_window(
         compute_floating_bar_position(display, selection, SCROLL_BAR_WIDTH, SCROLL_BAR_HEIGHT);
     let payload = progress.clone();
 
-    let _ = app.run_on_main_thread(move || {
-        let win = if let Some(existing) = app_handle.get_webview_window("scroll-bar") {
-            Some(existing)
-        } else {
-            WebviewWindowBuilder::new(
+    std::thread::spawn(move || {
+        if app_handle.get_webview_window("scroll-bar").is_none() {
+            let _ = WebviewWindowBuilder::new(
                 &app_handle,
                 "scroll-bar",
                 WebviewUrl::App("index.html?view=scroll-bar".into()),
@@ -87,12 +85,15 @@ fn show_scroll_bar_window(
             .skip_taskbar(true)
             .accept_first_mouse(true)
             .visible(false)
-            .build()
-            .ok()
-        };
+            .build();
+        }
 
-        if let Some(window) = win {
-            let state = app_handle.state::<AppState>();
+        let app_main = app_handle.clone();
+        let _ = app_handle.run_on_main_thread(move || {
+            let Some(window) = app_main.get_webview_window("scroll-bar") else {
+                return;
+            };
+            let state = app_main.state::<AppState>();
             let handle = overlay_handle_for_window(&window);
             let _ = state.services.overlay.set_capture_excluded(&handle, true);
             let _ = state.services.overlay.configure_floating_panel(
@@ -127,7 +128,7 @@ fn show_scroll_bar_window(
             if !handled {
                 let _ = window.show();
             }
-        }
+        });
     });
 }
 

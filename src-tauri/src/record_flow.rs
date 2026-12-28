@@ -116,11 +116,9 @@ pub fn show_hud_layer(
         *guard = Some(payload.clone());
     }
 
-    let _ = app.run_on_main_thread(move || {
-        let win = if let Some(existing) = app_handle.get_webview_window("input-hud") {
-            Some(existing)
-        } else {
-            WebviewWindowBuilder::new(
+    std::thread::spawn(move || {
+        if app_handle.get_webview_window("input-hud").is_none() {
+            let _ = WebviewWindowBuilder::new(
                 &app_handle,
                 "input-hud",
                 WebviewUrl::App("index.html?view=input-hud".into()),
@@ -134,12 +132,15 @@ pub fn show_hud_layer(
             .focused(false)
             .skip_taskbar(true)
             .visible(false)
-            .build()
-            .ok()
-        };
+            .build();
+        }
 
-        if let Some(window) = win {
-            let state = app_handle.state::<AppState>();
+        let app_main = app_handle.clone();
+        let _ = app_handle.run_on_main_thread(move || {
+            let Some(window) = app_main.get_webview_window("input-hud") else {
+                return;
+            };
+            let state = app_main.state::<AppState>();
             let handle = overlay_handle_for_window(&window);
             let _ = state
                 .services
@@ -157,16 +158,16 @@ pub fn show_hud_layer(
                 .unwrap_or(false);
             if !handled {
                 let _ = state.services.overlay.show_overlay(&handle, &display_meta);
+                let _ = window.show();
                 #[cfg(not(target_os = "linux"))]
                 span_window_to_display(&window, &display_meta);
-                let _ = window.show();
             }
             // On Linux, `show_passive_overlay(..., true)` applies a truly empty 0x0 Cairo input
             // region synchronously on the realized GtkWidget/GdkWindow (avoiding tao's async
             // `CursorIgnoreEvents` `.unwrap()` panic). On macOS/Windows, also call Tauri's API.
             #[cfg(not(target_os = "linux"))]
             let _ = window.set_ignore_cursor_events(true);
-        }
+        });
     });
 }
 
@@ -238,11 +239,9 @@ fn show_record_bar_window(
         compute_floating_bar_position(display, selection, RECORD_BAR_WIDTH, RECORD_BAR_HEIGHT);
     let progress_payload = progress.clone();
 
-    let _ = app.run_on_main_thread(move || {
-        let win = if let Some(existing) = app_handle.get_webview_window("record-bar") {
-            Some(existing)
-        } else {
-            WebviewWindowBuilder::new(
+    std::thread::spawn(move || {
+        if app_handle.get_webview_window("record-bar").is_none() {
+            let _ = WebviewWindowBuilder::new(
                 &app_handle,
                 "record-bar",
                 WebviewUrl::App("index.html?view=record-bar".into()),
@@ -258,12 +257,15 @@ fn show_record_bar_window(
             .skip_taskbar(true)
             .accept_first_mouse(true)
             .visible(false)
-            .build()
-            .ok()
-        };
+            .build();
+        }
 
-        if let Some(window) = win {
-            let state = app_handle.state::<AppState>();
+        let app_main = app_handle.clone();
+        let _ = app_handle.run_on_main_thread(move || {
+            let Some(window) = app_main.get_webview_window("record-bar") else {
+                return;
+            };
+            let state = app_main.state::<AppState>();
             let handle = overlay_handle_for_window(&window);
             let _ = state.services.overlay.set_capture_excluded(&handle, true);
             // On macOS, NSStatusWindowLevel + Stationary prevents yabai from tiling the floating pill;
@@ -301,7 +303,7 @@ fn show_record_bar_window(
             if !handled {
                 let _ = window.show();
             }
-        }
+        });
     });
 }
 

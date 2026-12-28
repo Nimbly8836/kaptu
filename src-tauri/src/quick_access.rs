@@ -227,45 +227,65 @@ pub fn collect_carousel_items(state: &AppState) -> Vec<QuickAccessItem> {
     items
 }
 
-fn get_or_create_quick_access_window(
+/// Ensure the lazy `quick-access` window exists (ALWAYS building off the main UI thread so
+/// Windows WebView2 never deadlocks), then run `on_main` on the main thread.
+fn with_quick_access_window<F>(
     app: &AppHandle,
     place: QuickAccessPlacement,
     width: f64,
     height: f64,
-) -> Option<tauri::WebviewWindow> {
-    if let Some(existing) = app.get_webview_window("quick-access") {
-        return Some(existing);
+    on_main: F,
+) where
+    F: FnOnce(&AppHandle, tauri::WebviewWindow) + Send + 'static,
+{
+    if app.get_webview_window("quick-access").is_some() {
+        let app_handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if let Some(window) = app_handle.get_webview_window("quick-access") {
+                on_main(&app_handle, window);
+            }
+        });
+        return;
     }
 
-    let win = WebviewWindowBuilder::new(
-        app,
-        "quick-access",
-        WebviewUrl::App("index.html?view=quick-access".into()),
-    )
-    .title("Kaptu Quick Access")
-    .inner_size(width, height)
-    .always_on_top(place.always_on_top)
-    .decorations(false)
-    .transparent(true)
-    .shadow(false)
-    .resizable(false)
-    .focused(false)
-    .skip_taskbar(true)
-    .accept_first_mouse(true)
-    .visible(false)
-    .build()
-    .ok()?;
-
-    let state = app.state::<AppState>();
-    let handle = overlay_handle_for_window(&win);
-    let _ = state.services.overlay.set_capture_excluded(&handle, true);
-    let _ = state.services.overlay.configure_floating_panel(
-        &handle,
-        place.corner,
-        place.margin_x,
-        place.margin_y,
-    );
-    Some(win)
+    let app_handle = app.clone();
+    std::thread::spawn(move || {
+        if app_handle.get_webview_window("quick-access").is_none() {
+            let _ = WebviewWindowBuilder::new(
+                &app_handle,
+                "quick-access",
+                WebviewUrl::App("index.html?view=quick-access".into()),
+            )
+            .title("Kaptu Quick Access")
+            .inner_size(width, height)
+            .always_on_top(place.always_on_top)
+            .decorations(false)
+            .transparent(true)
+            .shadow(false)
+            .resizable(false)
+            .focused(false)
+            .skip_taskbar(true)
+            .accept_first_mouse(true)
+            .visible(false)
+            .build();
+        }
+        let app_main = app_handle.clone();
+        let _ = app_handle.run_on_main_thread(move || {
+            let Some(window) = app_main.get_webview_window("quick-access") else {
+                return;
+            };
+            let state = app_main.state::<AppState>();
+            let handle = overlay_handle_for_window(&window);
+            let _ = state.services.overlay.set_capture_excluded(&handle, true);
+            let _ = state.services.overlay.configure_floating_panel(
+                &handle,
+                place.corner,
+                place.margin_x,
+                place.margin_y,
+            );
+            on_main(&app_main, window);
+        });
+    });
 }
 
 fn destroy_quick_access_window(window: &tauri::WebviewWindow, state: &AppState) {
@@ -384,106 +404,108 @@ pub fn set_countdown(
     let state = app.state::<AppState>();
     state.quick_access.set_countdown_state(remaining);
     let place = placement_from_state(&state);
-    let app_handle = app.clone();
 
-    let _ = app.run_on_main_thread(move || {
-        let state = app_handle.state::<AppState>();
-
-        if remaining.is_some() {
-            let Some(window) = get_or_create_quick_access_window(
-                &app_handle,
-                place,
-                COUNTDOWN_WIDTH,
-                COUNTDOWN_HEIGHT,
-            ) else {
-                return;
-            };
-            let _ = window.emit("kaptu://countdown", remaining);
-            let _ = window.set_size(Size::Logical(LogicalSize::new(
-                COUNTDOWN_WIDTH,
-                COUNTDOWN_HEIGHT,
-            )));
-            #[cfg(not(target_os = "linux"))]
-            {
-                if let Some((display, maybe_sel)) = &anchor {
-                    let (cx, cy) = if let Some(sel) = *maybe_sel {
-                        compute_floating_bar_position(
-                            display,
-                            sel,
-                            COUNTDOWN_WIDTH,
-                            COUNTDOWN_HEIGHT,
-                        )
-                    } else {
-                        (
-                            display.logical_x + (display.logical_width - COUNTDOWN_WIDTH) * 0.5,
-                            display.logical_y + 42.0,
-                        )
-                    };
-                    let handle = overlay_handle_for_window(&window);
-                    let positioned = state
-                        .services
-                        .overlay
-                        .position_floating_window(
-                            &handle,
-                            cx,
-                            cy,
-                            COUNTDOWN_WIDTH,
-                            COUNTDOWN_HEIGHT,
-                        )
-                        .unwrap_or(false);
-                    if !positioned {
-                        let _ =
-                            window.set_position(Position::Logical(LogicalPosition::new(cx, cy)));
-                    }
-                } else {
-                    position_corner_window(
-                        &window,
-                        place.corner,
-                        COUNTDOWN_WIDTH,
-                        COUNTDOWN_HEIGHT,
-                        f64::from(place.margin_x),
-                        f64::from(place.margin_y),
-                    );
-                }
-            }
-            #[cfg(target_os = "linux")]
-            {
-                let _ = &anchor;
-            }
-            show_quick_access_non_activating(
-                &window,
-                &state,
-                true,
-                COUNTDOWN_WIDTH,
-                COUNTDOWN_HEIGHT,
-            );
-        } else if let Some(window) = app_handle.get_webview_window("quick-access") {
-            let _ = window.emit("kaptu://countdown", remaining);
-            if !state.quick_access.has_visible_cards() {
-                destroy_quick_access_window(&window, &state);
-            } else {
+    if remaining.is_some() {
+        with_quick_access_window(
+            app,
+            place,
+            COUNTDOWN_WIDTH,
+            COUNTDOWN_HEIGHT,
+            move |app_handle, window| {
+                let state = app_handle.state::<AppState>();
+                let _ = window.emit("kaptu://countdown", remaining);
                 let _ = window.set_size(Size::Logical(LogicalSize::new(
-                    QUICK_ACCESS_WIDTH,
-                    QUICK_ACCESS_CARD_HEIGHT,
+                    COUNTDOWN_WIDTH,
+                    COUNTDOWN_HEIGHT,
                 )));
-                position_corner_window(
-                    &window,
-                    place.corner,
-                    QUICK_ACCESS_WIDTH,
-                    QUICK_ACCESS_CARD_HEIGHT,
-                    f64::from(place.margin_x),
-                    f64::from(place.margin_y),
-                );
+                #[cfg(not(target_os = "linux"))]
+                {
+                    if let Some((display, maybe_sel)) = &anchor {
+                        let (cx, cy) = if let Some(sel) = *maybe_sel {
+                            compute_floating_bar_position(
+                                display,
+                                sel,
+                                COUNTDOWN_WIDTH,
+                                COUNTDOWN_HEIGHT,
+                            )
+                        } else {
+                            (
+                                display.logical_x + (display.logical_width - COUNTDOWN_WIDTH) * 0.5,
+                                display.logical_y + 42.0,
+                            )
+                        };
+                        let handle = overlay_handle_for_window(&window);
+                        let positioned = state
+                            .services
+                            .overlay
+                            .position_floating_window(
+                                &handle,
+                                cx,
+                                cy,
+                                COUNTDOWN_WIDTH,
+                                COUNTDOWN_HEIGHT,
+                            )
+                            .unwrap_or(false);
+                        if !positioned {
+                            let _ = window
+                                .set_position(Position::Logical(LogicalPosition::new(cx, cy)));
+                        }
+                    } else {
+                        position_corner_window(
+                            &window,
+                            place.corner,
+                            COUNTDOWN_WIDTH,
+                            COUNTDOWN_HEIGHT,
+                            f64::from(place.margin_x),
+                            f64::from(place.margin_y),
+                        );
+                    }
+                }
+                #[cfg(target_os = "linux")]
+                {
+                    let _ = &anchor;
+                }
                 show_quick_access_non_activating(
                     &window,
                     &state,
-                    place.always_on_top,
-                    QUICK_ACCESS_WIDTH,
-                    QUICK_ACCESS_CARD_HEIGHT,
+                    true,
+                    COUNTDOWN_WIDTH,
+                    COUNTDOWN_HEIGHT,
                 );
+            },
+        );
+    } else {
+        let app_handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            let state = app_handle.state::<AppState>();
+            if let Some(window) = app_handle.get_webview_window("quick-access") {
+                let _ = window.emit("kaptu://countdown", remaining);
+                if !state.quick_access.has_visible_cards() {
+                    destroy_quick_access_window(&window, &state);
+                } else {
+                    let _ = window.set_size(Size::Logical(LogicalSize::new(
+                        QUICK_ACCESS_WIDTH,
+                        QUICK_ACCESS_CARD_HEIGHT,
+                    )));
+                    position_corner_window(
+                        &window,
+                        place.corner,
+                        QUICK_ACCESS_WIDTH,
+                        QUICK_ACCESS_CARD_HEIGHT,
+                        f64::from(place.margin_x),
+                        f64::from(place.margin_y),
+                    );
+                    show_quick_access_non_activating(
+                        &window,
+                        &state,
+                        place.always_on_top,
+                        QUICK_ACCESS_WIDTH,
+                        QUICK_ACCESS_CARD_HEIGHT,
+                    );
+                }
             }
-        }
-    });
+        });
+    }
 }
 
 /// Show a compact, selection-anchored non-focus-stealing OCR result toast that auto-dismisses
@@ -500,56 +522,70 @@ pub fn show_ocr_toast(
         .quick_access
         .set_ocr_toast_state(Some(payload.clone()));
     let place = placement_from_state(&state);
-    let app_handle = app.clone();
 
-    let _ = app.run_on_main_thread(move || {
-        let Some(window) = get_or_create_quick_access_window(
-            &app_handle,
-            place,
-            OCR_TOAST_WIDTH,
-            OCR_TOAST_HEIGHT,
-        ) else {
-            return;
-        };
-        let state = app_handle.state::<AppState>();
-        let _ = window.emit("kaptu://countdown", None::<u32>);
-        let _ = window.emit("kaptu://ocr-toast", Some(&payload));
-        let _ = window.set_size(Size::Logical(LogicalSize::new(
-            OCR_TOAST_WIDTH,
-            OCR_TOAST_HEIGHT,
-        )));
+    with_quick_access_window(
+        app,
+        place,
+        OCR_TOAST_WIDTH,
+        OCR_TOAST_HEIGHT,
+        move |app_handle, window| {
+            let state = app_handle.state::<AppState>();
+            let _ = window.emit("kaptu://countdown", None::<u32>);
+            let _ = window.emit("kaptu://ocr-toast", Some(&payload));
+            let _ = window.set_size(Size::Logical(LogicalSize::new(
+                OCR_TOAST_WIDTH,
+                OCR_TOAST_HEIGHT,
+            )));
 
-        #[cfg(not(target_os = "linux"))]
-        {
-            if let Some((display, sel)) = &anchor {
-                let (tx, ty) =
-                    compute_floating_bar_position(display, *sel, OCR_TOAST_WIDTH, OCR_TOAST_HEIGHT);
-                let handle = overlay_handle_for_window(&window);
-                let positioned = state
-                    .services
-                    .overlay
-                    .position_floating_window(&handle, tx, ty, OCR_TOAST_WIDTH, OCR_TOAST_HEIGHT)
-                    .unwrap_or(false);
-                if !positioned {
-                    let _ = window.set_position(Position::Logical(LogicalPosition::new(tx, ty)));
+            #[cfg(not(target_os = "linux"))]
+            {
+                if let Some((display, sel)) = &anchor {
+                    let (tx, ty) = compute_floating_bar_position(
+                        display,
+                        *sel,
+                        OCR_TOAST_WIDTH,
+                        OCR_TOAST_HEIGHT,
+                    );
+                    let handle = overlay_handle_for_window(&window);
+                    let positioned = state
+                        .services
+                        .overlay
+                        .position_floating_window(
+                            &handle,
+                            tx,
+                            ty,
+                            OCR_TOAST_WIDTH,
+                            OCR_TOAST_HEIGHT,
+                        )
+                        .unwrap_or(false);
+                    if !positioned {
+                        let _ =
+                            window.set_position(Position::Logical(LogicalPosition::new(tx, ty)));
+                    }
+                } else {
+                    position_corner_window(
+                        &window,
+                        place.corner,
+                        OCR_TOAST_WIDTH,
+                        OCR_TOAST_HEIGHT,
+                        f64::from(place.margin_x),
+                        f64::from(place.margin_y),
+                    );
                 }
-            } else {
-                position_corner_window(
-                    &window,
-                    place.corner,
-                    OCR_TOAST_WIDTH,
-                    OCR_TOAST_HEIGHT,
-                    f64::from(place.margin_x),
-                    f64::from(place.margin_y),
-                );
             }
-        }
-        #[cfg(target_os = "linux")]
-        {
-            let _ = (&anchor, &place);
-        }
-        show_quick_access_non_activating(&window, &state, true, OCR_TOAST_WIDTH, OCR_TOAST_HEIGHT);
-    });
+            #[cfg(target_os = "linux")]
+            {
+                let _ = (&anchor, &place);
+            }
+            show_quick_access_non_activating(
+                &window,
+                &state,
+                true,
+                OCR_TOAST_WIDTH,
+                OCR_TOAST_HEIGHT,
+            );
+        },
+    );
 
     let app_for_timer = app.clone();
     std::thread::spawn(move || {
@@ -607,48 +643,49 @@ fn sync_quick_access_window(app: &AppHandle) {
     let items = collect_carousel_items(&state);
     let has_card = !items.is_empty() && !state.quick_access.is_suspended();
     let place = placement_from_state(&state);
-    let app_handle = app.clone();
 
-    let _ = app.run_on_main_thread(move || {
-        let state = app_handle.state::<AppState>();
-        if !has_card {
+    if !has_card {
+        let app_handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            let state = app_handle.state::<AppState>();
             if let Some(window) = app_handle.get_webview_window("quick-access") {
                 let _ = window.emit("kaptu://quick-access-updated", &items);
                 destroy_quick_access_window(&window, &state);
             }
-            return;
-        }
+        });
+        return;
+    }
 
-        let Some(window) = get_or_create_quick_access_window(
-            &app_handle,
-            place,
-            QUICK_ACCESS_WIDTH,
-            QUICK_ACCESS_CARD_HEIGHT,
-        ) else {
-            return;
-        };
-        let _ = window.emit("kaptu://quick-access-updated", &items);
+    with_quick_access_window(
+        app,
+        place,
+        QUICK_ACCESS_WIDTH,
+        QUICK_ACCESS_CARD_HEIGHT,
+        move |app_handle, window| {
+            let state = app_handle.state::<AppState>();
+            let _ = window.emit("kaptu://quick-access-updated", &items);
 
-        let _ = window.set_size(Size::Logical(LogicalSize::new(
-            QUICK_ACCESS_WIDTH,
-            QUICK_ACCESS_CARD_HEIGHT,
-        )));
-        position_corner_window(
-            &window,
-            place.corner,
-            QUICK_ACCESS_WIDTH,
-            QUICK_ACCESS_CARD_HEIGHT,
-            f64::from(place.margin_x),
-            f64::from(place.margin_y),
-        );
-        show_quick_access_non_activating(
-            &window,
-            &state,
-            place.always_on_top,
-            QUICK_ACCESS_WIDTH,
-            QUICK_ACCESS_CARD_HEIGHT,
-        );
-    });
+            let _ = window.set_size(Size::Logical(LogicalSize::new(
+                QUICK_ACCESS_WIDTH,
+                QUICK_ACCESS_CARD_HEIGHT,
+            )));
+            position_corner_window(
+                &window,
+                place.corner,
+                QUICK_ACCESS_WIDTH,
+                QUICK_ACCESS_CARD_HEIGHT,
+                f64::from(place.margin_x),
+                f64::from(place.margin_y),
+            );
+            show_quick_access_non_activating(
+                &window,
+                &state,
+                place.always_on_top,
+                QUICK_ACCESS_WIDTH,
+                QUICK_ACCESS_CARD_HEIGHT,
+            );
+        },
+    );
 }
 
 /// Push a new captured screenshot onto the Quick Access corner carousel.

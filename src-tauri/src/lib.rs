@@ -44,15 +44,24 @@ use crate::quick_access::QuickAccessStore;
 
 /// Lazily create or focus the Settings (`main`) window so `kaptu daemon` keeps zero
 /// idle WebKit processes allocated for Settings when it is closed.
+///
+/// NOTE: On Windows WebView2, `WebviewWindowBuilder::build()` MUST run off the main UI
+/// thread or it deadlocks `CreateCoreWebView2Controller`. Always build on a worker thread.
 pub fn open_settings_window(app: &AppHandle) {
+    if app.get_webview_window("main").is_some() {
+        let app_handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if let Some(window) = app_handle.get_webview_window("main") {
+                let _ = window.show();
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+        });
+        return;
+    }
+
     let app_handle = app.clone();
-    let _ = app.run_on_main_thread(move || {
-        if let Some(window) = app_handle.get_webview_window("main") {
-            let _ = window.show();
-            let _ = window.unminimize();
-            let _ = window.set_focus();
-            return;
-        }
+    std::thread::spawn(move || {
         if let Ok(win) = WebviewWindowBuilder::new(
             &app_handle,
             "main",

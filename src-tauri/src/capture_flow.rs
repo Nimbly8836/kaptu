@@ -1086,10 +1086,48 @@ pub fn handle_action(app: &AppHandle, action: Action) -> Result<ActionDispatchRe
                 message: "Capture Gallery closed".to_string(),
             }),
         },
-        Action::PinClipboard => Ok(ActionDispatchResponse {
-            accepted: true,
-            action,
-            message: "Action accepted (Pin Clipboard wired in Milestone 4)".to_string(),
-        }),
+        Action::PinClipboard => {
+            let state = app.state::<AppState>();
+            let Some(png_bytes) = state
+                .services
+                .clipboard
+                .read_png()
+                .map_err(|err| err.to_string())?
+            else {
+                return Err("Clipboard does not contain an image".to_string());
+            };
+            let (w, h) = image::load_from_memory(&png_bytes)
+                .map(|img| (img.width(), img.height()))
+                .unwrap_or((480, 320));
+            let pin_id = Uuid::new_v4();
+            let frame_key = format!("pin-{}", pin_id.simple());
+            state.frames.insert_png(frame_key.clone(), png_bytes);
+
+            let label = format!("pin-{}", pin_id.simple());
+            let scale = (520.0 / (w.max(1) as f64)).min(1.0);
+            let win_w = ((w as f64) * scale).clamp(180.0, 760.0);
+            let win_h = ((h as f64) * scale).clamp(120.0, 560.0);
+            let url = format!("index.html?view=pin&frame={frame_key}");
+            let win =
+                tauri::WebviewWindowBuilder::new(app, &label, tauri::WebviewUrl::App(url.into()))
+                    .title("Kaptu Pin")
+                    .inner_size(win_w, win_h)
+                    .always_on_top(true)
+                    .decorations(false)
+                    .transparent(true)
+                    .shadow(false)
+                    .skip_taskbar(true)
+                    .accept_first_mouse(true)
+                    .visible(false)
+                    .build()
+                    .map_err(|err| err.to_string())?;
+            crate::platform::configure_frameless_closable_window(&win);
+            let _ = win.show();
+            Ok(ActionDispatchResponse {
+                accepted: true,
+                action,
+                message: format!("Pinned {w}x{h} clipboard image"),
+            })
+        }
     }
 }

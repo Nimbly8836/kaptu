@@ -182,7 +182,7 @@ pub async fn freeze_active_capture(app: AppHandle) -> Result<CaptureSession, Str
 
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
-pub fn capture_with_delay(
+pub async fn capture_with_delay(
     app: AppHandle,
     delay_secs: u32,
     mode: CaptureMode,
@@ -192,16 +192,20 @@ pub fn capture_with_delay(
     open_editor: Option<bool>,
     open_pin: Option<bool>,
 ) -> Result<(), String> {
-    schedule_delayed_capture(
-        &app,
-        delay_secs,
-        mode,
-        selection,
-        copy,
-        save,
-        open_editor.unwrap_or(false),
-        open_pin.unwrap_or(false),
-    )
+    tauri::async_runtime::spawn_blocking(move || {
+        schedule_delayed_capture(
+            &app,
+            delay_secs,
+            mode,
+            selection,
+            copy,
+            save,
+            open_editor.unwrap_or(false),
+            open_pin.unwrap_or(false),
+        )
+    })
+    .await
+    .map_err(|err| err.to_string())?
 }
 
 #[tauri::command]
@@ -231,38 +235,50 @@ pub fn quick_access_transient_state(
 }
 
 #[tauri::command]
-pub fn quick_access_copy(app: AppHandle, id: Uuid) -> Result<(), String> {
-    quick_access::copy_item(&app, id)
+pub async fn quick_access_copy(app: AppHandle, id: Uuid) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || quick_access::copy_item(&app, id))
+        .await
+        .map_err(|err| err.to_string())?
 }
 
 #[tauri::command]
-pub fn quick_access_save(app: AppHandle, id: Uuid) -> Result<String, String> {
-    quick_access::save_item(&app, id)
+pub async fn quick_access_save(app: AppHandle, id: Uuid) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || quick_access::save_item(&app, id))
+        .await
+        .map_err(|err| err.to_string())?
 }
 
 #[tauri::command]
-pub fn quick_access_dismiss(app: AppHandle, id: Uuid) -> Result<(), String> {
-    quick_access::dismiss_item(&app, id)
+pub async fn quick_access_dismiss(app: AppHandle, id: Uuid) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || quick_access::dismiss_item(&app, id))
+        .await
+        .map_err(|err| err.to_string())?
 }
 
 #[tauri::command]
-pub fn quick_access_open_editor(app: AppHandle, id: Uuid) -> Result<(), String> {
-    quick_access::open_editor_for_item(&app, id)
+pub async fn quick_access_open_editor(app: AppHandle, id: Uuid) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || quick_access::open_editor_for_item(&app, id))
+        .await
+        .map_err(|err| err.to_string())?
 }
 
 #[tauri::command]
-pub fn quick_access_open_pin(app: AppHandle, id: Uuid) -> Result<(), String> {
-    quick_access::open_pin_for_item(&app, id)
+pub async fn quick_access_open_pin(app: AppHandle, id: Uuid) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || quick_access::open_pin_for_item(&app, id))
+        .await
+        .map_err(|err| err.to_string())?
 }
 
 #[tauri::command]
-pub fn open_gallery(app: AppHandle) -> Result<Vec<HistoryRecord>, String> {
-    gallery::open_gallery(&app)
+pub async fn open_gallery(app: AppHandle) -> Result<Vec<HistoryRecord>, String> {
+    tauri::async_runtime::spawn_blocking(move || gallery::open_gallery(&app))
+        .await
+        .map_err(|err| err.to_string())?
 }
 
 #[tauri::command]
-pub fn close_gallery(app: AppHandle) {
-    gallery::close_gallery(&app);
+pub async fn close_gallery(app: AppHandle) {
+    let _ = tauri::async_runtime::spawn_blocking(move || gallery::close_gallery(&app)).await;
 }
 
 #[tauri::command]
@@ -271,70 +287,95 @@ pub fn gallery_list(state: State<'_, AppState>) -> Vec<HistoryRecord> {
 }
 
 #[tauri::command]
-pub fn gallery_refresh(app: AppHandle) -> Result<Vec<HistoryRecord>, String> {
-    gallery::refresh_gallery(&app)
+pub async fn gallery_refresh(app: AppHandle) -> Result<Vec<HistoryRecord>, String> {
+    tauri::async_runtime::spawn_blocking(move || gallery::refresh_gallery(&app))
+        .await
+        .map_err(|err| err.to_string())?
 }
 
 #[tauri::command]
-pub fn gallery_copy(app: AppHandle, id: Uuid) -> Result<(), String> {
-    gallery::copy_record(&app, id)
+pub async fn gallery_copy(app: AppHandle, id: Uuid) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || gallery::copy_record(&app, id))
+        .await
+        .map_err(|err| err.to_string())?
 }
 
 #[tauri::command]
-pub fn gallery_save(app: AppHandle, ids: Vec<Uuid>) -> Result<BatchSaveResult, String> {
-    gallery::save_records(&app, &ids)
+pub async fn gallery_save(app: AppHandle, ids: Vec<Uuid>) -> Result<BatchSaveResult, String> {
+    tauri::async_runtime::spawn_blocking(move || gallery::save_records(&app, &ids))
+        .await
+        .map_err(|err| err.to_string())?
 }
 
 #[tauri::command]
-pub fn gallery_delete(app: AppHandle, ids: Vec<Uuid>) -> Result<Vec<HistoryRecord>, String> {
-    gallery::delete_records(&app, &ids)
+pub async fn gallery_delete(app: AppHandle, ids: Vec<Uuid>) -> Result<Vec<HistoryRecord>, String> {
+    tauri::async_runtime::spawn_blocking(move || gallery::delete_records(&app, &ids))
+        .await
+        .map_err(|err| err.to_string())?
 }
 
 #[tauri::command]
-pub fn gallery_pack_zip(app: AppHandle, ids: Vec<Uuid>) -> Result<PackZipResult, String> {
-    gallery::pack_records_to_zip(&app, &ids)
+pub async fn gallery_pack_zip(app: AppHandle, ids: Vec<Uuid>) -> Result<PackZipResult, String> {
+    tauri::async_runtime::spawn_blocking(move || gallery::pack_records_to_zip(&app, &ids))
+        .await
+        .map_err(|err| err.to_string())?
 }
 
 #[tauri::command]
-pub fn gallery_stitch_collage(app: AppHandle, ids: Vec<Uuid>) -> Result<HistoryRecord, String> {
-    gallery::stitch_records_to_collage(&app, &ids)
+pub async fn gallery_stitch_collage(
+    app: AppHandle,
+    ids: Vec<Uuid>,
+) -> Result<HistoryRecord, String> {
+    tauri::async_runtime::spawn_blocking(move || gallery::stitch_records_to_collage(&app, &ids))
+        .await
+        .map_err(|err| err.to_string())?
 }
 
 #[tauri::command]
-pub fn gallery_open_editor(app: AppHandle, ids: Vec<Uuid>) -> Result<(), String> {
-    gallery::open_editor_for_records(&app, &ids)
+pub async fn gallery_open_editor(app: AppHandle, ids: Vec<Uuid>) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || gallery::open_editor_for_records(&app, &ids))
+        .await
+        .map_err(|err| err.to_string())?
 }
 
 #[tauri::command]
-pub fn gallery_open_pin(app: AppHandle, id: Uuid) -> Result<(), String> {
-    gallery::open_pin_for_record(&app, id)
+pub async fn gallery_open_pin(app: AppHandle, id: Uuid) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || gallery::open_pin_for_record(&app, id))
+        .await
+        .map_err(|err| err.to_string())?
 }
 
 #[tauri::command]
-pub fn editor_export_copy(
+pub async fn editor_export_copy(
     app: AppHandle,
     frame_key: String,
     spec: ExportSpec,
 ) -> Result<EditorExportResult, String> {
-    editor::export_copy(&app, &frame_key, spec)
+    tauri::async_runtime::spawn_blocking(move || editor::export_copy(&app, &frame_key, spec))
+        .await
+        .map_err(|err| err.to_string())?
 }
 
 #[tauri::command]
-pub fn editor_export_save(
+pub async fn editor_export_save(
     app: AppHandle,
     frame_key: String,
     spec: ExportSpec,
 ) -> Result<EditorExportResult, String> {
-    editor::export_save(&app, &frame_key, spec)
+    tauri::async_runtime::spawn_blocking(move || editor::export_save(&app, &frame_key, spec))
+        .await
+        .map_err(|err| err.to_string())?
 }
 
 #[tauri::command]
-pub fn editor_export_pin(
+pub async fn editor_export_pin(
     app: AppHandle,
     frame_key: String,
     spec: ExportSpec,
 ) -> Result<EditorExportResult, String> {
-    editor::export_pin(&app, &frame_key, spec)
+    tauri::async_runtime::spawn_blocking(move || editor::export_pin(&app, &frame_key, spec))
+        .await
+        .map_err(|err| err.to_string())?
 }
 
 #[tauri::command]
@@ -382,8 +423,10 @@ pub fn get_input_hud_config(state: State<'_, AppState>) -> Option<InputHudConfig
 }
 
 #[tauri::command]
-pub fn stop_recording(app: AppHandle) -> Result<RecordingCompleteResult, String> {
-    record_flow::stop_recording(&app)
+pub async fn stop_recording(app: AppHandle) -> Result<RecordingCompleteResult, String> {
+    tauri::async_runtime::spawn_blocking(move || record_flow::stop_recording(&app))
+        .await
+        .map_err(|err| err.to_string())?
 }
 
 #[tauri::command]
