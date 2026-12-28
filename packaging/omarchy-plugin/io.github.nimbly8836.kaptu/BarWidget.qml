@@ -11,10 +11,10 @@ BarWidget {
   property bool popupOpen: false
   property bool kaptuInstalled: true
   property bool autoCheck: true
-  property bool copiedCmd: false
+  property bool copiedUrl: false
 
-  readonly property string releasesUrl: "https://github.com/Nimbly8836/kaptu/releases/latest"
-  readonly property string installCmd: "sudo pacman -U \"https://github.com/Nimbly8836/kaptu/releases/latest/download/kaptu-$(uname -m).pkg.tar.zst\""
+  readonly property string releaseTag: "v0.2.1"
+  readonly property string releaseUrl: "https://github.com/Nimbly8836/kaptu/releases/tag/v0.2.1"
 
   readonly property var allowedActions: [
     "capture",
@@ -50,17 +50,17 @@ BarWidget {
     }
   }
 
-  function copyInstallCmd() {
+  function copyReleaseUrl() {
     if (!copyProc.running) {
       copyProc.running = true
     }
-    root.copiedCmd = true
+    root.copiedUrl = true
   }
 
-  function openReleases() {
+  function openReleasePage() {
     root.popupOpen = false
-    if (!openReleasesProc.running) {
-      openReleasesProc.running = true
+    if (!openReleaseProc.running) {
+      openReleaseProc.running = true
     }
   }
 
@@ -72,7 +72,7 @@ BarWidget {
 
   onPopupOpenChanged: {
     if (popupOpen) {
-      root.copiedCmd = false
+      root.copiedUrl = false
       if (root.autoCheck) {
         root.checkInstalled()
       }
@@ -89,12 +89,12 @@ BarWidget {
 
   Process {
     id: copyProc
-    command: ["wl-copy", "--", root.installCmd]
+    command: ["wl-copy", "--", root.releaseUrl]
   }
 
   Process {
-    id: openReleasesProc
-    command: ["xdg-open", root.releasesUrl]
+    id: openReleaseProc
+    command: ["xdg-open", root.releaseUrl]
   }
 
   Translations {
@@ -272,7 +272,7 @@ BarWidget {
             anchors.verticalCenter: parent.verticalCenter
             textFormat: Text.PlainText
             wrapMode: Text.WordWrap
-            text: strings.t("missing.body")
+            text: strings.t("missing.body").arg(root.releaseTag)
             color: Qt.rgba(
               Commons.Color.popups.text.r,
               Commons.Color.popups.text.g,
@@ -287,7 +287,7 @@ BarWidget {
         Rectangle {
           x: Style.spacing.controlPaddingX
           width: parent.width - Style.spacing.controlPaddingX * 2
-          height: cmdText.implicitHeight + Style.space(12)
+          height: urlText.implicitHeight + Style.space(12)
           radius: Style.cornerRadius
           color: Qt.rgba(
             Commons.Color.popups.text.r,
@@ -304,7 +304,7 @@ BarWidget {
           )
 
           Text {
-            id: cmdText
+            id: urlText
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.leftMargin: Style.space(8)
@@ -312,7 +312,7 @@ BarWidget {
             anchors.verticalCenter: parent.verticalCenter
             textFormat: Text.PlainText
             wrapMode: Text.WrapAnywhere
-            text: root.installCmd
+            text: root.releaseUrl
             color: Qt.rgba(
               Commons.Color.popups.text.r,
               Commons.Color.popups.text.g,
@@ -331,9 +331,9 @@ BarWidget {
           selected: true
           foreground: Commons.Color.popups.text
           accent: Commons.Color.accent
-          iconText: root.copiedCmd ? "󰄬" : "󰆏"
-          text: root.copiedCmd ? strings.t("missing.copied") : strings.t("missing.copy")
-          onClicked: root.copyInstallCmd()
+          iconText: "󰏌"
+          text: strings.t("missing.openRelease").arg(root.releaseTag)
+          onClicked: root.openReleasePage()
         }
 
         PanelSeparator {
@@ -341,8 +341,8 @@ BarWidget {
         }
 
         PopupMenuRow {
-          text: "󰏌  " + strings.t("missing.releases")
-          onTriggered: root.openReleases()
+          text: (root.copiedUrl ? "󰄬  " : "󰆏  ") + (root.copiedUrl ? strings.t("missing.copiedUrl") : strings.t("missing.copyUrl"))
+          onTriggered: root.copyReleaseUrl()
         }
 
         PopupMenuRow {
