@@ -62,8 +62,8 @@
 
   const SHORTCUT_SLOTS: { key: ShortcutField; label: string; desc: string }[] = [
     { key: "capture_all_in_one", label: "All-in-One Capture", desc: "Area · Window · Screen · Scroll · Record" },
-    { key: "capture_ocr", label: "Extract Text (OCR)", desc: "Select region and copy text to clipboard" },
     { key: "open_history", label: "3×3 Capture Gallery", desc: "Toggle recent screenshots & collage/ZIP tools" },
+    { key: "capture_ocr", label: "Extract Text (OCR)", desc: "Select region and copy text to clipboard" },
     { key: "pin_clipboard", label: "Pin Clipboard", desc: "Float clipboard image on top of desktop" },
     { key: "capture_area", label: "Capture Area", desc: "Start directly in area selection mode" },
     { key: "capture_window", label: "Capture Window", desc: "Start directly in window auto-snap mode" },
@@ -74,15 +74,15 @@
 
   const DEFAULT_SHORTCUTS: ShortcutConfig = {
     enabled: true,
-    capture_all_in_one: "Ctrl+Shift+5",
+    capture_all_in_one: "Alt+Shift+S",
     capture_area: "",
     capture_window: "",
     capture_fullscreen: "",
     capture_scrolling: "",
     capture_record: "",
-    capture_ocr: "Ctrl+Shift+2",
-    open_history: "Ctrl+Shift+H",
-    pin_clipboard: "Ctrl+Shift+P",
+    capture_ocr: "",
+    open_history: "Alt+Shift+H",
+    pin_clipboard: "",
   };
 
   const CLI_COMMANDS: { cmd: string; desc: string }[] = [
@@ -100,26 +100,24 @@
 
   const MACOS_LINK_CMD = "sudo ln -sf /Applications/Kaptu.app/Contents/MacOS/kaptu /usr/local/bin/kaptu";
   const MACOS_SKHD_SNIPPET = `# Optional: ~/.skhdrc (or Raycast Script / macOS Shortcuts App)
-cmd + shift - 5 : /Applications/Kaptu.app/Contents/MacOS/kaptu capture
-cmd + shift - h : /Applications/Kaptu.app/Contents/MacOS/kaptu history`;
+alt + shift - s : /Applications/Kaptu.app/Contents/MacOS/kaptu capture
+alt + shift - h : /Applications/Kaptu.app/Contents/MacOS/kaptu history`;
 
   const HYPRLAND_SNIPPET = `-- ~/.config/hypr/bindings.lua
-o.bind("SUPER + ALT + 5", "Kaptu Capture", "kaptu capture")
-o.bind("SUPER + ALT + 2", "Kaptu OCR", "kaptu ocr")
-o.bind("SUPER + ALT + H", "Kaptu Gallery", "kaptu history")
-o.bind("SUPER + ALT + R", "Kaptu Record", "kaptu record")
-o.bind("SUPER + ALT + P", "Kaptu Pin", "kaptu pin")
+o.bind("ALT + SHIFT + S", "Kaptu Capture", "kaptu capture")
+o.bind("ALT + SHIFT + H", "Kaptu Gallery", "kaptu history")
 
--- Or replace an existing default key with o.rebind(...):
--- o.rebind("SUPER + SHIFT + S", "Kaptu Capture", "kaptu capture")
+-- Optional additional triggers (uncomment as needed):
+-- o.bind("ALT + SHIFT + O", "Kaptu OCR", "kaptu ocr")
+-- o.bind("ALT + SHIFT + R", "Kaptu Record", "kaptu record")
+-- o.bind("ALT + SHIFT + P", "Kaptu Pin", "kaptu pin")
 
 -- ~/.config/hypr/autostart.lua
 o.launch_on_start("kaptu daemon")`;
 
   const WINDOWS_AHK_SNIPPET = `; Optional: AutoHotkey v2 — External Triggers for Kaptu
-^+5::Run("kaptu.exe capture")
-^+h::Run("kaptu.exe history")
-^+3::Run("kaptu.exe fullscreen")`;
+!+s::Run("kaptu.exe capture")
+!+h::Run("kaptu.exe history")`;
 
   let activeTab = $state<"general" | "shortcuts">("general");
   let guideOs = $state<"macos" | "linux" | "windows">("linux");

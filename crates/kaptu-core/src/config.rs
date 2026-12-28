@@ -120,17 +120,17 @@ impl Default for ShortcutConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            // Conflict-free defaults on both macOS (avoids colliding with built-in ⌘⇧3/4/5)
-            // and Windows (avoids Win+Shift+S). Users can rebind any action in Settings.
-            capture_all_in_one: "Ctrl+Shift+5".to_string(),
+            // Conflict-free 3-OS defaults (left-hand single-handed capture + two-handed gallery;
+            // avoids macOS ⌘⇧3/4/5, Windows Win+Shift+S, Omarchy Super+Shift+S, Save As & Replace).
+            capture_all_in_one: "Alt+Shift+S".to_string(),
             capture_area: String::new(),
             capture_window: String::new(),
             capture_fullscreen: String::new(),
             capture_scrolling: String::new(),
             capture_record: String::new(),
-            capture_ocr: "Ctrl+Shift+2".to_string(),
-            open_history: "Ctrl+Shift+H".to_string(),
-            pin_clipboard: "Ctrl+Shift+P".to_string(),
+            capture_ocr: String::new(),
+            open_history: "Alt+Shift+H".to_string(),
+            pin_clipboard: String::new(),
         }
     }
 }

@@ -77,15 +77,15 @@ const FALLBACK_CONFIG: KaptuConfig = {
   },
   shortcuts: {
     enabled: true,
-    capture_all_in_one: "Ctrl+Shift+5",
+    capture_all_in_one: "Alt+Shift+S",
     capture_area: "",
     capture_window: "",
     capture_fullscreen: "",
     capture_scrolling: "",
     capture_record: "",
-    capture_ocr: "Ctrl+Shift+2",
-    open_history: "Ctrl+Shift+H",
-    pin_clipboard: "Ctrl+Shift+P",
+    capture_ocr: "",
+    open_history: "Alt+Shift+H",
+    pin_clipboard: "",
   },
 };
 

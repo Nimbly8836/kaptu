@@ -71,7 +71,7 @@ omarchy pkg add wl-screenrec   # 或 wf-recorder
 ### Windows
 
 1. 前往 [GitHub Releases](https://github.com/Nimbly8836/kaptu/releases/latest) 下载对应架构（`x64` 或 `arm64`）的 `.msi` / `.exe` 安装包并运行。
-2. 内置默认全局快捷键开箱即用（`Ctrl+Shift+5` 全功能截图、`Ctrl+Shift+2` OCR、`Ctrl+Shift+H` 3×3 画廊、`Ctrl+Shift+P` 贴图），可在 **Settings → Shortcuts & CLI** 随时录制自定义或暂停。
+2. 内置默认全局快捷键开箱即用（`Alt+Shift+S` 全功能截图、`Alt+Shift+H` 3×3 画廊），可在 **Settings → Shortcuts & CLI** 随时录制自定义、追加其他功能或暂停。
 3. OCR 直接调用系统内置 `Windows.Media.Ocr`（如需中文识别，可在 Windows「语言设置」中添加简体中文语言包）。
 
 ---
@@ -108,14 +108,13 @@ o.launch_on_start("kaptu daemon")
 在 `~/.config/hypr/bindings.lua` 中按需绑定快捷键（也可在 Kaptu 设置页 → `CLI & Shortcuts` 一键复制）：
 
 ```lua
-o.bind("SUPER + ALT + 5", "Kaptu Capture", "kaptu capture")
-o.bind("SUPER + ALT + 2", "Kaptu OCR", "kaptu ocr")
-o.bind("SUPER + ALT + H", "Kaptu Gallery", "kaptu history")
-o.bind("SUPER + ALT + R", "Kaptu Record", "kaptu record")
-o.bind("SUPER + ALT + P", "Kaptu Pin", "kaptu pin")
+o.bind("ALT + SHIFT + S", "Kaptu Capture", "kaptu capture")
+o.bind("ALT + SHIFT + H", "Kaptu Gallery", "kaptu history")
 
--- 如需覆盖 Omarchy 已有默认快捷键，请使用 o.rebind(...)：
--- o.rebind("SUPER + SHIFT + S", "Kaptu Capture", "kaptu capture")
+-- 其余功能按需取消注释：
+-- o.bind("ALT + SHIFT + O", "Kaptu OCR", "kaptu ocr")
+-- o.bind("ALT + SHIFT + R", "Kaptu Record", "kaptu record")
+-- o.bind("ALT + SHIFT + P", "Kaptu Pin", "kaptu pin")
 ```
 
 ### 截图选区快捷键
