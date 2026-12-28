@@ -236,8 +236,10 @@ pub fn quick_access_transient_state(
 }
 
 #[tauri::command]
-pub fn quick_access_cursor_inside(app: AppHandle) -> bool {
-    quick_access::is_cursor_inside_window(&app)
+pub async fn quick_access_cursor_inside(app: AppHandle) -> bool {
+    tauri::async_runtime::spawn_blocking(move || quick_access::is_cursor_inside_window(&app))
+        .await
+        .unwrap_or(true)
 }
 
 #[tauri::command]

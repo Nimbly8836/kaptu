@@ -52,6 +52,13 @@ pub trait WindowLocator: Send + Sync {
     fn cursor_position(&self) -> Option<LogicalPoint> {
         None
     }
+
+    /// Return the global logical rectangle of a named Wayland layer-shell surface
+    /// (e.g. `"kaptu-quick-access"` on Hyprland) when standard window position APIs
+    /// cannot report layer coordinates.
+    fn layer_surface_rect(&self, _namespace: &str) -> Option<NormalizedRect> {
+        None
+    }
 }
 
 /// Trait 3/5: Configure and control full-screen overlay and floating corner panels

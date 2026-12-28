@@ -20,12 +20,42 @@ struct HyprWorkspaceRef {
 struct HyprMonitor {
     id: i64,
     name: String,
+    #[serde(default)]
+    x: f64,
+    #[serde(default)]
+    y: f64,
+    #[serde(default)]
+    width: f64,
+    #[serde(default)]
+    height: f64,
+    #[serde(default)]
+    scale: f64,
     #[serde(rename = "activeWorkspace")]
     active_workspace: HyprWorkspaceRef,
     #[serde(rename = "specialWorkspace", default)]
     special_workspace: Option<HyprWorkspaceRef>,
     #[serde(default)]
     focused: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct HyprMonitorLayers {
+    #[serde(default)]
+    levels: HashMap<String, Vec<HyprLayerSurface>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct HyprLayerSurface {
+    #[serde(default)]
+    x: f64,
+    #[serde(default)]
+    y: f64,
+    #[serde(default)]
+    w: f64,
+    #[serde(default)]
+    h: f64,
+    #[serde(default)]
+    namespace: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -62,6 +92,62 @@ pub fn parse_hyprland_cursor_pos(json: &str) -> Option<LogicalPoint> {
     } else {
         None
     }
+}
+
+/// Resolve the global logical rectangle of a mapped Hyprland layer-shell surface by namespace
+/// from `j/monitors` + `j/layers` JSON payloads.
+pub fn parse_hyprland_layer_rect(
+    monitors_json: &str,
+    layers_json: &str,
+    namespace: &str,
+) -> Option<NormalizedRect> {
+    let monitors: Vec<HyprMonitor> = serde_json::from_str(monitors_json).unwrap_or_default();
+    let layers_by_monitor: HashMap<String, HyprMonitorLayers> =
+        serde_json::from_str(layers_json).ok()?;
+
+    let monitor_lookup: HashMap<&str, &HyprMonitor> =
+        monitors.iter().map(|m| (m.name.as_str(), m)).collect();
+
+    for (monitor_name, mon_layers) in &layers_by_monitor {
+        for surfaces in mon_layers.levels.values() {
+            for surface in surfaces {
+                if surface.namespace == namespace && surface.w > 1.0 && surface.h > 1.0 {
+                    let mut x = surface.x;
+                    let mut y = surface.y;
+                    if let Some(mon) = monitor_lookup.get(monitor_name.as_str()) {
+                        let scale = if mon.scale > 0.1 { mon.scale } else { 1.0 };
+                        let logical_w = if mon.width > 0.0 {
+                            mon.width / scale
+                        } else {
+                            f64::INFINITY
+                        };
+                        let logical_h = if mon.height > 0.0 {
+                            mon.height / scale
+                        } else {
+                            f64::INFINITY
+                        };
+                        // Hyprland `j/layers` may report monitor-local or already-global coords;
+                        // add monitor origin when the surface coordinates fall outside monitor's
+                        // global range.
+                        if mon.x != 0.0 && (x < mon.x || x >= mon.x + logical_w) {
+                            x += mon.x;
+                        }
+                        if mon.y != 0.0 && (y < mon.y || y >= mon.y + logical_h) {
+                            y += mon.y;
+                        }
+                    }
+                    return Some(NormalizedRect {
+                        x,
+                        y,
+                        width: surface.w,
+                        height: surface.h,
+                    });
+                }
+            }
+        }
+    }
+
+    None
 }
 
 /// Resolve the active Hyprland control socket path (`.socket.sock`).
@@ -212,6 +298,13 @@ impl WindowLocator for HyprlandWindowLocator {
         let raw = query_hyprland_socket(&socket, "j/cursorpos").ok()?;
         parse_hyprland_cursor_pos(&raw)
     }
+
+    fn layer_surface_rect(&self, namespace: &str) -> Option<NormalizedRect> {
+        let socket = resolve_hyprland_socket().ok()?;
+        let monitors_json = query_hyprland_socket(&socket, "j/monitors").unwrap_or_default();
+        let layers_json = query_hyprland_socket(&socket, "j/layers").ok()?;
+        parse_hyprland_layer_rect(&monitors_json, &layers_json, namespace)
+    }
 }
 
 #[cfg(test)]
@@ -340,6 +433,39 @@ mod tests {
             LogicalPoint {
                 x: 2140.0,
                 y: 512.0
+            }
+        );
+    }
+
+    #[test]
+    fn parses_hyprland_layer_rect_with_monitor_offset() {
+        let monitors = r#"[
+          {
+            "id": 0, "name": "DP-1", "x": 0, "y": 0, "width": 2400, "height": 1350, "scale": 1.0,
+            "activeWorkspace": { "id": 1 }, "focused": false
+          },
+          {
+            "id": 1, "name": "HDMI-A-1", "x": 2400, "y": 0, "width": 3840, "height": 2160, "scale": 2.0,
+            "activeWorkspace": { "id": 2 }, "focused": true
+          }
+        ]"#;
+        let layers = r#"{
+          "HDMI-A-1": {
+            "levels": {
+              "2": [
+                { "x": 36, "y": 876, "w": 240, "h": 152, "namespace": "kaptu-quick-access" }
+              ]
+            }
+          }
+        }"#;
+        let rect = parse_hyprland_layer_rect(monitors, layers, "kaptu-quick-access").unwrap();
+        assert_eq!(
+            rect,
+            NormalizedRect {
+                x: 2436.0,
+                y: 876.0,
+                width: 240.0,
+                height: 152.0,
             }
         );
     }

@@ -787,31 +787,78 @@ pub fn save_item(app: &AppHandle, id: Uuid) -> Result<String, String> {
 
 /// Return whether the OS pointer is currently inside the `quick-access` window bounds.
 ///
-/// Used as a lightweight hover-exit safety check ONLY while `hovered === true` on
-/// platforms (notably Windows WebView2) where fast exits from a non-focused frameless
-/// floating window can drop DOM `mouseleave` / `pointerleave` events.
-/// Returns `true` if global cursor coordinates cannot be queried (e.g. Wayland),
-/// deferring cleanly to DOM leave listeners.
+/// Used as a lightweight hover-exit safety check ONLY while `hovered === true` so dropped
+/// DOM `mouseleave` / `pointerleave` events on non-focused floating windows (WebKitGTK on
+/// Wayland `gtk-layer-shell`, Windows WebView2, macOS floating panels) NEVER leave hover
+/// action icons stuck visible after the pointer leaves.
 pub fn is_cursor_inside_window(app: &AppHandle) -> bool {
     let Some(window) = app.get_webview_window("quick-access") else {
         return false;
     };
-    let Ok(cursor) = app.cursor_position() else {
-        return true;
-    };
-    let Ok(pos) = window.outer_position() else {
-        return true;
-    };
-    let Ok(size) = window.outer_size() else {
-        return true;
-    };
+    let state = app.state::<AppState>();
 
-    let min_x = f64::from(pos.x);
-    let min_y = f64::from(pos.y);
-    let max_x = min_x + f64::from(size.width);
-    let max_y = min_y + f64::from(size.height);
+    // Path 1: Wayland/Hyprland layer-shell ground truth via Hyprland IPC (`j/layers` + `j/cursorpos`),
+    // bypassing `tao`'s hardcoded `(0, 0)` Wayland cursor stub and `(0, 0)` layer `outer_position`.
+    if let Some(layer_rect) = state
+        .services
+        .windows
+        .layer_surface_rect("kaptu-quick-access")
+        && let Some(cursor) = state.services.windows.cursor_position()
+    {
+        return cursor.x >= layer_rect.x
+            && cursor.x <= layer_rect.x + layer_rect.width
+            && cursor.y >= layer_rect.y
+            && cursor.y <= layer_rect.y + layer_rect.height;
+    }
 
-    cursor.x >= min_x && cursor.x <= max_x && cursor.y >= min_y && cursor.y <= max_y
+    // On non-Hyprland Wayland compositors, `tao::AppHandle::cursor_position()` returns a dummy
+    // `(0, 0)` inside `(0, 0)..(w, h)`; avoid treating that dummy point as real hit-testing.
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        return true;
+    }
+
+    // Path 2: macOS logical top-left coordinates via `CGEventGetLocation` (avoids `tao`'s Retina
+    // `CGDisplay::main().pixels_high() - NSEvent::mouseLocation().y` physical/logical mismatch).
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(cursor) = state.services.windows.cursor_position()
+            && let Ok(pos) = window.outer_position()
+            && let Ok(size) = window.outer_size()
+        {
+            let scale = window.scale_factor().unwrap_or(1.0).max(0.1);
+            let min_x = f64::from(pos.x) / scale;
+            let min_y = f64::from(pos.y) / scale;
+            let max_x = min_x + f64::from(size.width) / scale;
+            let max_y = min_y + f64::from(size.height) / scale;
+            return cursor.x >= min_x
+                && cursor.x <= max_x
+                && cursor.y >= min_y
+                && cursor.y <= max_y;
+        }
+        return true;
+    }
+
+    // Path 3: Windows & X11 physical screen coordinates.
+    #[cfg(not(target_os = "macos"))]
+    {
+        let Ok(cursor) = app.cursor_position() else {
+            return true;
+        };
+        let Ok(pos) = window.outer_position() else {
+            return true;
+        };
+        let Ok(size) = window.outer_size() else {
+            return true;
+        };
+
+        let min_x = f64::from(pos.x);
+        let min_y = f64::from(pos.y);
+        let max_x = min_x + f64::from(size.width);
+        let max_y = min_y + f64::from(size.height);
+
+        cursor.x >= min_x && cursor.x <= max_x && cursor.y >= min_y && cursor.y <= max_y
+    }
 }
 
 pub fn dismiss_item(app: &AppHandle, _id: Uuid) -> Result<(), String> {

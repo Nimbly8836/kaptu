@@ -48,8 +48,54 @@
   let lastWheelSwitchAt = 0;
   let wheelDeltaAccum = 0;
   let wheelResetTimer: ReturnType<typeof setTimeout> | null = null;
+  let hoverGuardTimer: ReturnType<typeof setInterval> | null = null;
+  let hoverGuardInFlight = false;
 
   const isTauri = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+  function stopHoverGuard() {
+    if (hoverGuardTimer) {
+      clearInterval(hoverGuardTimer);
+      hoverGuardTimer = null;
+    }
+    hoverGuardInFlight = false;
+  }
+
+  function ensureHoverGuard() {
+    if (hoverGuardTimer) return;
+    hoverGuardTimer = setInterval(async () => {
+      if (!hovered) {
+        stopHoverGuard();
+        return;
+      }
+      if (hoverGuardInFlight) return;
+      hoverGuardInFlight = true;
+      try {
+        const inside = await quickAccessCursorInside();
+        if (!inside) {
+          setHovered(false);
+          return;
+        }
+        if (mainEl && !mainEl.matches(":hover") && !isTauri()) {
+          setHovered(false);
+        }
+      } catch {
+        // Ignore transient IPC errors during window teardown
+      } finally {
+        hoverGuardInFlight = false;
+      }
+    }, 100);
+  }
+
+  function setHovered(next: boolean) {
+    if (next) {
+      if (!hovered) hovered = true;
+      ensureHoverGuard();
+    } else {
+      if (hovered) hovered = false;
+      stopHoverGuard();
+    }
+  }
 
   let currentItem = $derived(items[activeIndex] ?? items[0] ?? null);
   let canPrev = $derived(activeIndex > 0);
@@ -138,7 +184,7 @@
     if (nextTopId !== lastTopId) {
       // Fresh capture arrived — ensure hover controls start hidden even if WebKit
       // cached a stale hover state across window hide/show transitions.
-      hovered = false;
+      setHovered(false);
     }
     lastTopId = nextTopId;
     items = nextItems;
@@ -199,15 +245,18 @@
     let dismissInterval: ReturnType<typeof setInterval> | null = null;
 
     const onLeave = () => {
-      hovered = false;
+      setHovered(false);
     };
     const onMouseOut = (event: MouseEvent) => {
       // On Wayland / WebKitGTK / WebView2, fast pointer exits from a small frameless
       // floating window often skip inner `pointerleave` but deliver `mouseout`/`pointerout`
       // with `relatedTarget === null` or document `mouseleave`.
       if (!event.relatedTarget) {
-        hovered = false;
+        setHovered(false);
       }
+    };
+    const onPointerEnterWindow = () => {
+      setHovered(true);
     };
     window.addEventListener("keydown", handleKeyDown);
     window.addEventListener("blur", onLeave);
@@ -215,47 +264,8 @@
     window.addEventListener("pointerout", onMouseOut);
     document.addEventListener("mouseleave", onLeave);
     document.documentElement.addEventListener("mouseleave", onLeave);
-
-    // Lightweight hover-exit safety guard that ONLY runs while `hovered === true`
-    // (0 timers / 0 IPC at rest). On Windows WebView2 (especially non-focused floating
-    // windows over RDP/VMs), OS `WM_MOUSELEAVE` is frequently dropped on fast exits;
-    // querying real OS cursor bounds guarantees hover icons ALWAYS hide on exit.
-    let hoverGuardTimer: ReturnType<typeof setInterval> | null = null;
-    const stopHoverGuard = () => {
-      if (hoverGuardTimer) {
-        clearInterval(hoverGuardTimer);
-        hoverGuardTimer = null;
-      }
-    };
-    const ensureHoverGuard = () => {
-      if (hoverGuardTimer) return;
-      hoverGuardTimer = setInterval(async () => {
-        if (!hovered) {
-          stopHoverGuard();
-          return;
-        }
-        try {
-          const inside = await quickAccessCursorInside();
-          if (!inside) {
-            hovered = false;
-            stopHoverGuard();
-            return;
-          }
-          if (mainEl && !mainEl.matches(":hover") && !isTauri()) {
-            hovered = false;
-            stopHoverGuard();
-          }
-        } catch {
-          // Ignore transient IPC errors during window teardown
-        }
-      }, 140);
-    };
-    const onPointerEnterWindow = () => {
-      hovered = true;
-      ensureHoverGuard();
-    };
-    window.addEventListener("pointerenter", onPointerEnterWindow);
-    document.addEventListener("pointermove", onPointerEnterWindow);
+    document.addEventListener("pointermove", onPointerEnterWindow, true);
+    document.addEventListener("mousemove", onPointerEnterWindow, true);
 
     void (async () => {
       const [loadedItems, transient, cfg] = await Promise.all([
@@ -294,8 +304,8 @@
       window.removeEventListener("blur", onLeave);
       window.removeEventListener("mouseout", onMouseOut);
       window.removeEventListener("pointerout", onMouseOut);
-      window.removeEventListener("pointerenter", onPointerEnterWindow);
-      document.removeEventListener("pointermove", onPointerEnterWindow);
+      document.removeEventListener("pointermove", onPointerEnterWindow, true);
+      document.removeEventListener("mousemove", onPointerEnterWindow, true);
       document.removeEventListener("mouseleave", onLeave);
       document.documentElement.removeEventListener("mouseleave", onLeave);
       stopHoverGuard();
@@ -310,11 +320,12 @@
 
 <main
   bind:this={mainEl}
-  onpointerenter={() => (hovered = true)}
-  onpointermove={() => {
-    if (!hovered) hovered = true;
-  }}
-  onpointerleave={() => (hovered = false)}
+  onpointerenter={() => setHovered(true)}
+  onpointermove={() => setHovered(true)}
+  onmouseenter={() => setHovered(true)}
+  onmousemove={() => setHovered(true)}
+  onpointerleave={() => setHovered(false)}
+  onmouseleave={() => setHovered(false)}
   class="flex h-full w-full flex-col justify-center gap-1.5 p-1"
 >
   <!-- Selection-Following Self-Timer Countdown Pill (hides preview card while counting down) -->
