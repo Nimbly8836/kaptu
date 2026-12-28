@@ -254,7 +254,7 @@ try_install_prebuilt() {
   fi
 
   if curl -fsSL --connect-timeout 8 --max-time 20 -o "$sha_path" "$sha_url" 2>/dev/null; then
-    expected_sha="$(awk '{print $1}' "$sha_path" | tr -d '\r\n')"
+    expected_sha="$(awk 'NR==1 {print $1; exit}' "$sha_path" | tr -d '\r\n')"
     actual_sha="$(sha256sum "$pkg_path" | awk '{print $1}')"
     if [[ -n "$expected_sha" && "$expected_sha" != "$actual_sha" ]]; then
       rm -rf "$tmp_dir"
