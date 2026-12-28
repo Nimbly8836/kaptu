@@ -118,6 +118,42 @@ pub fn configure_frameless_closable_window(window: &WebviewWindow) {
     });
 }
 
+/// Create and show a frameless, always-on-top, floating `Kaptu Pin` window.
+///
+/// Synchronously prepares OS window-manager float+pin rules BEFORE building/showing the
+/// window (avoiding race conditions and stale post-reload rule caches on Hyprland), and
+/// triggers post-map verification so Pin windows NEVER open tiled.
+pub fn create_and_show_pin_window(
+    app: &tauri::AppHandle,
+    label: &str,
+    frame_key: &str,
+    win_w: f64,
+    win_h: f64,
+) -> Result<(), String> {
+    use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
+
+    let state = app.state::<crate::commands::AppState>();
+    let _ = state.services.overlay.prepare_floating_pin(win_w, win_h);
+
+    let url = format!("index.html?view=pin&frame={frame_key}");
+    let win = WebviewWindowBuilder::new(app, label, WebviewUrl::App(url.into()))
+        .title("Kaptu Pin")
+        .inner_size(win_w, win_h)
+        .always_on_top(true)
+        .decorations(false)
+        .transparent(true)
+        .shadow(false)
+        .skip_taskbar(true)
+        .accept_first_mouse(true)
+        .visible(false)
+        .build()
+        .map_err(|err| err.to_string())?;
+    configure_frameless_closable_window(&win);
+    let _ = win.show();
+    let _ = state.services.overlay.ensure_floating_pin(win_w, win_h);
+    Ok(())
+}
+
 /// Assemble the OS-specific 5-trait backend bundle.
 ///
 /// This is the sole OS branching point inside the Tauri host.

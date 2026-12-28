@@ -919,20 +919,6 @@ pub fn open_pin_for_item(app: &AppHandle, id: Uuid) -> Result<(), String> {
     let win_w = ((item.width as f64) * scale).clamp(180.0, 720.0);
     let win_h = ((item.height as f64) * scale).clamp(120.0, 540.0);
 
-    let url = format!("index.html?view=pin&frame={}", item.frame_key);
-    let win = WebviewWindowBuilder::new(app, &label, WebviewUrl::App(url.into()))
-        .title("Kaptu Pin")
-        .inner_size(win_w, win_h)
-        .always_on_top(true)
-        .decorations(false)
-        .transparent(true)
-        .shadow(false)
-        .skip_taskbar(true)
-        .accept_first_mouse(true)
-        .visible(false)
-        .build()
-        .map_err(|err| err.to_string())?;
-    crate::platform::configure_frameless_closable_window(&win);
-    let _ = win.show();
+    crate::platform::create_and_show_pin_window(app, &label, &item.frame_key, win_w, win_h)?;
     Ok(())
 }

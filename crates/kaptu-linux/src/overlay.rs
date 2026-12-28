@@ -112,33 +112,25 @@ impl LayerShellOverlaySurface {
         Some(resp)
     }
 
-    /// Register a runtime Hyprland floating+centered window rule over IPC so windows like
-    /// `Kaptu Gallery` float centered over tiled workspaces WITHOUT disturbing the tiling layout
-    /// while remaining full Hyprland clients (supporting native `Super+F` fullscreen, `Super+W`
-    /// close, move, and resize).
+    /// Register an idempotent named Hyprland floating+centered window rule over IPC so windows
+    /// like `Kaptu Gallery` float centered over tiled workspaces WITHOUT disturbing the tiling
+    /// layout while remaining full Hyprland clients (supporting native `Super+F` fullscreen,
+    /// `Super+W` close, move, and resize).
+    ///
+    /// Uses a named `hl.window_rule` (`name = "kaptu-gallery"`) on every open (no stale process
+    /// cache) so rules survive `hyprctl reload` and Omarchy theme reloads seamlessly.
     fn register_hyprland_floating_centered(title: &str, width: i32, height: i32) -> bool {
-        static REGISTERED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
-        let key = format!("{title}:{width}x{height}");
-        let set = REGISTERED.get_or_init(|| Mutex::new(HashSet::new()));
-        if set.lock().is_ok_and(|g| g.contains(&key)) {
-            return true;
-        }
-
-        // Hyprland 0.57+ Lua runtime eval (`hl.window_rule`)
+        // Hyprland 0.57+ Lua runtime eval (`hl.window_rule` with stable `name` for idempotent upsert)
         let lua_cmd = format!(
-            "eval hl.window_rule({{ match = {{ title = \"^{title}$\" }}, float = true, center = true, size = {{ {width}, {height} }}, border_size = 0 }})"
+            "eval hl.window_rule({{ name = \"kaptu-gallery\", match = {{ title = \"^{title}$\" }}, float = true, center = true, size = {{ {width}, {height} }}, border_size = 0, [\"hyprbars:no_bar\"] = true }})"
         );
         if Self::try_hyprland_ipc(&lua_cmd)
             .is_some_and(|resp| resp.trim().eq_ignore_ascii_case("ok"))
         {
-            // Best-effort opt-out of Omarchy's `hyprbars` floating titlebar plugin so self-framed
-            // Kaptu windows never show duplicate titlebars or close buttons.
-            let _ = Self::try_hyprland_ipc(&format!(
-                "eval hl.window_rule({{ match = {{ title = \"^{title}$\" }}, [\"hyprbars:no_bar\"] = true }})"
-            ));
-            if let Ok(mut g) = set.lock() {
-                g.insert(key);
-            }
+            // Keep Omarchy's floating-workspace tracker aware of self-sized Kaptu windows.
+            let _ = Self::try_hyprland_ipc(
+                "eval if o and o.floating_apps and o.floating_apps.title then local exists=false; for _,v in ipairs(o.floating_apps.title) do if v==\"^Kaptu Gallery$\" then exists=true break end end; if not exists then table.insert(o.floating_apps.title, \"^Kaptu Gallery$\"); if o.floating_apps_changed then o.floating_apps_changed() end end end",
+            );
             tracing::info!(
                 title,
                 width,
@@ -149,6 +141,12 @@ impl LayerShellOverlaySurface {
         }
 
         // Legacy Hyprland (< 0.57) `keyword windowrulev2` fallback
+        static LEGACY_REGISTERED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+        let key = format!("{title}:{width}x{height}");
+        let set = LEGACY_REGISTERED.get_or_init(|| Mutex::new(HashSet::new()));
+        if set.lock().is_ok_and(|g| g.contains(&key)) {
+            return true;
+        }
         let r1 = Self::try_hyprland_ipc(&format!("keyword windowrulev2 float,title:^{title}$"));
         let r2 = Self::try_hyprland_ipc(&format!("keyword windowrulev2 center,title:^{title}$"));
         let r3 = Self::try_hyprland_ipc(&format!(
@@ -177,38 +175,54 @@ impl LayerShellOverlaySurface {
         false
     }
 
-    /// Register a runtime Hyprland `float + pin` rule so `Kaptu Pin` windows always open
-    /// floating above tiled workspaces and stay pinned across workspace switches.
-    fn register_hyprland_floating_pin(title: &str) -> bool {
-        static REGISTERED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
-        let set = REGISTERED.get_or_init(|| Mutex::new(HashSet::new()));
-        if set.lock().is_ok_and(|g| g.contains(title)) {
-            return true;
-        }
+    /// Register an idempotent named Hyprland `float + pin` rule so `Kaptu Pin` windows always
+    /// open floating above tiled workspaces, stay pinned across workspace switches, and keep
+    /// their exact pinned dimensions.
+    ///
+    /// Called synchronously BEFORE creating/showing every Pin window (no stale cache) so rules
+    /// survive Hyprland reloads and Omarchy theme switches cleanly.
+    fn register_hyprland_floating_pin(
+        title: &str,
+        width: Option<i32>,
+        height: Option<i32>,
+    ) -> bool {
+        let size_clause = match (width, height) {
+            (Some(w), Some(h)) if w > 0 && h > 0 => format!(", size = {{ {w}, {h} }}"),
+            _ => String::new(),
+        };
 
-        // Hyprland 0.57+ Lua runtime eval (`hl.window_rule`)
+        // Hyprland 0.57+ Lua runtime eval (`hl.window_rule` with stable `name` for idempotent upsert)
         let lua_cmd = format!(
-            "eval hl.window_rule({{ match = {{ title = \"^{title}$\" }}, float = true, pin = true, border_size = 0 }})"
+            "eval hl.window_rule({{ name = \"kaptu-pin\", match = {{ title = \"^{title}$\" }}, float = true, pin = true{size_clause}, border_size = 0, [\"hyprbars:no_bar\"] = true }})"
         );
         if Self::try_hyprland_ipc(&lua_cmd)
             .is_some_and(|resp| resp.trim().eq_ignore_ascii_case("ok"))
         {
-            // Opt out of Omarchy's `hyprbars` floating titlebar plugin for both `Kaptu Pin`
-            // and all self-framed `kaptu` windows (Gallery, Editor, Settings).
+            // Also register initial_title match & self-framed opt-out for all Kaptu windows.
             let _ = Self::try_hyprland_ipc(&format!(
-                "eval hl.window_rule({{ match = {{ title = \"^{title}$\" }}, [\"hyprbars:no_bar\"] = true }})"
+                "eval hl.window_rule({{ name = \"kaptu-pin-init\", match = {{ initial_title = \"^{title}$\" }}, float = true, pin = true{size_clause}, border_size = 0, [\"hyprbars:no_bar\"] = true }})"
             ));
             let _ = Self::try_hyprland_ipc(
-                "eval hl.window_rule({ match = { class = \"^kaptu$\" }, [\"hyprbars:no_bar\"] = true })",
+                "eval hl.window_rule({ name = \"kaptu-no-bar\", match = { class = \"^kaptu$\" }, [\"hyprbars:no_bar\"] = true })",
             );
-            if let Ok(mut g) = set.lock() {
-                g.insert(title.to_string());
-            }
-            tracing::info!(title, "registered Hyprland Lua float+pin+frameless rule");
+            let _ = Self::try_hyprland_ipc(&format!(
+                "eval if o and o.floating_apps and o.floating_apps.title then local exists=false; for _,v in ipairs(o.floating_apps.title) do if v==\"^{title}$\" then exists=true break end end; if not exists then table.insert(o.floating_apps.title, \"^{title}$\") ; if o.floating_apps_changed then o.floating_apps_changed() end end end"
+            ));
+            tracing::info!(
+                title,
+                ?width,
+                ?height,
+                "registered Hyprland Lua float+pin+frameless rule"
+            );
             return true;
         }
 
         // Legacy Hyprland (< 0.57) `keyword windowrulev2` fallback
+        static LEGACY_PIN_REGISTERED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+        let set = LEGACY_PIN_REGISTERED.get_or_init(|| Mutex::new(HashSet::new()));
+        if set.lock().is_ok_and(|g| g.contains(title)) {
+            return true;
+        }
         let r1 = Self::try_hyprland_ipc(&format!("keyword windowrulev2 float,title:^{title}$"));
         let r2 = Self::try_hyprland_ipc(&format!("keyword windowrulev2 pin,title:^{title}$"));
         let _ = Self::try_hyprland_ipc(&format!("keyword windowrulev2 noborder,title:^{title}$"));
@@ -226,6 +240,56 @@ impl LayerShellOverlaySurface {
         }
 
         false
+    }
+
+    /// Post-map safeguard: inspect live Hyprland clients and explicitly float + pin + size
+    /// any `Kaptu Pin` client that mapped tiled (e.g. due to delayed title commit).
+    fn enforce_hyprland_pin_clients(title: &str, width: i32, height: i32) {
+        #[derive(serde::Deserialize)]
+        struct PinClient {
+            address: String,
+            #[serde(default)]
+            title: String,
+            #[serde(rename = "initialTitle", default)]
+            initial_title: String,
+            #[serde(default)]
+            floating: bool,
+            #[serde(default)]
+            pinned: bool,
+        }
+
+        let Some(raw) = Self::try_hyprland_ipc("j/clients") else {
+            return;
+        };
+        let Ok(clients) = serde_json::from_str::<Vec<PinClient>>(&raw) else {
+            return;
+        };
+        for client in clients {
+            if client.title != title && client.initial_title != title {
+                continue;
+            }
+            if !client.floating {
+                let _ = Self::try_hyprland_ipc(&format!(
+                    "dispatch setfloating address:{}",
+                    client.address
+                ));
+                if width > 0 && height > 0 {
+                    let _ = Self::try_hyprland_ipc(&format!(
+                        "dispatch resizewindowpixel exact {width} {height},address:{}",
+                        client.address
+                    ));
+                }
+                tracing::info!(
+                    address = %client.address,
+                    width,
+                    height,
+                    "enforced floating state on Kaptu Pin window via Hyprland dispatch"
+                );
+            }
+            if !client.pinned {
+                let _ = Self::try_hyprland_ipc(&format!("dispatch pin address:{}", client.address));
+            }
+        }
     }
 
     fn window_ptr(handle: &OverlayHandle) -> Result<*mut std::ffi::c_void> {
@@ -299,7 +363,7 @@ impl OverlaySurface for LayerShellOverlaySurface {
 
         tracing::info!(window = %handle.window_label, "configured gtk-layer-shell Overlay surface");
         // Pre-register Hyprland runtime float+pin rule for `Kaptu Pin` windows at daemon boot.
-        let _ = Self::register_hyprland_floating_pin("Kaptu Pin");
+        let _ = Self::register_hyprland_floating_pin("Kaptu Pin", None, None);
         Ok(())
     }
 
@@ -559,8 +623,27 @@ impl OverlaySurface for LayerShellOverlaySurface {
 
     fn configure_frameless_closable(&self, handle: &OverlayHandle) -> Result<()> {
         if handle.window_label.starts_with("pin-") {
-            let _ = Self::register_hyprland_floating_pin("Kaptu Pin");
+            let _ = Self::register_hyprland_floating_pin("Kaptu Pin", None, None);
         }
+        Ok(())
+    }
+
+    fn prepare_floating_pin(&self, width: f64, height: f64) -> Result<()> {
+        let w = width.round().max(120.0) as i32;
+        let h = height.round().max(80.0) as i32;
+        let _ = Self::register_hyprland_floating_pin("Kaptu Pin", Some(w), Some(h));
+        Ok(())
+    }
+
+    fn ensure_floating_pin(&self, width: f64, height: f64) -> Result<()> {
+        let w = width.round().max(120.0) as i32;
+        let h = height.round().max(80.0) as i32;
+        std::thread::spawn(move || {
+            for delay_ms in [45u64, 150u64] {
+                std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+                Self::enforce_hyprland_pin_clients("Kaptu Pin", w, h);
+            }
+        });
         Ok(())
     }
 }

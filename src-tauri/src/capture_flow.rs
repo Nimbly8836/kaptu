@@ -1107,22 +1107,7 @@ pub fn handle_action(app: &AppHandle, action: Action) -> Result<ActionDispatchRe
             let scale = (520.0 / (w.max(1) as f64)).min(1.0);
             let win_w = ((w as f64) * scale).clamp(180.0, 760.0);
             let win_h = ((h as f64) * scale).clamp(120.0, 560.0);
-            let url = format!("index.html?view=pin&frame={frame_key}");
-            let win =
-                tauri::WebviewWindowBuilder::new(app, &label, tauri::WebviewUrl::App(url.into()))
-                    .title("Kaptu Pin")
-                    .inner_size(win_w, win_h)
-                    .always_on_top(true)
-                    .decorations(false)
-                    .transparent(true)
-                    .shadow(false)
-                    .skip_taskbar(true)
-                    .accept_first_mouse(true)
-                    .visible(false)
-                    .build()
-                    .map_err(|err| err.to_string())?;
-            crate::platform::configure_frameless_closable_window(&win);
-            let _ = win.show();
+            crate::platform::create_and_show_pin_window(app, &label, &frame_key, win_w, win_h)?;
             Ok(ActionDispatchResponse {
                 accepted: true,
                 action,

@@ -3,13 +3,12 @@ use std::fs;
 use kaptu_core::render::export_png_bytes;
 use kaptu_core::{CaptureMode, ExportFormat, ExportSpec};
 use serde::Serialize;
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager};
 use tracing::info;
 use uuid::Uuid;
 
 use crate::commands::AppState;
 use crate::gallery;
-use crate::platform::configure_frameless_closable_window;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct EditorExportResult {
@@ -129,21 +128,7 @@ pub fn export_pin(
     let win_w = ((w as f64) * scale).clamp(180.0, 760.0);
     let win_h = ((h as f64) * scale).clamp(120.0, 560.0);
 
-    let url = format!("index.html?view=pin&frame={pin_frame_key}");
-    let win = WebviewWindowBuilder::new(app, &label, WebviewUrl::App(url.into()))
-        .title("Kaptu Pin")
-        .inner_size(win_w, win_h)
-        .always_on_top(true)
-        .decorations(false)
-        .transparent(true)
-        .shadow(false)
-        .skip_taskbar(true)
-        .accept_first_mouse(true)
-        .visible(false)
-        .build()
-        .map_err(|err| err.to_string())?;
-    configure_frameless_closable_window(&win);
-    let _ = win.show();
+    crate::platform::create_and_show_pin_window(app, &label, &pin_frame_key, win_w, win_h)?;
 
     info!(frame_key, w, h, "pinned annotated capture");
     Ok(EditorExportResult {

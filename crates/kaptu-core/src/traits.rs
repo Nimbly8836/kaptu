@@ -132,6 +132,18 @@ pub trait OverlaySurface: Send + Sync {
     fn configure_frameless_closable(&self, _handle: &OverlayHandle) -> Result<()> {
         Ok(())
     }
+
+    /// Synchronously prepare OS window-manager rules (e.g. Hyprland `float + pin`)
+    /// immediately BEFORE creating/showing a `Kaptu Pin` window so it floats from frame 0.
+    fn prepare_floating_pin(&self, _width: f64, _height: f64) -> Result<()> {
+        Ok(())
+    }
+
+    /// Post-show verification that any newly mapped `Kaptu Pin` window is floating & pinned
+    /// (recovers gracefully if a tiling WM ignored initial map rules).
+    fn ensure_floating_pin(&self, _width: f64, _height: f64) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// Trait 4/5: Read and write PNG image bytes and UTF-8 text via the native clipboard.
