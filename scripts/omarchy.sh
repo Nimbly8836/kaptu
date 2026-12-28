@@ -189,9 +189,8 @@ check_build_tools() {
 
 try_install_prebuilt() {
   local strict="${1:-0}"
-  local arch pkg_url
+  local arch latest_url tag ver pkg_name pkg_url sha_url tmp_dir pkg_path sha_path expected_sha actual_sha installed_ver
   arch="$(uname -m)"
-  pkg_url="${RELEASE_BASE_URL}/kaptu-${arch}.pkg.tar.zst"
 
   if ! command -v curl >/dev/null 2>&1; then
     if [[ "$strict" -eq 1 ]]; then
@@ -201,7 +200,33 @@ try_install_prebuilt() {
     return 1
   fi
 
-  info "Checking prebuilt Arch package for ${arch}..."
+  info "Checking latest prebuilt Arch package for ${arch}..."
+  latest_url="$(curl -fsSLI -o /dev/null -w '%{url_effective}' --connect-timeout 8 --max-time 20 "https://github.com/Nimbly8836/kaptu/releases/latest" 2>/dev/null || true)"
+  tag="${latest_url##*/}"
+  ver="${tag#v}"
+
+  if [[ -n "$ver" && "$ver" != "latest" && "$tag" == v* ]]; then
+    pkg_name="kaptu-${ver}-1-${arch}.pkg.tar.zst"
+    pkg_url="https://github.com/Nimbly8836/kaptu/releases/download/${tag}/${pkg_name}"
+    sha_url="https://github.com/Nimbly8836/kaptu/releases/download/${tag}/kaptu-${arch}.pkg.tar.zst.sha256"
+
+    installed_ver="$(pacman -Q kaptu 2>/dev/null | awk '{print $2}' || true)"
+    if [[ "$ACTION" == "upgrade" && "$installed_ver" == "${ver}-1" ]]; then
+      ok "Kaptu is already up to date (${installed_ver})."
+      return 0
+    fi
+
+    if ! curl -fsIL --connect-timeout 8 --max-time 20 "$pkg_url" >/dev/null 2>&1; then
+      pkg_name="kaptu-${arch}.pkg.tar.zst"
+      pkg_url="${RELEASE_BASE_URL}/${pkg_name}"
+      sha_url="${RELEASE_BASE_URL}/kaptu-${arch}.pkg.tar.zst.sha256"
+    fi
+  else
+    pkg_name="kaptu-${arch}.pkg.tar.zst"
+    pkg_url="${RELEASE_BASE_URL}/${pkg_name}"
+    sha_url="${RELEASE_BASE_URL}/kaptu-${arch}.pkg.tar.zst.sha256"
+  fi
+
   if ! curl -fsIL --connect-timeout 8 --max-time 20 "$pkg_url" >/dev/null 2>&1; then
     if [[ "$strict" -eq 1 ]]; then
       error "No prebuilt package found at: $pkg_url"
@@ -213,8 +238,38 @@ try_install_prebuilt() {
   fi
 
   ensure_runtime_deps
-  info "Installing prebuilt package via pacman: $pkg_url"
-  sudo pacman -U --noconfirm "$pkg_url"
+
+  # Download locally into a fresh temp directory instead of passing the remote URL directly
+  # to `pacman -U`: avoids stale `/var/cache/pacman/pkg/kaptu-<arch>.pkg.tar.zst` collisions
+  # and eliminates spurious `.pkg.tar.zst.sig` 404 errors from GitHub Releases.
+  tmp_dir="$(mktemp -d)"
+  pkg_path="${tmp_dir}/${pkg_name}"
+  sha_path="${tmp_dir}/package.sha256"
+
+  info "Downloading ${pkg_name}..."
+  if ! curl -fSL --connect-timeout 10 --max-time 180 -o "$pkg_path" "$pkg_url"; then
+    rm -rf "$tmp_dir"
+    error "Failed to download ${pkg_url}"
+    return 1
+  fi
+
+  if curl -fsSL --connect-timeout 8 --max-time 20 -o "$sha_path" "$sha_url" 2>/dev/null; then
+    expected_sha="$(awk '{print $1}' "$sha_path" | tr -d '\r\n')"
+    actual_sha="$(sha256sum "$pkg_path" | awk '{print $1}')"
+    if [[ -n "$expected_sha" && "$expected_sha" != "$actual_sha" ]]; then
+      rm -rf "$tmp_dir"
+      error "SHA-256 checksum mismatch for ${pkg_name} (expected ${expected_sha}, got ${actual_sha})."
+      exit 1
+    fi
+    ok "Verified SHA-256 checksum for ${pkg_name}."
+  fi
+
+  info "Installing ${pkg_name} via pacman..."
+  if ! sudo pacman -U --noconfirm "$pkg_path"; then
+    rm -rf "$tmp_dir"
+    return 1
+  fi
+  rm -rf "$tmp_dir"
   return 0
 }
 
@@ -430,7 +485,18 @@ stop_daemon() {
     systemctl --user stop kaptu-daemon.service >/dev/null 2>&1 || true
     systemctl --user reset-failed kaptu-daemon.service >/dev/null 2>&1 || true
   fi
-  pkill -x kaptu >/dev/null 2>&1 || true
+  # Stop stray kaptu daemon/GUI processes without killing an active `kaptu update` parent process.
+  local pid cmdline
+  for pid in $(pgrep -x kaptu 2>/dev/null || true); do
+    if [[ "$pid" == "$$" || "$pid" == "$PPID" ]]; then
+      continue
+    fi
+    cmdline="$(tr '\0' ' ' < "/proc/${pid}/cmdline" 2>/dev/null || true)"
+    if [[ "$cmdline" == *" update"* || "$cmdline" == *" upgrade"* ]]; then
+      continue
+    fi
+    kill "$pid" >/dev/null 2>&1 || true
+  done
   rm -f "${XDG_RUNTIME_DIR:-/tmp}/kaptu.sock"
 }
 
@@ -506,7 +572,9 @@ do_install_or_upgrade() {
   start_daemon
 
   echo
-  ok "Kaptu ${ACTION} complete!"
+  local active_pkg
+  active_pkg="$(pacman -Q kaptu 2>/dev/null || true)"
+  ok "Kaptu ${ACTION} complete!${active_pkg:+ (${active_pkg})}"
   echo "  • Run capture:   kaptu capture  (or left-click the camera icon in the top bar)"
   echo "  • Right-click:   Open full Kaptu menu (Capture / Scroll / Record / OCR / Gallery / Pin)"
   echo "  • Optional OCR:  omarchy pkg add tesseract tesseract-data-eng tesseract-data-chi_sim"
