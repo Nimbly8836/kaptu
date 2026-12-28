@@ -184,8 +184,118 @@
 
   const engine = new AnnotationCanvasEngine();
 
+  const isRedactionKind = (kind: AnnotationItem["kind"] | AnnotationTool): boolean =>
+    kind === "redact" || kind === "pixelate" || kind === "blur";
+
+  const TOOL_TITLES: Record<AnnotationTool, string> = {
+    select: "Select",
+    arrow: "Arrow",
+    line: "Line",
+    rectangle: "Rectangle",
+    ellipse: "Ellipse",
+    counter: "Step Counter",
+    text: "Text",
+    highlighter: "Highlighter",
+    freehand: "Freehand Pen",
+    redact: "Solid Redact",
+    pixelate: "Secure Mosaic",
+    blur: "Secure Frosted",
+    crop: "Crop",
+  };
+
   let activeFrameKey = $derived(docs[activeIndex]?.frameKey ?? null);
   let selectedItem = $derived(scene.items.find((it) => it.id === selectedId) ?? null);
+  let inspectorTarget = $derived<AnnotationTool>(selectedItem ? selectedItem.kind : tool);
+  let inspectorColor = $derived(inspectorTarget === "redact" ? redactColor : activeColor);
+  let showColorControl = $derived(
+    inspectorTarget === "arrow" ||
+      inspectorTarget === "line" ||
+      inspectorTarget === "rectangle" ||
+      inspectorTarget === "ellipse" ||
+      inspectorTarget === "counter" ||
+      inspectorTarget === "text" ||
+      inspectorTarget === "highlighter" ||
+      inspectorTarget === "freehand" ||
+      inspectorTarget === "redact",
+  );
+  let showStrokeControl = $derived(
+    inspectorTarget === "arrow" ||
+      inspectorTarget === "line" ||
+      inspectorTarget === "rectangle" ||
+      inspectorTarget === "ellipse" ||
+      inspectorTarget === "highlighter" ||
+      inspectorTarget === "freehand",
+  );
+  let showCornerRadiusControl = $derived(inspectorTarget === "rectangle");
+  let showTextControls = $derived(inspectorTarget === "text");
+  let showCounterControl = $derived(inspectorTarget === "counter");
+  let showRedactionControls = $derived(isRedactionKind(inspectorTarget));
+
+  /**
+   * Resolve whether a pointer position should directly move/resize an existing annotation
+   * instead of creating a duplicate one on top.
+   */
+  function findDirectEditHit(pt: LogicalPoint): { item: AnnotationItem; handle: ItemHandle } | null {
+    if (tool === "crop" || tool === "freehand" || tool === "highlighter") {
+      return null;
+    }
+    const tol = 12 / Math.max(0.3, zoom);
+
+    if (tool === "select") {
+      for (let i = scene.items.length - 1; i >= 0; i--) {
+        const item = scene.items[i];
+        const handle = hitTestItemHandle(item, pt, tol);
+        if (handle) return { item, handle };
+      }
+      return null;
+    }
+
+    // Always allow grabbing resize/endpoint handles of the currently selected item;
+    // also allow moving it directly when the active tool matches its family.
+    if (selectedItem) {
+      const handle = hitTestItemHandle(selectedItem, pt, tol);
+      if (handle) {
+        const sameFamily =
+          selectedItem.kind === tool ||
+          (isRedactionKind(tool) && isRedactionKind(selectedItem.kind));
+        if (handle !== "move" || sameFamily) {
+          return { item: selectedItem, handle };
+        }
+      }
+    }
+
+    // For privacy redaction blocks (mosaic / frosted / solid), text boxes, and step counters,
+    // hovering or clicking inside ANY existing one moves/resizes it instead of stacking duplicates.
+    if (isRedactionKind(tool) || tool === "text" || tool === "counter") {
+      for (let i = scene.items.length - 1; i >= 0; i--) {
+        const item = scene.items[i];
+        const matchesFamily = isRedactionKind(tool)
+          ? isRedactionKind(item.kind)
+          : item.kind === tool;
+        if (!matchesFamily) continue;
+        const handle = hitTestItemHandle(item, pt, tol);
+        if (handle) return { item, handle };
+      }
+    }
+
+    return null;
+  }
+
+  function selectTool(nextTool: AnnotationTool) {
+    tool = nextTool;
+    hoverCanvasCursor = null;
+    // Clear incompatible selection when switching tools so the inspector immediately
+    // reflects the newly picked tool instead of showing the previous item's settings.
+    if (
+      selectedItem &&
+      nextTool !== "select" &&
+      selectedItem.kind !== nextTool &&
+      !(isRedactionKind(nextTool) && isRedactionKind(selectedItem.kind))
+    ) {
+      selectedId = null;
+      redraw();
+    }
+  }
 
   function showToast(msg: string) {
     statusToast = msg;
@@ -546,6 +656,14 @@
     );
   }
 
+  function applyRectCornerRadiusToSelected(radius: number, commit = false) {
+    rectCornerRadius = radius;
+    updateSelectedLive(
+      (item) => (item.kind === "rectangle" ? { ...item, corner_radius: radius } : item),
+      commit,
+    );
+  }
+
   function applyPixelateBlockToSelected(size: number, commit = false) {
     pixelateBlockSize = size;
     updateSelectedLive(
@@ -741,46 +859,25 @@
     const pt = engine.clientToImagePoint(event.clientX, event.clientY, scene.crop);
     if (!pt) return;
 
-    if (tool === "select") {
-      // Hit-test topmost items first
-      for (let i = scene.items.length - 1; i >= 0; i--) {
-        const item = scene.items[i];
-        const handle = hitTestItemHandle(item, pt, 12 / Math.max(0.3, zoom));
-        if (handle) {
-          selectedId = item.id;
-          syncInspectorFromItem(item);
-          dragMode = "edit";
-          dragStartImg = pt;
-          editHandle = handle;
-          editOriginItem = clonePlain(item);
-          liveEditItem = editOriginItem;
-          cachedCanvasRect = canvasEl.getBoundingClientRect();
-          canvasEl.setPointerCapture(event.pointerId);
-          redraw();
-          return;
-        }
-      }
-      selectedId = null;
+    const directHit = findDirectEditHit(pt);
+    if (directHit) {
+      selectedId = directHit.item.id;
+      syncInspectorFromItem(directHit.item);
+      dragMode = "edit";
+      dragStartImg = pt;
+      editHandle = directHit.handle;
+      editOriginItem = clonePlain(directHit.item);
+      liveEditItem = editOriginItem;
+      cachedCanvasRect = canvasEl.getBoundingClientRect();
+      canvasEl.setPointerCapture(event.pointerId);
       redraw();
       return;
     }
 
-    // Power-user ergonomic shortcut: grabbing an endpoint/corner handle of the currently
-    // selected annotation adjusts it immediately without needing to switch to Select (V).
-    if (selectedItem && tool !== "crop") {
-      const tol = 12 / Math.max(0.3, zoom);
-      const handle = hitTestItemHandle(selectedItem, pt, tol);
-      if (handle && handle !== "move") {
-        dragMode = "edit";
-        dragStartImg = pt;
-        editHandle = handle;
-        editOriginItem = clonePlain(selectedItem);
-        liveEditItem = editOriginItem;
-        cachedCanvasRect = canvasEl.getBoundingClientRect();
-        canvasEl.setPointerCapture(event.pointerId);
-        redraw();
-        return;
-      }
+    if (tool === "select") {
+      selectedId = null;
+      redraw();
+      return;
     }
 
     if (tool === "counter") {
@@ -800,26 +897,6 @@
     }
 
     if (tool === "text") {
-      // Clicking an existing text box defaults to moving/resizing it (double-click to edit text).
-      const tol = 12 / Math.max(0.3, zoom);
-      for (let i = scene.items.length - 1; i >= 0; i--) {
-        const item = scene.items[i];
-        if (item.kind !== "text") continue;
-        const handle = hitTestItemHandle(item, pt, tol);
-        if (handle) {
-          selectedId = item.id;
-          syncInspectorFromItem(item);
-          dragMode = "edit";
-          dragStartImg = pt;
-          editHandle = handle;
-          editOriginItem = clonePlain(item);
-          liveEditItem = editOriginItem;
-          cachedCanvasRect = canvasEl.getBoundingClientRect();
-          canvasEl.setPointerCapture(event.pointerId);
-          redraw();
-          return;
-        }
-      }
       // Avoid spawning a surprise new text box on the same click that just blurred/committed one.
       if (performance.now() - justCommittedTextAt < 140) {
         return;
@@ -924,34 +1001,16 @@
       if (!pendingTextPoint && scene.items.length > 0 && tool !== "crop") {
         const hoverPt = engine.clientToImagePoint(event.clientX, event.clientY, scene.crop);
         if (hoverPt) {
-          const tol = 12 / Math.max(0.3, zoom);
-          let nextCursor: string | null = null;
-          const cursorFor = (handle: ItemHandle) =>
-            handle === "move"
+          const hit = findDirectEditHit(hoverPt);
+          const nextCursor = hit
+            ? hit.handle === "move"
               ? "move"
-              : handle === "nw" || handle === "se"
+              : hit.handle === "nw" || hit.handle === "se"
                 ? "nwse-resize"
-                : handle === "ne" || handle === "sw"
+                : hit.handle === "ne" || hit.handle === "sw"
                   ? "nesw-resize"
-                  : "grab";
-
-          if (tool === "select" || tool === "text") {
-            for (let i = scene.items.length - 1; i >= 0; i--) {
-              const item = scene.items[i];
-              if (tool === "text" && item.kind !== "text") continue;
-              const handle = hitTestItemHandle(item, hoverPt, tol);
-              if (handle) {
-                nextCursor = cursorFor(handle);
-                break;
-              }
-            }
-          } else if (selectedItem) {
-            const handle = hitTestItemHandle(selectedItem, hoverPt, tol);
-            if (handle && handle !== "move") {
-              nextCursor = cursorFor(handle);
-            }
-          }
-
+                  : "grab"
+            : null;
           if (hoverCanvasCursor !== nextCursor) {
             hoverCanvasCursor = nextCursor;
           }
@@ -1205,7 +1264,7 @@
     const nextTool = keyToolMap[event.key.toLowerCase()];
     if (nextTool) {
       event.preventDefault();
-      tool = nextTool;
+      selectTool(nextTool);
     }
   }
 
@@ -1337,7 +1396,7 @@
       {#each TOOLS as t (t.id)}
         <button
           type="button"
-          onclick={() => (tool = t.id)}
+          onclick={() => selectTool(t.id)}
           title={`${t.label} (${t.key})`}
           aria-label={t.label}
           class="flex h-7 w-7 items-center justify-center rounded-[6px] transition-colors {tool === t.id
@@ -1617,83 +1676,239 @@
 
       <div class="flex flex-1 flex-col gap-4 overflow-y-auto p-4">
         {#if inspectorTab === "style"}
-          <!-- Color Swatches -->
-          <div class="flex flex-col gap-2">
-            <div class="flex items-center justify-between text-[11px] font-medium text-[var(--kaptu-text-secondary)]">
-              <span class="flex items-center gap-1.5"><Palette size={12} /> Color</span>
-              <input
-                type="color"
-                value={rgbaToHex(activeColor)}
-                oninput={(e) => applyColorToSelected(hexToRgba((e.currentTarget as HTMLInputElement).value), false)}
-                onchange={(e) => applyColorToSelected(hexToRgba((e.currentTarget as HTMLInputElement).value), true)}
-                class="h-5 w-6 cursor-pointer rounded border-0 bg-transparent"
-              />
-            </div>
-            <div class="grid grid-cols-8 gap-1.5">
-              {#each ANNOTATION_SWATCHES as sw (sw.name)}
-                {@const active = rgbaToHex(activeColor) === rgbaToHex(sw.color)}
-                <button
-                  type="button"
-                  title={sw.name}
-                  onclick={() => applyColorToSelected(sw.color)}
-                  style="background: {rgbaToCss(sw.color)};"
-                  class="h-6 w-6 rounded-full border transition-transform hover:scale-110 {active
-                    ? 'scale-110 border-white ring-2 ring-[var(--kaptu-accent)]'
-                    : 'border-white/25'}"
-                ></button>
-              {/each}
-            </div>
+          <!-- Active Tool / Selection Context Header -->
+          <div class="flex items-center justify-between rounded-[var(--kaptu-radius-sm)] border border-[var(--kaptu-border-subtle)] bg-white/[0.03] px-2.5 py-1.5">
+            <span class="text-[11px] font-semibold text-[var(--kaptu-text-primary)]">
+              {TOOL_TITLES[inspectorTarget]}
+            </span>
+            <span class="rounded bg-white/[0.06] px-1.5 py-0.5 text-[10px] font-medium text-[var(--kaptu-text-muted)]">
+              {selectedItem ? "Selected" : "Tool"}
+            </span>
           </div>
 
-          <!-- Stroke Width -->
-          <label class="flex flex-col gap-1.5 text-xs">
-            <div class="flex justify-between text-[11px] text-[var(--kaptu-text-secondary)]">
-              <span>Stroke Width</span>
-              <span class="kaptu-mono-nums">{strokeWidth}px</span>
+          {#if inspectorTarget === "select"}
+            <p class="rounded-[var(--kaptu-radius-md)] border border-dashed border-[var(--kaptu-border-subtle)] bg-black/20 p-3 text-[11.5px] leading-relaxed text-[var(--kaptu-text-muted)]">
+              Click any annotation on the canvas to select and adjust its style, drag to move, drag corners to resize, or press <span class="kaptu-kbd">Del</span> to remove.
+            </p>
+          {:else if inspectorTarget === "crop"}
+            <div class="flex flex-col gap-2.5 rounded-[var(--kaptu-radius-md)] border border-[var(--kaptu-border-subtle)] bg-black/20 p-3">
+              <p class="text-[11.5px] leading-relaxed text-[var(--kaptu-text-secondary)]">
+                Drag directly on the image to choose the crop area, then press <span class="kaptu-kbd">Enter</span> or click <strong>Apply</strong>.
+              </p>
+              {#if cropDraft && cropDraft.width >= 8 && cropDraft.height >= 8}
+                <button
+                  type="button"
+                  onclick={applyCropDraft}
+                  class="flex items-center justify-center gap-1.5 rounded-[var(--kaptu-radius-sm)] bg-[var(--kaptu-accent)] px-3 py-1.5 text-xs font-semibold text-slate-950"
+                >
+                  <Check size={13} />
+                  <span>Apply Crop ({Math.round(cropDraft.width)} × {Math.round(cropDraft.height)})</span>
+                </button>
+              {/if}
+              {#if scene.crop}
+                <button
+                  type="button"
+                  onclick={resetCrop}
+                  class="flex items-center justify-center gap-1.5 rounded-[var(--kaptu-radius-sm)] border border-[var(--kaptu-border-subtle)] bg-white/[0.04] px-3 py-1.5 text-xs text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]"
+                >
+                  <RotateCcw size={12} />
+                  <span>Reset Crop</span>
+                </button>
+              {/if}
             </div>
-            <input
-              type="range"
-              min="2"
-              max="28"
-              step="1"
-              value={strokeWidth}
-              oninput={(e) => applyStrokeToSelected(Number((e.currentTarget as HTMLInputElement).value), false)}
-              onchange={(e) => applyStrokeToSelected(Number((e.currentTarget as HTMLInputElement).value), true)}
-              class="accent-[var(--kaptu-accent)]"
-            />
-          </label>
+          {/if}
 
-          <!-- Font Size & Pill Toggle -->
-          <div class="flex flex-col gap-2 border-t border-[var(--kaptu-border-subtle)] pt-3">
+          <!-- Irreversible Zero-Leakage Privacy Redaction Controls (ONLY for Redact / Mosaic / Frosted) -->
+          {#if showRedactionControls}
+            <div class="flex flex-col gap-2.5 rounded-[var(--kaptu-radius-md)] border border-emerald-400/20 bg-emerald-500/[0.05] p-2.5">
+              <div class="flex items-center justify-between">
+                <span class="flex items-center gap-1.5 text-[11px] font-semibold text-emerald-300">
+                  <ShieldCheck size={13} />
+                  <span>Irreversible Redact</span>
+                </span>
+                <span class="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[9.5px] font-medium text-emerald-300">
+                  0-Leak
+                </span>
+              </div>
+
+              <div class="grid grid-cols-3 gap-1">
+                <button
+                  type="button"
+                  onclick={() => switchRedactionStyle("redact")}
+                  class="rounded-[6px] py-1 text-[11px] font-medium transition-colors {inspectorTarget === 'redact'
+                    ? 'bg-emerald-400/20 text-emerald-200 ring-1 ring-emerald-400/40'
+                    : 'bg-white/[0.04] text-[var(--kaptu-text-secondary)] hover:bg-white/[0.08]'}"
+                >
+                  Solid
+                </button>
+                <button
+                  type="button"
+                  onclick={() => switchRedactionStyle("pixelate")}
+                  class="rounded-[6px] py-1 text-[11px] font-medium transition-colors {inspectorTarget === 'pixelate'
+                    ? 'bg-emerald-400/20 text-emerald-200 ring-1 ring-emerald-400/40'
+                    : 'bg-white/[0.04] text-[var(--kaptu-text-secondary)] hover:bg-white/[0.08]'}"
+                >
+                  Mosaic
+                </button>
+                <button
+                  type="button"
+                  onclick={() => switchRedactionStyle("blur")}
+                  class="rounded-[6px] py-1 text-[11px] font-medium transition-colors {inspectorTarget === 'blur'
+                    ? 'bg-emerald-400/20 text-emerald-200 ring-1 ring-emerald-400/40'
+                    : 'bg-white/[0.04] text-[var(--kaptu-text-secondary)] hover:bg-white/[0.08]'}"
+                >
+                  Frosted
+                </button>
+              </div>
+
+              {#if inspectorTarget === "pixelate"}
+                <label class="flex flex-col gap-1 text-xs">
+                  <div class="flex justify-between text-[11px] text-[var(--kaptu-text-secondary)]">
+                    <span>Mosaic Tile Size</span>
+                    <span class="kaptu-mono-nums">{pixelateBlockSize}px</span>
+                  </div>
+                  <input
+                    type="range"
+                    min="6"
+                    max="32"
+                    step="2"
+                    value={pixelateBlockSize}
+                    oninput={(e) => applyPixelateBlockToSelected(Number((e.currentTarget as HTMLInputElement).value), false)}
+                    onchange={(e) => applyPixelateBlockToSelected(Number((e.currentTarget as HTMLInputElement).value), true)}
+                    class="accent-emerald-400"
+                  />
+                </label>
+              {:else if inspectorTarget === "blur"}
+                <label class="flex flex-col gap-1 text-xs">
+                  <div class="flex justify-between text-[11px] text-[var(--kaptu-text-secondary)]">
+                    <span>Frosted Texture</span>
+                    <span class="kaptu-mono-nums">{blurRadius}px</span>
+                  </div>
+                  <input
+                    type="range"
+                    min="4"
+                    max="32"
+                    step="1"
+                    value={blurRadius}
+                    oninput={(e) => applyBlurRadiusToSelected(Number((e.currentTarget as HTMLInputElement).value), false)}
+                    onchange={(e) => applyBlurRadiusToSelected(Number((e.currentTarget as HTMLInputElement).value), true)}
+                    class="accent-emerald-400"
+                  />
+                </label>
+              {/if}
+
+              <p class="text-[10.5px] leading-snug text-emerald-200/70">
+                Drag inside an existing block to move it, or drag corners to resize.
+              </p>
+            </div>
+          {/if}
+
+          <!-- Color Swatches (ONLY for tools that use a color) -->
+          {#if showColorControl}
+            <div class="flex flex-col gap-2">
+              <div class="flex items-center justify-between text-[11px] font-medium text-[var(--kaptu-text-secondary)]">
+                <span class="flex items-center gap-1.5">
+                  <Palette size={12} />
+                  {inspectorTarget === "redact" ? "Fill Color" : "Color"}
+                </span>
+                <input
+                  type="color"
+                  value={rgbaToHex(inspectorColor)}
+                  oninput={(e) => applyColorToSelected(hexToRgba((e.currentTarget as HTMLInputElement).value), false)}
+                  onchange={(e) => applyColorToSelected(hexToRgba((e.currentTarget as HTMLInputElement).value), true)}
+                  class="h-5 w-6 cursor-pointer rounded border-0 bg-transparent"
+                />
+              </div>
+              <div class="grid grid-cols-8 gap-1.5">
+                {#each ANNOTATION_SWATCHES as sw (sw.name)}
+                  {@const active = rgbaToHex(inspectorColor) === rgbaToHex(sw.color)}
+                  <button
+                    type="button"
+                    title={sw.name}
+                    onclick={() => applyColorToSelected(sw.color)}
+                    style="background: {rgbaToCss(sw.color)};"
+                    class="h-6 w-6 rounded-full border transition-transform hover:scale-110 {active
+                      ? 'scale-110 border-white ring-2 ring-[var(--kaptu-accent)]'
+                      : 'border-white/25'}"
+                  ></button>
+                {/each}
+              </div>
+            </div>
+          {/if}
+
+          <!-- Stroke Width (ONLY for stroke-based tools) -->
+          {#if showStrokeControl}
             <label class="flex flex-col gap-1.5 text-xs">
               <div class="flex justify-between text-[11px] text-[var(--kaptu-text-secondary)]">
-                <span>Text Size</span>
-                <span class="kaptu-mono-nums">{fontSize}px</span>
+                <span>Stroke Width</span>
+                <span class="kaptu-mono-nums">{strokeWidth}px</span>
               </div>
               <input
                 type="range"
-                min="12"
-                max="120"
+                min="2"
+                max="28"
                 step="1"
-                value={fontSize}
-                oninput={(e) => applyFontSizeToSelected(Number((e.currentTarget as HTMLInputElement).value), false)}
-                onchange={(e) => applyFontSizeToSelected(Number((e.currentTarget as HTMLInputElement).value), true)}
+                value={strokeWidth}
+                oninput={(e) => applyStrokeToSelected(Number((e.currentTarget as HTMLInputElement).value), false)}
+                onchange={(e) => applyStrokeToSelected(Number((e.currentTarget as HTMLInputElement).value), true)}
                 class="accent-[var(--kaptu-accent)]"
               />
             </label>
-            <label class="flex cursor-pointer items-center justify-between text-xs text-[var(--kaptu-text-secondary)]">
-              <span>Text pill background</span>
-              <input
-                type="checkbox"
-                checked={textPillBg}
-                onchange={(e) => applyTextPillToSelected((e.currentTarget as HTMLInputElement).checked)}
-                class="accent-[var(--kaptu-accent)]"
-              />
-            </label>
-          </div>
+          {/if}
 
-          <!-- Step Counter & Redaction Controls -->
-          <div class="flex flex-col gap-3 border-t border-[var(--kaptu-border-subtle)] pt-3">
+          <!-- Rectangle Corner Radius (ONLY for Rectangle) -->
+          {#if showCornerRadiusControl}
+            <label class="flex flex-col gap-1.5 text-xs">
+              <div class="flex justify-between text-[11px] text-[var(--kaptu-text-secondary)]">
+                <span>Corner Radius</span>
+                <span class="kaptu-mono-nums">{rectCornerRadius}px</span>
+              </div>
+              <input
+                type="range"
+                min="0"
+                max="36"
+                step="1"
+                value={rectCornerRadius}
+                oninput={(e) => applyRectCornerRadiusToSelected(Number((e.currentTarget as HTMLInputElement).value), false)}
+                onchange={(e) => applyRectCornerRadiusToSelected(Number((e.currentTarget as HTMLInputElement).value), true)}
+                class="accent-[var(--kaptu-accent)]"
+              />
+            </label>
+          {/if}
+
+          <!-- Font Size & Pill Toggle (ONLY for Text) -->
+          {#if showTextControls}
+            <div class="flex flex-col gap-2.5">
+              <label class="flex flex-col gap-1.5 text-xs">
+                <div class="flex justify-between text-[11px] text-[var(--kaptu-text-secondary)]">
+                  <span>Text Size</span>
+                  <span class="kaptu-mono-nums">{fontSize}px</span>
+                </div>
+                <input
+                  type="range"
+                  min="12"
+                  max="120"
+                  step="1"
+                  value={fontSize}
+                  oninput={(e) => applyFontSizeToSelected(Number((e.currentTarget as HTMLInputElement).value), false)}
+                  onchange={(e) => applyFontSizeToSelected(Number((e.currentTarget as HTMLInputElement).value), true)}
+                  class="accent-[var(--kaptu-accent)]"
+                />
+              </label>
+              <label class="flex cursor-pointer items-center justify-between text-xs text-[var(--kaptu-text-secondary)]">
+                <span>Text pill background</span>
+                <input
+                  type="checkbox"
+                  checked={textPillBg}
+                  onchange={(e) => applyTextPillToSelected((e.currentTarget as HTMLInputElement).checked)}
+                  class="accent-[var(--kaptu-accent)]"
+                />
+              </label>
+            </div>
+          {/if}
+
+          <!-- Step Counter (ONLY for Step #) -->
+          {#if showCounterControl}
             <div class="flex items-center justify-between text-xs">
               <span class="text-[var(--kaptu-text-secondary)]">Next Step #</span>
               <div class="flex items-center gap-1">
@@ -1710,90 +1925,13 @@
                 >+</button>
               </div>
             </div>
-
-            <!-- Irreversible Zero-Leakage Privacy Redaction Controls -->
-            <div class="flex flex-col gap-2.5 rounded-[var(--kaptu-radius-md)] border border-emerald-400/20 bg-emerald-500/[0.05] p-2.5">
-              <div class="flex items-center justify-between">
-                <span class="flex items-center gap-1.5 text-[11px] font-semibold text-emerald-300">
-                  <ShieldCheck size={13} />
-                  <span>Irreversible Redact</span>
-                </span>
-                <span class="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[9.5px] font-medium text-emerald-300">
-                  0-Leak
-                </span>
-              </div>
-
-              <div class="grid grid-cols-3 gap-1">
-                <button
-                  type="button"
-                  onclick={() => switchRedactionStyle("redact")}
-                  class="rounded-[6px] py-1 text-[11px] font-medium transition-colors {(selectedItem?.kind ?? tool) === 'redact'
-                    ? 'bg-emerald-400/20 text-emerald-200 ring-1 ring-emerald-400/40'
-                    : 'bg-white/[0.04] text-[var(--kaptu-text-secondary)] hover:bg-white/[0.08]'}"
-                >
-                  Solid
-                </button>
-                <button
-                  type="button"
-                  onclick={() => switchRedactionStyle("pixelate")}
-                  class="rounded-[6px] py-1 text-[11px] font-medium transition-colors {(selectedItem?.kind ?? tool) === 'pixelate'
-                    ? 'bg-emerald-400/20 text-emerald-200 ring-1 ring-emerald-400/40'
-                    : 'bg-white/[0.04] text-[var(--kaptu-text-secondary)] hover:bg-white/[0.08]'}"
-                >
-                  Mosaic
-                </button>
-                <button
-                  type="button"
-                  onclick={() => switchRedactionStyle("blur")}
-                  class="rounded-[6px] py-1 text-[11px] font-medium transition-colors {(selectedItem?.kind ?? tool) === 'blur'
-                    ? 'bg-emerald-400/20 text-emerald-200 ring-1 ring-emerald-400/40'
-                    : 'bg-white/[0.04] text-[var(--kaptu-text-secondary)] hover:bg-white/[0.08]'}"
-                >
-                  Frosted
-                </button>
-              </div>
-
-              <label class="flex flex-col gap-1 text-xs">
-                <div class="flex justify-between text-[11px] text-[var(--kaptu-text-secondary)]">
-                  <span>Mosaic Tile Size</span>
-                  <span class="kaptu-mono-nums">{pixelateBlockSize}px</span>
-                </div>
-                <input
-                  type="range"
-                  min="6"
-                  max="32"
-                  step="2"
-                  value={pixelateBlockSize}
-                  oninput={(e) => applyPixelateBlockToSelected(Number((e.currentTarget as HTMLInputElement).value), false)}
-                  onchange={(e) => applyPixelateBlockToSelected(Number((e.currentTarget as HTMLInputElement).value), true)}
-                  class="accent-emerald-400"
-                />
-              </label>
-
-              <label class="flex flex-col gap-1 text-xs">
-                <div class="flex justify-between text-[11px] text-[var(--kaptu-text-secondary)]">
-                  <span>Frosted Texture</span>
-                  <span class="kaptu-mono-nums">{blurRadius}px</span>
-                </div>
-                <input
-                  type="range"
-                  min="4"
-                  max="32"
-                  step="1"
-                  value={blurRadius}
-                  oninput={(e) => applyBlurRadiusToSelected(Number((e.currentTarget as HTMLInputElement).value), false)}
-                  onchange={(e) => applyBlurRadiusToSelected(Number((e.currentTarget as HTMLInputElement).value), true)}
-                  class="accent-emerald-400"
-                />
-              </label>
-            </div>
-          </div>
+          {/if}
 
           <!-- Selected Item Actions -->
           {#if selectedItem}
             <div class="mt-auto flex items-center justify-between border-t border-[var(--kaptu-border-subtle)] pt-3">
-              <span class="text-[11px] uppercase tracking-wider text-[var(--kaptu-text-muted)]">
-                Selected: {selectedItem.kind}
+              <span class="text-[11px] text-[var(--kaptu-text-muted)]">
+                {TOOL_TITLES[selectedItem.kind]}
               </span>
               <button
                 type="button"
