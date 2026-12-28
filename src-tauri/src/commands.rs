@@ -107,8 +107,13 @@ pub fn save_config(
 }
 
 #[tauri::command]
-pub fn dispatch_action(app: AppHandle, action: Action) -> Result<ActionDispatchResponse, String> {
-    handle_action(&app, action)
+pub async fn dispatch_action(
+    app: AppHandle,
+    action: Action,
+) -> Result<ActionDispatchResponse, String> {
+    tauri::async_runtime::spawn_blocking(move || handle_action(&app, action))
+        .await
+        .map_err(|err| err.to_string())?
 }
 
 #[tauri::command]

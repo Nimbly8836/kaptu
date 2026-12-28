@@ -74,10 +74,63 @@ pub fn open_settings_window(app: &AppHandle) {
     });
 }
 
+struct LogFileWriter {
+    file: Option<Arc<std::sync::Mutex<std::fs::File>>>,
+}
+
+impl std::io::Write for LogFileWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let _ = std::io::stderr().write_all(buf);
+        if let Some(file) = &self.file
+            && let Ok(mut guard) = file.lock()
+        {
+            let _ = guard.write_all(buf);
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        let _ = std::io::stderr().flush();
+        if let Some(file) = &self.file
+            && let Ok(mut guard) = file.lock()
+        {
+            let _ = guard.flush();
+        }
+        Ok(())
+    }
+}
+
+fn open_log_file() -> Option<Arc<std::sync::Mutex<std::fs::File>>> {
+    let dir = KaptuConfig::default_path().parent()?.to_path_buf();
+    std::fs::create_dir_all(&dir).ok()?;
+    let path = dir.join("kaptu.log");
+    let truncate = std::fs::metadata(&path)
+        .map(|m| m.len() > 2 * 1024 * 1024)
+        .unwrap_or(false);
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(truncate)
+        .append(!truncate)
+        .open(path)
+        .ok()?;
+    Some(Arc::new(std::sync::Mutex::new(file)))
+}
+
 fn init_tracing() {
-    let filter = EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| EnvFilter::new("kaptu=info,kaptu_core=info,kaptu_linux=info"));
-    let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+        EnvFilter::new(
+            "kaptu=info,kaptu_core=info,kaptu_linux=info,kaptu_macos=info,kaptu_windows=info",
+        )
+    });
+    let log_file = open_log_file();
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_ansi(false)
+        .with_writer(move || LogFileWriter {
+            file: log_file.clone(),
+        })
+        .try_init();
 }
 
 pub fn run() {

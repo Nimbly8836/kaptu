@@ -68,8 +68,44 @@ pub fn try_send_action_to_running_instance(action: Action) -> Result<bool, Strin
 }
 
 #[cfg(not(unix))]
-pub fn try_send_action_to_running_instance(_action: Action) -> Result<bool, String> {
-    Ok(false)
+fn windows_ipc_port_path() -> PathBuf {
+    kaptu_core::KaptuConfig::default_path()
+        .parent()
+        .map(std::path::Path::to_path_buf)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("ipc.port")
+}
+
+#[cfg(not(unix))]
+pub fn try_send_action_to_running_instance(action: Action) -> Result<bool, String> {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpStream;
+    use std::time::Duration;
+
+    let port_file = windows_ipc_port_path();
+    let Ok(raw_port) = std::fs::read_to_string(&port_file) else {
+        return Ok(false);
+    };
+    let Ok(port) = raw_port.trim().parse::<u16>() else {
+        return Ok(false);
+    };
+
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    let mut stream = match TcpStream::connect_timeout(&addr, Duration::from_millis(250)) {
+        Ok(s) => s,
+        Err(_) => return Ok(false),
+    };
+
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+    let payload = serde_json::to_string(&action).map_err(|err| err.to_string())?;
+    if stream.write_all(format!("{payload}\n").as_bytes()).is_err() {
+        return Ok(false);
+    }
+    let mut reader = BufReader::new(stream);
+    let mut reply = String::new();
+    let _ = reader.read_line(&mut reply);
+    Ok(reply.starts_with("OK"))
 }
 
 /// Start listening on the local IPC socket so `kaptu capture` wakes the resident daemon in <2ms.
@@ -135,7 +171,66 @@ pub fn spawn_ipc_listener(app: AppHandle) {
 }
 
 #[cfg(not(unix))]
-pub fn spawn_ipc_listener(_app: AppHandle) {}
+pub fn spawn_ipc_listener(app: AppHandle) {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+
+    let listener = match TcpListener::bind("127.0.0.1:0") {
+        Ok(l) => l,
+        Err(err) => {
+            tracing::error!(error = %err, "failed to bind Kaptu Windows loopback IPC");
+            return;
+        }
+    };
+    let Ok(addr) = listener.local_addr() else {
+        return;
+    };
+    let port_file = windows_ipc_port_path();
+    if let Some(parent) = port_file.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(&port_file, addr.port().to_string());
+    tracing::info!(
+        port = addr.port(),
+        "listening for Windows single-instance IPC actions"
+    );
+
+    std::thread::Builder::new()
+        .name("kaptu-ipc-listener".to_string())
+        .spawn(move || {
+            for incoming in listener.incoming() {
+                let mut stream = match incoming {
+                    Ok(s) => s,
+                    Err(err) => {
+                        tracing::warn!(error = %err, "Windows IPC accept error");
+                        continue;
+                    }
+                };
+                let mut line = String::new();
+                if BufReader::new(&stream).read_line(&mut line).is_err() || line.trim().is_empty() {
+                    continue;
+                }
+                match serde_json::from_str::<Action>(line.trim()) {
+                    Ok(action) => {
+                        let app_handle = app.clone();
+                        let _ = stream.write_all(b"OK\n");
+                        std::thread::spawn(move || {
+                            if let Err(err) =
+                                crate::capture_flow::handle_action(&app_handle, action)
+                            {
+                                tracing::error!(?action, error = %err, "Windows IPC action failed");
+                            }
+                        });
+                    }
+                    Err(err) => {
+                        tracing::warn!(raw = %line.trim(), error = %err, "invalid IPC action JSON");
+                        let _ = stream.write_all(b"ERR invalid action\n");
+                    }
+                }
+            }
+        })
+        .ok();
+}
 
 #[cfg(all(test, unix))]
 mod tests {

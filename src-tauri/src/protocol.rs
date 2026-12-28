@@ -60,7 +60,8 @@ impl FrameStore {
     }
 }
 
-/// Handle `kaptu://frame/{id}` requests directly from Rust memory (active overlay/Quick Access)
+/// Handle `kaptu://frame/{id}` (macOS/Linux) and `http://kaptu.localhost/frame/{id}`
+/// (Windows WebView2) requests directly from Rust memory (active overlay/Quick Access)
 /// or on-demand from `HistoryStore` (`hist-*`) with zero Base64 IPC.
 pub fn handle_kaptu_uri(
     store: &FrameStore,
@@ -71,8 +72,18 @@ pub fn handle_kaptu_uri(
     let host = uri.host().unwrap_or_default();
     let path = uri.path().trim_start_matches('/');
 
-    if host == "frame" && !path.is_empty() {
-        if let Some(frame) = store.get(path)
+    let frame_key = if host == "frame" && !path.is_empty() {
+        Some(path)
+    } else if let Some(rest) = path.strip_prefix("frame/")
+        && !rest.is_empty()
+    {
+        Some(rest)
+    } else {
+        None
+    };
+
+    if let Some(key) = frame_key {
+        if let Some(frame) = store.get(key)
             && let Ok(resp) = Response::builder()
                 .status(StatusCode::OK)
                 .header(CONTENT_TYPE, frame.mime)
@@ -84,7 +95,7 @@ pub fn handle_kaptu_uri(
         }
 
         if let Some(hist) = history
-            && let Ok(Some(png_bytes)) = hist.read_png_by_frame_key(path)
+            && let Ok(Some(png_bytes)) = hist.read_png_by_frame_key(key)
             && let Ok(resp) = Response::builder()
                 .status(StatusCode::OK)
                 .header(CONTENT_TYPE, "image/png")
@@ -120,6 +131,15 @@ mod tests {
         let resp = handle_kaptu_uri(&store, None, req);
         assert_eq!(resp.status(), StatusCode::OK);
         assert_eq!(resp.body(), &sample_png);
+
+        // Windows WebView2 rewrites custom protocols to `http://<scheme>.localhost/<path>`.
+        let win_req = Request::builder()
+            .uri("http://kaptu.localhost/frame/current")
+            .body(Vec::new())
+            .expect("valid windows test request");
+        let win_resp = handle_kaptu_uri(&store, None, win_req);
+        assert_eq!(win_resp.status(), StatusCode::OK);
+        assert_eq!(win_resp.body(), &sample_png);
 
         store.remove("current");
         let missing_req = Request::builder()

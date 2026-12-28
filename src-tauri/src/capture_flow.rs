@@ -154,9 +154,27 @@ pub fn reveal_overlay_for_session(app: &AppHandle, session_id: Uuid) {
             if let Err(err) = state.services.overlay.show_overlay(&handle, &display_meta) {
                 warn!(error = %err, "show_overlay failed");
             }
-            span_window_to_display(&window, &display_meta);
-            let _ = window.show();
-            let _ = window.set_focus();
+            #[cfg(target_os = "windows")]
+            {
+                let _ = window.unminimize();
+                let _ = window.show();
+                span_window_to_display(&window, &display_meta);
+                let _ = window.set_always_on_top(true);
+                let _ = window.set_focus();
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                span_window_to_display(&window, &display_meta);
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+            info!(
+                %session_id,
+                display = %display_meta.id,
+                logical_w = display_meta.logical_width,
+                logical_h = display_meta.logical_height,
+                "revealed capture overlay window"
+            );
         }
     });
 }
