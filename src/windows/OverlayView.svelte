@@ -929,7 +929,7 @@
   let hudStyle = $derived(`left: ${hudRect.x}px; top: ${hudRect.y}px;`);
 
   $effect(() => {
-    engine.setHudExclusionRect(hudRect);
+    engine.setHudExclusionRect(activeHandle ? null : hudRect);
   });
 
   function handleContextMenu(event: MouseEvent) {
@@ -1138,7 +1138,7 @@
     </div>
   {/if}
 
-  <!-- Selection-Anchored Dual-Pill All-in-One HUD (follows selection rectangle cleanly) -->
+  <!-- Selection-Anchored Dual-Pill All-in-One HUD (completely hidden while dragging/resizing selection) -->
   <div
     bind:this={hudEl}
     role="toolbar"
@@ -1147,7 +1147,7 @@
     onpointerenter={() => engine.setShowLoupe(false)}
     onpointerleave={() => engine.setShowLoupe(mode === "color")}
     style={hudStyle}
-    class="fixed flex items-stretch gap-2 transition-opacity duration-100 {activeHandle ? 'pointer-events-none opacity-20' : ''}"
+    class="fixed flex items-stretch gap-2 transition-opacity duration-100 {activeHandle ? 'invisible pointer-events-none opacity-0' : 'opacity-100'}"
   >
     <!-- Left Island: Vertical Icon + Label Mode Strip -->
     <div class="kaptu-hud flex items-center gap-0.5 rounded-[13px] px-1.5 py-1">
