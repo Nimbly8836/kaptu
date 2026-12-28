@@ -359,6 +359,100 @@ export function resizeAnnotationItem(
   return origin;
 }
 
+export interface PreviewBackingMetrics {
+  backingW: number;
+  backingH: number;
+  scaleX: number;
+  scaleY: number;
+}
+
+export interface PreviewRenderOptions {
+  zoom?: number;
+  displayWidth?: number;
+  displayHeight?: number;
+  dpr?: number;
+  /** When true, selection chrome & crop frame are rendered in an unclipped SVG layer above the canvas. */
+  externalOverlayChrome?: boolean;
+}
+
+/**
+ * Compute exact 1:1 physical canvas backing dimensions matching the displayed CSS box
+ * (capped safely for deep zoom). Matching backing store to CSS * DPR avoids fractional
+ * compositor downscaling and prevents WebKitGTK Skia tile-damage artifacts on right/bottom edges.
+ */
+export function computePreviewBackingSize(
+  canvasW: number,
+  canvasH: number,
+  displayWidth?: number,
+  displayHeight?: number,
+  dpr = 1,
+): PreviewBackingMetrics {
+  const safeW = Math.max(1, canvasW);
+  const safeH = Math.max(1, canvasH);
+  const safeDpr = Math.max(1, Math.min(2, Number.isFinite(dpr) ? dpr : 1));
+
+  let targetW =
+    displayWidth && displayWidth > 0 ? Math.max(1, Math.round(displayWidth * safeDpr)) : safeW;
+  let targetH =
+    displayHeight && displayHeight > 0 ? Math.max(1, Math.round(displayHeight * safeDpr)) : safeH;
+
+  const area = targetW * targetH;
+  const areaScale = area > MAX_PREVIEW_PIXELS ? Math.sqrt(MAX_PREVIEW_PIXELS / area) : 1;
+  const axisScale = Math.min(1, MAX_CANVAS_AXIS / Math.max(targetW, targetH));
+  const cap = Math.min(1, areaScale, axisScale);
+
+  const backingW = Math.max(1, Math.round(targetW * cap));
+  const backingH = Math.max(1, Math.round(targetH * cap));
+
+  return {
+    backingW,
+    backingH,
+    scaleX: backingW / safeW,
+    scaleY: backingH / safeH,
+  };
+}
+
+export function clampPointToBounds(pt: LogicalPoint, bounds: NormalizedRect): LogicalPoint {
+  return {
+    x: Math.max(bounds.x, Math.min(bounds.x + bounds.width, pt.x)),
+    y: Math.max(bounds.y, Math.min(bounds.y + bounds.height, pt.y)),
+  };
+}
+
+/**
+ * Translate an annotation while keeping it inside the active image bounds so dragging near
+ * edges snaps cleanly flush against the border instead of losing handles off-canvas.
+ */
+export function clampAnnotationMove(
+  origin: AnnotationItem,
+  dx: number,
+  dy: number,
+  bounds: NormalizedRect,
+): AnnotationItem {
+  const b = getItemBounds(origin);
+  const minX = bounds.x;
+  const maxX = bounds.x + bounds.width;
+  const minY = bounds.y;
+  const maxY = bounds.y + bounds.height;
+
+  let clampedDx = dx;
+  let clampedDy = dy;
+
+  if (b.width <= bounds.width) {
+    clampedDx = Math.max(minX - b.x, Math.min(maxX - (b.x + b.width), dx));
+  } else {
+    clampedDx = Math.max(maxX - (b.x + b.width), Math.min(minX - b.x, dx));
+  }
+
+  if (b.height <= bounds.height) {
+    clampedDy = Math.max(minY - b.y, Math.min(maxY - (b.y + b.height), dy));
+  } else {
+    clampedDy = Math.max(maxY - (b.y + b.height), Math.min(minY - b.y, dy));
+  }
+
+  return translateAnnotationItem(origin, clampedDx, clampedDy);
+}
+
 /**
  * Pure TypeScript Canvas 2D renderer for the Annotation Editor & Background Beautifier.
  *
@@ -479,7 +573,8 @@ export class AnnotationCanvasEngine {
     bg: BackgroundSpec,
     backingW: number,
     backingH: number,
-    scale: number,
+    scaleX: number,
+    scaleY: number,
   ): void {
     if (!this.sourceImage) return;
     const fillKey =
@@ -506,7 +601,7 @@ export class AnnotationCanvasEngine {
       bCanvas.height = backingH;
     }
 
-    bCtx.setTransform(scale, 0, 0, scale, 0, 0);
+    bCtx.setTransform(scaleX, 0, 0, scaleY, 0, 0);
     bCtx.clearRect(0, 0, layout.canvasW, layout.canvasH);
 
     // 1. Background fill & drop shadow (cached offscreen so annotation drags never re-blur shadows!)
@@ -564,6 +659,7 @@ export class AnnotationCanvasEngine {
     selectedId: string | null,
     draftItem: AnnotationItem | null,
     cropDraft: NormalizedRect | null,
+    options?: PreviewRenderOptions,
   ): void {
     if (!this.canvas || !this.ctx || !this.sourceImage) return;
 
@@ -580,36 +676,49 @@ export class AnnotationCanvasEngine {
     const layout = computeBeautifierLayout(imgW, imgH, bg);
     this.layout = layout;
 
-    const area = layout.canvasW * layout.canvasH;
-    const areaScale = area > MAX_PREVIEW_PIXELS ? Math.sqrt(MAX_PREVIEW_PIXELS / area) : 1;
-    const axisScale = Math.min(1, MAX_CANVAS_AXIS / Math.max(layout.canvasW, layout.canvasH));
-    const scale = Math.min(1, areaScale, axisScale);
+    const displayW =
+      options?.displayWidth ??
+      (options?.zoom && options.zoom > 0
+        ? Math.max(1, Math.round(layout.canvasW * options.zoom))
+        : undefined);
+    const displayH =
+      options?.displayHeight ??
+      (options?.zoom && options.zoom > 0
+        ? Math.max(1, Math.round(layout.canvasH * options.zoom))
+        : undefined);
 
-    const backingW = Math.max(1, Math.round(layout.canvasW * scale));
-    const backingH = Math.max(1, Math.round(layout.canvasH * scale));
+    const { backingW, backingH, scaleX, scaleY } = computePreviewBackingSize(
+      layout.canvasW,
+      layout.canvasH,
+      displayW,
+      displayH,
+      options?.dpr,
+    );
 
     if (this.canvas.width !== backingW || this.canvas.height !== backingH) {
       this.canvas.width = backingW;
       this.canvas.height = backingH;
     }
 
-    this.ensureBaseCache(cropX, cropY, imgW, imgH, layout, bg, backingW, backingH, scale);
+    this.ensureBaseCache(cropX, cropY, imgW, imgH, layout, bg, backingW, backingH, scaleX, scaleY);
 
     const ctx = this.ctx;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, backingW, backingH);
 
-    // 1. Single GPU blit of cached background + shadow + base screenshot
+    // 1. Single GPU blit of cached background + shadow + base screenshot covering full backing store
     if (this.baseCacheCanvas) {
-      ctx.drawImage(this.baseCacheCanvas, 0, 0);
+      ctx.drawImage(this.baseCacheCanvas, 0, 0, backingW, backingH);
     }
 
-    ctx.setTransform(scale, 0, 0, scale, 0, 0);
+    ctx.setTransform(scaleX, 0, 0, scaleY, 0, 0);
 
     // 2. Clipped Redactions + Vector Annotations
     const allItems = draftItem ? [...scene.items, draftItem] : scene.items;
-    const hasOverlay =
-      allItems.length > 0 || Boolean(cropDraft && cropDraft.width > 0 && cropDraft.height > 0);
+    const drawInternalCrop =
+      !options?.externalOverlayChrome &&
+      Boolean(cropDraft && cropDraft.width > 0 && cropDraft.height > 0);
+    const hasOverlay = allItems.length > 0 || drawInternalCrop;
     const offsetX = layout.imgX - cropX;
     const offsetY = layout.imgY - cropY;
 
@@ -672,8 +781,8 @@ export class AnnotationCanvasEngine {
         this.drawVectorItem(ctx, item, offsetX, offsetY);
       }
 
-      // 2c. Clean crop guide frame (no dark dimming mask while editing)
-      if (cropDraft && cropDraft.width > 0 && cropDraft.height > 0) {
+      // 2c. Clean crop guide frame (only when external SVG chrome isn't active)
+      if (drawInternalCrop && cropDraft) {
         const cx = cropDraft.x + offsetX;
         const cy = cropDraft.y + offsetY;
         const right = cx + cropDraft.width;
@@ -709,8 +818,8 @@ export class AnnotationCanvasEngine {
       ctx.restore();
     }
 
-    // 3. Selection handles (rendered unclipped on top so handles remain clearly visible)
-    if (selectedId) {
+    // 3. Selection handles (skipped when rendered in unclipped SVG overlay above canvas)
+    if (!options?.externalOverlayChrome && selectedId) {
       const selected = allItems.find((it) => it.id === selectedId);
       if (selected) {
         this.drawSelectionChrome(ctx, selected, offsetX, offsetY);

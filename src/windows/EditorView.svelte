@@ -33,9 +33,13 @@
   } from "@lucide/svelte";
   import {
     AnnotationCanvasEngine,
+    clampAnnotationMove,
+    clampPointToBounds,
+    getItemBounds,
     hitTestItemHandle,
     resizeAnnotationItem,
     translateAnnotationItem,
+    type BeautifierLayout,
     type ItemHandle,
   } from "../engine/annotation-engine";
   import { HistoryStack, clonePlain } from "../engine/history";
@@ -123,6 +127,7 @@
   const isTauri = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
   let canvasEl: HTMLCanvasElement | undefined = $state();
+  let canvasHitEl: HTMLDivElement | undefined = $state();
   let stageEl: HTMLDivElement | undefined = $state();
   // Plain array so `HistoryStack` instances are never wrapped in Svelte 5 `$state` proxies.
   const docs: EditorDoc[] = frameKeys.map((key) => createDoc(key));
@@ -155,6 +160,20 @@
   // Viewport zoom & interaction state
   let zoom = $state(1);
   let canvasSize = $state({ width: 0, height: 0 });
+  let overlayLayout = $state<BeautifierLayout>({
+    canvasW: 1,
+    canvasH: 1,
+    cardX: 0,
+    cardY: 0,
+    cardW: 1,
+    cardH: 1,
+    imgX: 0,
+    imgY: 0,
+    imgW: 1,
+    imgH: 1,
+  });
+  let overlaySelectedItem = $state<AnnotationItem | null>(null);
+  let overlayCropRect = $state<NormalizedRect | null>(null);
   let cropDraft = $state<NormalizedRect | null>(null);
   let pendingTextPoint = $state<LogicalPoint | null>(null);
   let pendingTextValue = $state("");
@@ -239,7 +258,7 @@
     if (tool === "crop" || tool === "freehand" || tool === "highlighter") {
       return null;
     }
-    const tol = 12 / Math.max(0.3, zoom);
+    const tol = 12 / Math.max(0.15, zoom);
 
     if (tool === "select") {
       for (let i = scene.items.length - 1; i >= 0; i--) {
@@ -309,6 +328,24 @@
     return crypto.randomUUID();
   }
 
+  function activeImageBounds(): NormalizedRect {
+    if (scene.crop) {
+      return {
+        x: Math.max(0, Math.floor(scene.crop.x)),
+        y: Math.max(0, Math.floor(scene.crop.y)),
+        width: Math.max(1, Math.round(scene.crop.width)),
+        height: Math.max(1, Math.round(scene.crop.height)),
+      };
+    }
+    const layout = engine.getLayout();
+    return {
+      x: 0,
+      y: 0,
+      width: Math.max(1, scene.source_width || layout.imgW),
+      height: Math.max(1, scene.source_height || layout.imgH),
+    };
+  }
+
   function redrawNow() {
     if (pendingRafId !== null) {
       cancelAnimationFrame(pendingRafId);
@@ -321,8 +358,18 @@
         .map((i) => (liveEditItem && i.id === liveEditItem.id ? liveEditItem : i));
     }
     const visibleScene = items === scene.items ? scene : { ...scene, items };
-    engine.render(visibleScene, background, selectedId, liveDraftItem, liveCropDraft ?? cropDraft);
+    const activeCrop = liveCropDraft ?? cropDraft;
+    engine.render(visibleScene, background, selectedId, liveDraftItem, activeCrop, {
+      zoom,
+      dpr: typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1,
+      externalOverlayChrome: true,
+    });
     const layout = engine.getLayout();
+    overlayLayout = layout;
+    overlayCropRect = activeCrop ? { ...activeCrop } : null;
+    overlaySelectedItem = selectedId
+      ? visibleScene.items.find((it) => it.id === selectedId) ?? null
+      : null;
     if (layout.canvasW > 1 && layout.canvasH > 1) {
       if (canvasSize.width !== layout.canvasW || canvasSize.height !== layout.canvasH) {
         canvasSize = { width: layout.canvasW, height: layout.canvasH };
@@ -856,20 +903,20 @@
       return;
     }
 
-    const pt = engine.clientToImagePoint(event.clientX, event.clientY, scene.crop);
-    if (!pt) return;
+    const rawPt = engine.clientToImagePoint(event.clientX, event.clientY, scene.crop);
+    if (!rawPt) return;
 
-    const directHit = findDirectEditHit(pt);
+    const directHit = findDirectEditHit(rawPt);
     if (directHit) {
       selectedId = directHit.item.id;
       syncInspectorFromItem(directHit.item);
       dragMode = "edit";
-      dragStartImg = pt;
+      dragStartImg = rawPt;
       editHandle = directHit.handle;
       editOriginItem = clonePlain(directHit.item);
       liveEditItem = editOriginItem;
       cachedCanvasRect = canvasEl.getBoundingClientRect();
-      canvasEl.setPointerCapture(event.pointerId);
+      (canvasHitEl ?? canvasEl).setPointerCapture(event.pointerId);
       redraw();
       return;
     }
@@ -879,6 +926,9 @@
       redraw();
       return;
     }
+
+    const bounds = activeImageBounds();
+    const pt = clampPointToBounds(rawPt, bounds);
 
     if (tool === "counter") {
       const badgeRadius = Math.max(15, Math.round(strokeWidth * 2.5));
@@ -914,7 +964,7 @@
       liveCropDraft = { x: pt.x, y: pt.y, width: 0, height: 0 };
       cropDraft = null;
       cachedCanvasRect = canvasEl.getBoundingClientRect();
-      canvasEl.setPointerCapture(event.pointerId);
+      (canvasHitEl ?? canvasEl).setPointerCapture(event.pointerId);
       redraw();
       return;
     }
@@ -992,7 +1042,7 @@
         break;
     }
 
-    canvasEl.setPointerCapture(event.pointerId);
+    (canvasHitEl ?? canvasEl).setPointerCapture(event.pointerId);
     redraw();
   }
 
@@ -1020,10 +1070,13 @@
       }
       return;
     }
-    const pt = engine.clientToImagePoint(event.clientX, event.clientY, scene.crop, cachedCanvasRect);
-    if (!pt) return;
+    const rawPt = engine.clientToImagePoint(event.clientX, event.clientY, scene.crop, cachedCanvasRect);
+    if (!rawPt) return;
+
+    const bounds = activeImageBounds();
 
     if (dragMode === "crop") {
+      const pt = clampPointToBounds(rawPt, bounds);
       liveCropDraft = {
         x: Math.min(dragStartImg.x, pt.x),
         y: Math.min(dragStartImg.y, pt.y),
@@ -1035,12 +1088,23 @@
     }
 
     if (dragMode === "edit" && editOriginItem && editHandle) {
-      liveEditItem = resizeAnnotationItem(editOriginItem, editHandle, dragStartImg, pt);
+      if (editHandle === "move") {
+        liveEditItem = clampAnnotationMove(
+          editOriginItem,
+          rawPt.x - dragStartImg.x,
+          rawPt.y - dragStartImg.y,
+          bounds,
+        );
+      } else {
+        const pt = clampPointToBounds(rawPt, bounds);
+        liveEditItem = resizeAnnotationItem(editOriginItem, editHandle, dragStartImg, pt);
+      }
       redraw();
       return;
     }
 
     if (dragMode === "create" && liveDraftItem) {
+      const pt = clampPointToBounds(rawPt, bounds);
       let targetPt = pt;
       if (event.shiftKey && (liveDraftItem.kind === "arrow" || liveDraftItem.kind === "line")) {
         // Snap angle to nearest 45° increment for crisp horizontal, vertical, or diagonal pointers.
@@ -1048,10 +1112,13 @@
         const dy = pt.y - dragStartImg.y;
         const len = Math.hypot(dx, dy);
         const snappedAngle = Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) * (Math.PI / 4);
-        targetPt = {
-          x: dragStartImg.x + Math.cos(snappedAngle) * len,
-          y: dragStartImg.y + Math.sin(snappedAngle) * len,
-        };
+        targetPt = clampPointToBounds(
+          {
+            x: dragStartImg.x + Math.cos(snappedAngle) * len,
+            y: dragStartImg.y + Math.sin(snappedAngle) * len,
+          },
+          bounds,
+        );
       }
 
       let bx = Math.min(dragStartImg.x, targetPt.x);
@@ -1098,8 +1165,9 @@
 
   function handlePointerUp(event: PointerEvent) {
     if (dragMode === "none") return;
-    if (canvasEl?.hasPointerCapture(event.pointerId)) {
-      canvasEl.releasePointerCapture(event.pointerId);
+    const captureTarget = canvasHitEl ?? canvasEl;
+    if (captureTarget?.hasPointerCapture(event.pointerId)) {
+      captureTarget.releasePointerCapture(event.pointerId);
     }
 
     if (dragMode === "crop") {
@@ -1217,7 +1285,7 @@
       const step = event.shiftKey ? 10 : 1;
       const dx = event.key === "ArrowLeft" ? -step : event.key === "ArrowRight" ? step : 0;
       const dy = event.key === "ArrowUp" ? -step : event.key === "ArrowDown" ? step : 0;
-      const moved = translateAnnotationItem(selectedItem, dx, dy);
+      const moved = clampAnnotationMove(selectedItem, dx, dy, activeImageBounds());
       commitScene({
         ...scene,
         items: scene.items.map((it) => (it.id === moved.id ? moved : it)),
@@ -1278,7 +1346,7 @@
     await getCurrentWindow().close();
   }
 
-  // Live reactive redraw whenever background beautifier controls change
+  // Live reactive redraw whenever background beautifier controls or zoom change
   $effect(() => {
     void background.enabled;
     void background.preset_id;
@@ -1289,6 +1357,7 @@
     void background.shadow_opacity;
     void background.aspect_ratio;
     void background.fill;
+    void zoom;
     redraw();
   });
 
@@ -1512,66 +1581,182 @@
           }
         }
       }}
-      class="relative flex flex-1 overflow-auto bg-[#0d0f14] p-6"
+      class="relative flex flex-1 overflow-auto bg-[#0d0f14] p-2"
     >
       {#if activeFrameKey}
-        {@const layout = engine.getLayout()}
+        {@const layout = overlayLayout}
         {@const cropX = scene.crop ? Math.max(0, Math.floor(scene.crop.x)) : 0}
         {@const cropY = scene.crop ? Math.max(0, Math.floor(scene.crop.y)) : 0}
-        <div class="relative m-auto inline-block shrink-0">
-          <canvas
-            bind:this={canvasEl}
-            onpointerdown={handlePointerDown}
-            onpointermove={handlePointerMove}
-            onpointerup={handlePointerUp}
-            ondblclick={handleCanvasDblClick}
-            style="width: {canvasSize.width > 0 ? Math.max(1, Math.round(canvasSize.width * zoom)) : 0}px; height: {canvasSize.height > 0 ? Math.max(1, Math.round(canvasSize.height * zoom)) : 0}px; cursor: {hoverCanvasCursor ?? (tool === 'select' ? 'default' : tool === 'text' ? 'text' : 'crosshair')};"
-            class="block rounded-[4px] shadow-2xl"
-          ></canvas>
+        {@const displayW = canvasSize.width > 0 ? Math.max(1, Math.round(canvasSize.width * zoom)) : 0}
+        {@const displayH = canvasSize.height > 0 ? Math.max(1, Math.round(canvasSize.height * zoom)) : 0}
+        {@const scaleX = layout.canvasW > 0 ? displayW / layout.canvasW : zoom}
+        {@const scaleY = layout.canvasH > 0 ? displayH / layout.canvasH : zoom}
+        <!-- 16px interactive edge apron so handles sitting flush on any image border remain easy to grab -->
+        <div
+          bind:this={canvasHitEl}
+          role="application"
+          aria-label="Annotation canvas"
+          onpointerdown={handlePointerDown}
+          onpointermove={handlePointerMove}
+          onpointerup={handlePointerUp}
+          ondblclick={handleCanvasDblClick}
+          style="cursor: {hoverCanvasCursor ?? (tool === 'select' ? 'default' : tool === 'text' ? 'text' : 'crosshair')};"
+          class="relative m-auto inline-block shrink-0 p-4"
+        >
+          <div class="relative shadow-2xl">
+            <canvas
+              bind:this={canvasEl}
+              style="width: {displayW}px; height: {displayH}px; transform: translateZ(0);"
+              class="block"
+            ></canvas>
 
-          <!-- Direct On-Image Auto-Growing Resizable Inline Text Box -->
-          {#if pendingTextPoint}
-            {@const tx = (pendingTextPoint.x - cropX + layout.imgX) * zoom}
-            {@const ty = (pendingTextPoint.y - cropY + layout.imgY) * zoom}
-            {@const scaledFont = Math.max(11, fontSize * zoom)}
-            {@const padX = textPillBg ? Math.max(4, Math.round(9 * zoom)) : Math.max(2, Math.round(4 * zoom))}
-            {@const padY = textPillBg ? Math.max(2, Math.round(5 * zoom)) : Math.max(1, Math.round(2 * zoom))}
-            <div
-              style="left: {Math.round(tx - padX)}px; top: {Math.round(ty - padY)}px; background: {textPillBg ? 'rgba(16, 18, 24, 0.88)' : 'transparent'};"
-              class="absolute z-20 inline-grid items-center rounded-[7px] {textPillBg
-                ? 'border border-[var(--kaptu-border-accent)] shadow-lg'
-                : 'border border-dashed border-[var(--kaptu-border-accent)]'}"
-            >
-              <!-- Invisible mirror span dynamically expands/shrinks border to exact Latin & CJK text width -->
-              <span
-                aria-hidden="true"
-                style="font-size: {scaledFont.toFixed(1)}px; line-height: 1.22; padding: {padY}px {padX}px;"
-                class="pointer-events-none invisible col-start-1 row-start-1 min-w-[28px] whitespace-pre font-semibold"
-              >{pendingTextValue || "Type…"}</span>
-              <input
-                bind:this={textInputEl}
-                bind:value={pendingTextValue}
-                type="text"
-                placeholder="Type…"
-                onpointerdown={(e) => e.stopPropagation()}
-                onblur={() => {
-                  if (!resizingInlineText) commitPendingText();
-                }}
-                style="font-size: {scaledFont.toFixed(1)}px; line-height: 1.22; color: {rgbaToCss(activeColor)}; padding: {padY}px {padX}px;"
-                class="col-start-1 row-start-1 w-full min-w-0 bg-transparent font-semibold outline-none"
-              />
-              <!-- Bottom-right drag handle to resize text size directly on the image -->
-              <button
-                type="button"
-                aria-label="Drag to resize text"
-                title="Drag to resize text"
-                onpointerdown={startInlineTextResize}
-                onpointermove={moveInlineTextResize}
-                onpointerup={endInlineTextResize}
-                class="absolute -right-1.5 -bottom-1.5 h-3.5 w-3.5 cursor-nwse-resize rounded-full border-2 border-[var(--kaptu-accent)] bg-white shadow"
-              ></button>
-            </div>
-          {/if}
+            <!-- Crisp, screen-pixel, unclipped SVG selection chrome & crop frame (never cut off at image edges) -->
+            {#if displayW > 0 && displayH > 0 && (overlaySelectedItem || (overlayCropRect && overlayCropRect.width > 0 && overlayCropRect.height > 0))}
+              <svg
+                width={displayW}
+                height={displayH}
+                viewBox={`0 0 ${displayW} ${displayH}`}
+                class="pointer-events-none absolute inset-0 overflow-visible"
+              >
+                {#if overlayCropRect && overlayCropRect.width > 0 && overlayCropRect.height > 0}
+                  {@const cx = (overlayCropRect.x - cropX + layout.imgX) * scaleX}
+                  {@const cy = (overlayCropRect.y - cropY + layout.imgY) * scaleY}
+                  {@const cw = overlayCropRect.width * scaleX}
+                  {@const ch = overlayCropRect.height * scaleY}
+                  {@const arm = Math.min(16, Math.max(6, Math.min(cw, ch) * 0.25))}
+                  <rect
+                    x={cx}
+                    y={cy}
+                    width={cw}
+                    height={ch}
+                    fill="none"
+                    stroke="rgba(15, 23, 42, 0.7)"
+                    stroke-width="2.5"
+                  />
+                  <rect
+                    x={cx}
+                    y={cy}
+                    width={cw}
+                    height={ch}
+                    fill="none"
+                    stroke="#38bdf8"
+                    stroke-width="1.5"
+                    stroke-dasharray="5 4"
+                  />
+                  <path
+                    d={`M ${cx} ${cy + arm} L ${cx} ${cy} L ${cx + arm} ${cy} M ${cx + cw - arm} ${cy} L ${cx + cw} ${cy} L ${cx + cw} ${cy + arm} M ${cx + cw} ${cy + ch - arm} L ${cx + cw} ${cy + ch} L ${cx + cw - arm} ${cy + ch} M ${cx + arm} ${cy + ch} L ${cx} ${cy + ch} L ${cx} ${cy + ch - arm}`}
+                    fill="none"
+                    stroke="#ffffff"
+                    stroke-width="2.5"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                {/if}
+
+                {#if overlaySelectedItem}
+                  {#if overlaySelectedItem.kind === "arrow" || overlaySelectedItem.kind === "line"}
+                    {@const sx = (overlaySelectedItem.start.x - cropX + layout.imgX) * scaleX}
+                    {@const sy = (overlaySelectedItem.start.y - cropY + layout.imgY) * scaleY}
+                    {@const ex = (overlaySelectedItem.end.x - cropX + layout.imgX) * scaleX}
+                    {@const ey = (overlaySelectedItem.end.y - cropY + layout.imgY) * scaleY}
+                    <line
+                      x1={sx}
+                      y1={sy}
+                      x2={ex}
+                      y2={ey}
+                      stroke="rgba(56, 189, 248, 0.45)"
+                      stroke-width="1.25"
+                      stroke-dasharray="4 3"
+                    />
+                    <circle cx={sx} cy={sy} r="5.5" fill="#f8fafc" stroke="#0284c7" stroke-width="2" />
+                    <circle cx={ex} cy={ey} r="5.5" fill="#f8fafc" stroke="#0284c7" stroke-width="2" />
+                  {:else}
+                    {@const b = getItemBounds(overlaySelectedItem)}
+                    {@const bx = (b.x - cropX + layout.imgX) * scaleX}
+                    {@const by = (b.y - cropY + layout.imgY) * scaleY}
+                    {@const bw = b.width * scaleX}
+                    {@const bh = b.height * scaleY}
+                    {@const hasCorners =
+                      overlaySelectedItem.kind === "rectangle" ||
+                      overlaySelectedItem.kind === "ellipse" ||
+                      overlaySelectedItem.kind === "pixelate" ||
+                      overlaySelectedItem.kind === "blur" ||
+                      overlaySelectedItem.kind === "redact" ||
+                      overlaySelectedItem.kind === "text"}
+                    <rect
+                      x={bx - 3}
+                      y={by - 3}
+                      width={bw + 6}
+                      height={bh + 6}
+                      fill="none"
+                      stroke="rgba(15, 23, 42, 0.72)"
+                      stroke-width="2.5"
+                    />
+                    <rect
+                      x={bx - 3}
+                      y={by - 3}
+                      width={bw + 6}
+                      height={bh + 6}
+                      fill="none"
+                      stroke="#38bdf8"
+                      stroke-width="1.5"
+                      stroke-dasharray="5 3.5"
+                    />
+                    {#if hasCorners}
+                      <circle cx={bx} cy={by} r="5" fill="#f8fafc" stroke="#0284c7" stroke-width="1.75" />
+                      <circle cx={bx + bw} cy={by} r="5" fill="#f8fafc" stroke="#0284c7" stroke-width="1.75" />
+                      <circle cx={bx + bw} cy={by + bh} r="5" fill="#f8fafc" stroke="#0284c7" stroke-width="1.75" />
+                      <circle cx={bx} cy={by + bh} r="5" fill="#f8fafc" stroke="#0284c7" stroke-width="1.75" />
+                    {/if}
+                  {/if}
+                {/if}
+              </svg>
+            {/if}
+
+            <!-- Direct On-Image Auto-Growing Resizable Inline Text Box -->
+            {#if pendingTextPoint}
+              {@const tx = (pendingTextPoint.x - cropX + layout.imgX) * scaleX}
+              {@const ty = (pendingTextPoint.y - cropY + layout.imgY) * scaleY}
+              {@const scaledFont = Math.max(11, fontSize * scaleY)}
+              {@const padX = textPillBg ? Math.max(4, Math.round(9 * scaleX)) : Math.max(2, Math.round(4 * scaleX))}
+              {@const padY = textPillBg ? Math.max(2, Math.round(5 * scaleY)) : Math.max(1, Math.round(2 * scaleY))}
+              <div
+                style="left: {Math.round(tx - padX)}px; top: {Math.round(ty - padY)}px; background: {textPillBg ? 'rgba(16, 18, 24, 0.88)' : 'transparent'};"
+                class="absolute z-20 inline-grid items-center rounded-[7px] {textPillBg
+                  ? 'border border-[var(--kaptu-border-accent)] shadow-lg'
+                  : 'border border-dashed border-[var(--kaptu-border-accent)]'}"
+              >
+                <!-- Invisible mirror span dynamically expands/shrinks border to exact Latin & CJK text width -->
+                <span
+                  aria-hidden="true"
+                  style="font-size: {scaledFont.toFixed(1)}px; line-height: 1.22; padding: {padY}px {padX}px;"
+                  class="pointer-events-none invisible col-start-1 row-start-1 min-w-[28px] whitespace-pre font-semibold"
+                >{pendingTextValue || "Type…"}</span>
+                <input
+                  bind:this={textInputEl}
+                  bind:value={pendingTextValue}
+                  type="text"
+                  placeholder="Type…"
+                  onpointerdown={(e) => e.stopPropagation()}
+                  onblur={() => {
+                    if (!resizingInlineText) commitPendingText();
+                  }}
+                  style="font-size: {scaledFont.toFixed(1)}px; line-height: 1.22; color: {rgbaToCss(activeColor)}; padding: {padY}px {padX}px;"
+                  class="col-start-1 row-start-1 w-full min-w-0 bg-transparent font-semibold outline-none"
+                />
+                <!-- Bottom-right drag handle to resize text size directly on the image -->
+                <button
+                  type="button"
+                  aria-label="Drag to resize text"
+                  title="Drag to resize text"
+                  onpointerdown={startInlineTextResize}
+                  onpointermove={moveInlineTextResize}
+                  onpointerup={endInlineTextResize}
+                  class="absolute -right-1.5 -bottom-1.5 h-3.5 w-3.5 cursor-nwse-resize rounded-full border-2 border-[var(--kaptu-accent)] bg-white shadow"
+                ></button>
+              </div>
+            {/if}
+          </div>
         </div>
       {:else}
         <p class="text-sm text-[var(--kaptu-text-muted)]">No capture loaded.</p>

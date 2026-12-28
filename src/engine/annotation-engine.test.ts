@@ -1,6 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import {
+  clampAnnotationMove,
+  clampPointToBounds,
   computeBeautifierLayout,
+  computePreviewBackingSize,
   getItemBounds,
   hitTestItemHandle,
   resizeAnnotationItem,
@@ -129,5 +132,40 @@ describe("annotation-engine", () => {
     const bLong = getItemBounds(longText);
     expect(bLong.width).toBeGreaterThan(bShort.width * 3);
     expect(bShort.x).toBe(96);
+  });
+
+  test("computePreviewBackingSize matches 1:1 physical display pixels and caps deep zoom", () => {
+    // 2560x1440 screenshot displayed at 800x450 CSS on 2x HiDPI -> exact 1600x900 backing buffer
+    const normal = computePreviewBackingSize(2560, 1440, 800, 450, 2);
+    expect(normal.backingW).toBe(1600);
+    expect(normal.backingH).toBe(900);
+    expect(normal.scaleX).toBeCloseTo(1600 / 2560, 5);
+    expect(normal.scaleY).toBeCloseTo(900 / 1440, 5);
+
+    // Extreme 4x zoom on 4K still caps safely within MAX_PREVIEW_PIXELS (8MP)
+    const zoomed = computePreviewBackingSize(3840, 2160, 15360, 8640, 2);
+    expect(zoomed.backingW * zoomed.backingH).toBeLessThanOrEqual(8_050_000);
+  });
+
+  test("clampPointToBounds and clampAnnotationMove keep edge annotations inside image bounds", () => {
+    const bounds = { x: 0, y: 0, width: 1000, height: 600 };
+    expect(clampPointToBounds({ x: 1045, y: -12 }, bounds)).toEqual({ x: 1000, y: 0 });
+
+    const rect: AnnotationItem = {
+      kind: "rectangle",
+      id: "r-edge",
+      rect: { x: 850, y: 500, width: 120, height: 80 },
+      stroke_color: { r: 244, g: 63, b: 94, a: 255 },
+      fill_color: null,
+      stroke_width: 6,
+      corner_radius: 4,
+    };
+    const moved = clampAnnotationMove(rect, 200, 100, bounds);
+    expect(moved.kind === "rectangle" && moved.rect).toEqual({
+      x: 880,
+      y: 520,
+      width: 120,
+      height: 80,
+    });
   });
 });
