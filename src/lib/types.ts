@@ -101,6 +101,21 @@ export interface ShortcutBindingStatus {
   error: string | null;
 }
 
+export interface UpdateCheckResult {
+  current_version: string;
+  latest_version: string;
+  update_available: boolean;
+  release_url: string;
+  release_notes: string;
+  asset_name: string | null;
+  download_url: string | null;
+}
+
+export interface UpdateActionResult {
+  started: boolean;
+  message: string;
+}
+
 export interface ActionDispatchResponse {
   accepted: boolean;
   action: Action;

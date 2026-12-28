@@ -22,6 +22,8 @@ import type {
   ScrollProgress,
   ShortcutBindingStatus,
   UiPlatformInfo,
+  UpdateActionResult,
+  UpdateCheckResult,
 } from "./types";
 
 const isTauriRuntime = (): boolean =>
@@ -263,6 +265,49 @@ export async function quickAccessTransientState(): Promise<{
   return invoke<{ countdown: number | null; ocr_toast: OcrToastPayload | null }>(
     "quick_access_transient_state",
   );
+}
+
+export async function quickAccessCursorInside(): Promise<boolean> {
+  if (!isTauriRuntime()) return true;
+  return invoke<boolean>("quick_access_cursor_inside");
+}
+
+export async function checkForUpdates(): Promise<UpdateCheckResult> {
+  if (!isTauriRuntime()) {
+    return {
+      current_version: "0.2.2",
+      latest_version: "0.2.2",
+      update_available: false,
+      release_url: "https://github.com/Nimbly8836/kaptu/releases/latest",
+      release_notes: "",
+      asset_name: null,
+      download_url: null,
+    };
+  }
+  return invoke<UpdateCheckResult>("check_for_updates");
+}
+
+export async function installAppUpdate(options?: {
+  downloadUrl?: string | null;
+  assetName?: string | null;
+  releaseUrl?: string | null;
+}): Promise<UpdateActionResult> {
+  if (!isTauriRuntime()) {
+    return { started: false, message: "Updates require desktop runtime" };
+  }
+  return invoke<UpdateActionResult>("install_app_update", {
+    downloadUrl: options?.downloadUrl ?? null,
+    assetName: options?.assetName ?? null,
+    releaseUrl: options?.releaseUrl ?? null,
+  });
+}
+
+export async function openExternalUrl(url: string): Promise<void> {
+  if (!isTauriRuntime()) {
+    window.open(url, "_blank", "noopener");
+    return;
+  }
+  await invoke("open_external_url", { url });
 }
 
 export async function quickAccessCopy(id: string): Promise<void> {

@@ -785,6 +785,35 @@ pub fn save_item(app: &AppHandle, id: Uuid) -> Result<String, String> {
     Ok(path_str)
 }
 
+/// Return whether the OS pointer is currently inside the `quick-access` window bounds.
+///
+/// Used as a lightweight hover-exit safety check ONLY while `hovered === true` on
+/// platforms (notably Windows WebView2) where fast exits from a non-focused frameless
+/// floating window can drop DOM `mouseleave` / `pointerleave` events.
+/// Returns `true` if global cursor coordinates cannot be queried (e.g. Wayland),
+/// deferring cleanly to DOM leave listeners.
+pub fn is_cursor_inside_window(app: &AppHandle) -> bool {
+    let Some(window) = app.get_webview_window("quick-access") else {
+        return false;
+    };
+    let Ok(cursor) = app.cursor_position() else {
+        return true;
+    };
+    let Ok(pos) = window.outer_position() else {
+        return true;
+    };
+    let Ok(size) = window.outer_size() else {
+        return true;
+    };
+
+    let min_x = f64::from(pos.x);
+    let min_y = f64::from(pos.y);
+    let max_x = min_x + f64::from(size.width);
+    let max_y = min_y + f64::from(size.height);
+
+    cursor.x >= min_x && cursor.x <= max_x && cursor.y >= min_y && cursor.y <= max_y
+}
+
 pub fn dismiss_item(app: &AppHandle, _id: Uuid) -> Result<(), String> {
     let state = app.state::<AppState>();
     state.quick_access.hide_panel();

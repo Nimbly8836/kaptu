@@ -5,10 +5,13 @@
     Camera,
     Check,
     Copy,
+    Download,
+    ExternalLink,
     FolderOpen,
     Grid3x3,
     Keyboard,
     Pin,
+    RefreshCw,
     RotateCcw,
     Save,
     ScanText,
@@ -18,12 +21,15 @@
   } from "@lucide/svelte";
   import Titlebar from "../components/Titlebar.svelte";
   import {
+    checkForUpdates,
     copyText,
     dispatchAction,
     formatShortcut,
     getConfig,
     getShortcutStatuses,
     getUiPlatformInfo,
+    installAppUpdate,
+    openExternalUrl,
     saveConfig,
     setGlobalShortcutsPaused,
   } from "../lib/ipc";
@@ -34,6 +40,7 @@
     ScreenCorner,
     ShortcutBindingStatus,
     ShortcutConfig,
+    UpdateCheckResult,
   } from "../lib/types";
 
   type ShortcutField = Exclude<keyof ShortcutConfig, "enabled">;
@@ -122,6 +129,10 @@ o.launch_on_start("kaptu daemon")`;
   let copiedKey = $state<string | null>(null);
   let shortcutStatuses = $state<Record<string, ShortcutBindingStatus>>({});
   let recordingKey = $state<ShortcutField | null>(null);
+  let updateChecking = $state(false);
+  let updateInstalling = $state(false);
+  let updateInfo = $state<UpdateCheckResult | null>(null);
+  let updateError = $state<string | null>(null);
 
   function indexStatuses(list: ShortcutBindingStatus[]): Record<string, ShortcutBindingStatus> {
     const map: Record<string, ShortcutBindingStatus> = {};
@@ -347,6 +358,48 @@ o.launch_on_start("kaptu daemon")`;
     }
     config.shortcuts = { ...DEFAULT_SHORTCUTS };
     await handleSave();
+  }
+
+  async function handleCheckUpdates() {
+    if (updateChecking) return;
+    updateChecking = true;
+    updateError = null;
+    statusMessage = "Checking GitHub Releases for updates…";
+    try {
+      const info = await checkForUpdates();
+      updateInfo = info;
+      statusMessage = info.update_available
+        ? `Update available: v${info.latest_version} (current v${info.current_version})`
+        : `Kaptu v${info.current_version} is up to date`;
+    } catch (err) {
+      updateError = String(err);
+      statusMessage = `Update check failed: ${String(err)}`;
+    } finally {
+      updateChecking = false;
+    }
+  }
+
+  async function handleInstallUpdate() {
+    if (updateInstalling) return;
+    updateInstalling = true;
+    updateError = null;
+    statusMessage =
+      guideOs === "linux"
+        ? "Opening terminal to run `kaptu update`…"
+        : "Downloading update installer…";
+    try {
+      const res = await installAppUpdate({
+        downloadUrl: updateInfo?.download_url ?? null,
+        assetName: updateInfo?.asset_name ?? null,
+        releaseUrl: updateInfo?.release_url ?? null,
+      });
+      statusMessage = res.message;
+    } catch (err) {
+      updateError = String(err);
+      statusMessage = `Update failed: ${String(err)}`;
+    } finally {
+      updateInstalling = false;
+    }
   }
 </script>
 
@@ -663,6 +716,79 @@ o.launch_on_start("kaptu daemon")`;
           </div>
         </section>
       {/if}
+
+      <!-- Software Updates -->
+      <section class="flex flex-col gap-2.5 rounded-[var(--kaptu-radius-md)] border border-[var(--kaptu-border-subtle)] bg-[var(--kaptu-surface-elevated)] p-4">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div class="flex flex-col gap-0.5">
+            <div class="flex items-center gap-2">
+              <span class="text-[11px] font-semibold uppercase tracking-wider text-[var(--kaptu-text-muted)]">
+                Software Updates
+              </span>
+              <span class="kaptu-mono-nums rounded-full border border-[var(--kaptu-border-subtle)] bg-black/30 px-2 py-0.5 text-[10.5px] text-[var(--kaptu-text-secondary)]">
+                v{appVersion}
+              </span>
+              {#if updateInfo?.update_available}
+                <span class="kaptu-mono-nums rounded-full border border-[var(--kaptu-border-accent)] bg-[var(--kaptu-accent-soft)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--kaptu-accent)]">
+                  v{updateInfo.latest_version} available
+                </span>
+              {:else if updateInfo && !updateError}
+                <span class="rounded-full border border-emerald-500/30 bg-emerald-500/15 px-2 py-0.5 text-[10.5px] font-medium text-emerald-300">
+                  Up to date
+                </span>
+              {/if}
+            </div>
+            <p class="text-[11px] text-[var(--kaptu-text-muted)]">
+              {#if updateError}
+                <span class="text-amber-300/90">{updateError}</span>
+              {:else if updateInfo?.update_available}
+                {guideOs === "linux"
+                  ? "Click Update Now to launch `kaptu update` in your terminal."
+                  : `Ready to download ${updateInfo.asset_name ?? `v${updateInfo.latest_version}`} and launch installer.`}
+              {:else}
+                Check GitHub Releases for newer builds across Linux, macOS &amp; Windows.
+              {/if}
+            </p>
+          </div>
+
+          <div class="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={updateChecking || updateInstalling}
+              onclick={() => void handleCheckUpdates()}
+              class="flex items-center gap-1.5 rounded-[var(--kaptu-radius-sm)] border border-[var(--kaptu-border-subtle)] bg-black/30 px-3 py-1.5 text-xs font-medium text-[var(--kaptu-text-primary)] transition-colors hover:border-[var(--kaptu-border-accent)] hover:bg-[var(--kaptu-surface-hover)] disabled:opacity-50"
+            >
+              <RefreshCw size={12} class={updateChecking ? "animate-spin" : ""} />
+              <span>{updateChecking ? "Checking…" : "Check for Updates"}</span>
+            </button>
+
+            {#if updateInfo?.update_available || guideOs === "linux"}
+              <button
+                type="button"
+                disabled={updateChecking || updateInstalling}
+                onclick={() => void handleInstallUpdate()}
+                class="flex items-center gap-1.5 rounded-[var(--kaptu-radius-sm)] px-3 py-1.5 text-xs font-semibold transition-all active:scale-[0.97] disabled:opacity-50 {updateInfo?.update_available
+                  ? 'bg-[var(--kaptu-accent)] text-slate-950 shadow-[var(--kaptu-accent-glow)] hover:opacity-90'
+                  : 'border border-[var(--kaptu-border-subtle)] bg-white/[0.06] text-[var(--kaptu-text-primary)] hover:bg-white/[0.12]'}"
+              >
+                <Download size={12} />
+                <span>{updateInstalling ? "Updating…" : "Update Now"}</span>
+              </button>
+            {/if}
+
+            {#if updateInfo?.release_url}
+              <button
+                type="button"
+                title="Open GitHub Release page"
+                onclick={() => updateInfo && void openExternalUrl(updateInfo.release_url)}
+                class="flex h-7 w-7 items-center justify-center rounded-[var(--kaptu-radius-sm)] border border-[var(--kaptu-border-subtle)] bg-black/25 text-[var(--kaptu-text-secondary)] transition-colors hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]"
+              >
+                <ExternalLink size={12} />
+              </button>
+            {/if}
+          </div>
+        </div>
+      </section>
     {:else}
       <!-- Tab 2: Built-in Native Global Shortcuts (macOS & Windows only) -->
       {#if supportsGlobalShortcuts && config}
@@ -932,7 +1058,20 @@ o.launch_on_start("kaptu daemon")`;
   </div>
 
   <footer class="flex h-8 shrink-0 items-center justify-between border-t border-[var(--kaptu-border-subtle)] px-4 text-[11px] text-[var(--kaptu-text-muted)]">
-    <span>{statusMessage}</span>
-    <span class="kaptu-mono-nums">v{appVersion}</span>
+    <span class="truncate pr-3">{statusMessage}</span>
+    <div class="flex shrink-0 items-center gap-3">
+      <button
+        type="button"
+        disabled={updateChecking}
+        onclick={() => {
+          activeTab = "general";
+          void handleCheckUpdates();
+        }}
+        class="text-[var(--kaptu-accent)] hover:underline disabled:opacity-50"
+      >
+        {updateChecking ? "Checking…" : "Check updates"}
+      </button>
+      <span class="kaptu-mono-nums">v{appVersion}</span>
+    </div>
   </footer>
 </div>

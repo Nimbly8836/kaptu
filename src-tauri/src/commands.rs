@@ -25,6 +25,7 @@ use crate::quick_access::{self, QuickAccessStore};
 use crate::record_flow::{self, ActiveRecording, InputHudConfigPayload};
 use crate::scroll_flow::{self, ActiveScroll, ScrollProgress};
 use crate::shortcuts::{self, GlobalShortcutManager, ShortcutBindingStatus};
+use crate::updater::{self, UpdateActionResult, UpdateCheckResult};
 
 /// Shared application state managed by Tauri.
 pub struct AppState {
@@ -232,6 +233,40 @@ pub fn quick_access_transient_state(
     state: State<'_, AppState>,
 ) -> quick_access::QuickAccessTransientState {
     state.quick_access.transient_state()
+}
+
+#[tauri::command]
+pub fn quick_access_cursor_inside(app: AppHandle) -> bool {
+    quick_access::is_cursor_inside_window(&app)
+}
+
+#[tauri::command]
+pub async fn check_for_updates() -> Result<UpdateCheckResult, String> {
+    tauri::async_runtime::spawn_blocking(updater::check_for_updates)
+        .await
+        .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+pub async fn install_app_update(
+    download_url: Option<String>,
+    asset_name: Option<String>,
+    release_url: Option<String>,
+) -> Result<UpdateActionResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        updater::install_update(
+            download_url.as_deref(),
+            asset_name.as_deref(),
+            release_url.as_deref(),
+        )
+    })
+    .await
+    .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+pub fn open_external_url(url: String) -> Result<(), String> {
+    updater::open_external_url(&url)
 }
 
 #[tauri::command]
