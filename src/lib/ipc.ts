@@ -93,7 +93,7 @@ export async function getUiPlatformInfo(): Promise<UiPlatformInfo> {
       modifier_style: "ctrl",
       config_path: "~/.config/kaptu/config.toml",
       supports_global_shortcuts: false,
-      app_version: "0.2.1",
+      app_version: "0.2.2",
     };
   }
   return invoke<UiPlatformInfo>("get_ui_platform_info");
