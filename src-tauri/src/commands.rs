@@ -7,7 +7,7 @@ use kaptu_core::{
     RecordingSpec,
 };
 use serde::Serialize;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Emitter, State};
 use uuid::Uuid;
 
 use crate::capture_flow::{
@@ -95,6 +95,7 @@ pub fn save_config(
 ) -> Result<(), String> {
     config.save_default().map_err(|err| err.to_string())?;
     let shortcuts_cfg = config.shortcuts.clone();
+    let updated_cfg = config.clone();
     {
         let mut guard = state
             .config
@@ -102,6 +103,7 @@ pub fn save_config(
             .map_err(|_| "failed to lock config for writing".to_string())?;
         *guard = config;
     }
+    let _ = app.emit("kaptu://config-updated", &updated_cfg);
     quick_access::refresh_quick_access_placement(&app);
     let _ = shortcuts::sync_from_config(&app, &shortcuts_cfg);
     Ok(())

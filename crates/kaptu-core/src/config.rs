@@ -11,8 +11,8 @@ use crate::{KaptuError, Result};
 #[serde(rename_all = "snake_case")]
 pub enum ScreenCorner {
     TopLeft,
-    TopRight,
     #[default]
+    TopRight,
     BottomLeft,
     BottomRight,
 }
@@ -50,7 +50,7 @@ impl Default for GeneralConfig {
             auto_save: false,
             freeze_screen: false,
             show_quick_access: true,
-            quick_access_corner: ScreenCorner::BottomLeft,
+            quick_access_corner: ScreenCorner::TopRight,
             quick_access_margin_x: 36,
             quick_access_margin_y: 52,
             quick_access_always_on_top: true,

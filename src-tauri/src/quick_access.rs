@@ -59,7 +59,7 @@ fn placement_from_state(state: &AppState) -> QuickAccessPlacement {
             always_on_top: cfg.general.quick_access_always_on_top,
         })
         .unwrap_or(QuickAccessPlacement {
-            corner: kaptu_core::ScreenCorner::BottomLeft,
+            corner: kaptu_core::ScreenCorner::TopRight,
             margin_x: 36,
             margin_y: 52,
             always_on_top: true,

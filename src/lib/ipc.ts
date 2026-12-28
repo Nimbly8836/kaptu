@@ -37,7 +37,7 @@ const FALLBACK_CONFIG: KaptuConfig = {
     auto_save: false,
     freeze_screen: false,
     show_quick_access: true,
-    quick_access_corner: "bottom_left",
+    quick_access_corner: "top_right",
     quick_access_margin_x: 36,
     quick_access_margin_y: 52,
     quick_access_always_on_top: true,
