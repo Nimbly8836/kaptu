@@ -121,7 +121,7 @@ o.launch_on_start("kaptu daemon")`;
   let guideOs = $state<"macos" | "linux" | "windows">("linux");
   let modifierStyle = $state<ModifierStyle>("ctrl");
   let supportsGlobalShortcuts = $state(false);
-  let appVersion = $state("0.2.3");
+  let appVersion = $state("0.2.4");
   let config = $state<KaptuConfig | null>(null);
   let configPath = $state("~/.config/kaptu/config.toml");
   let statusMessage = $state("Ready");
