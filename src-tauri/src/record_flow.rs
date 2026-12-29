@@ -1039,6 +1039,10 @@ fn spawn_recorder_backend(
                         let mut cmd = Command::new(&ffmpeg_bin);
                         cmd.args([
                             "-y",
+                            "-loglevel",
+                            "error",
+                            "-use_wallclock_as_timestamps",
+                            "1",
                             "-f",
                             "rawvideo",
                             "-pixel_format",
@@ -1069,14 +1073,10 @@ fn spawn_recorder_backend(
                             match (&sys_dev, &mic_dev) {
                                 (Some(sys), Some(mic)) => {
                                     cmd.args([
-                                        "-thread_queue_size",
-                                        "1024",
                                         "-f",
                                         "pulse",
                                         "-i",
                                         sys.as_str(),
-                                        "-thread_queue_size",
-                                        "1024",
                                         "-f",
                                         "pulse",
                                         "-i",
@@ -1096,8 +1096,6 @@ fn spawn_recorder_backend(
                                 }
                                 (Some(sys), None) => {
                                     cmd.args([
-                                        "-thread_queue_size",
-                                        "1024",
                                         "-f",
                                         "pulse",
                                         "-i",
@@ -1115,8 +1113,6 @@ fn spawn_recorder_backend(
                                 }
                                 (None, Some(mic)) => {
                                     cmd.args([
-                                        "-thread_queue_size",
-                                        "1024",
                                         "-f",
                                         "pulse",
                                         "-i",
@@ -1140,22 +1136,48 @@ fn spawn_recorder_backend(
                             .arg(&out_path_thread)
                             .stdin(Stdio::piped())
                             .stdout(Stdio::null())
-                            .stderr(Stdio::null())
+                            .stderr(Stdio::piped())
                             .spawn()
                             .ok()
                     };
 
+                    let spawn_and_probe = |with_audio: bool| -> Option<Child> {
+                        let mut child = spawn_ffmpeg(with_audio)?;
+                        std::thread::sleep(Duration::from_millis(140));
+                        match child.try_wait() {
+                            Ok(None) => Some(child),
+                            Ok(Some(status)) => {
+                                let mut err_msg = String::new();
+                                if let Some(mut pipe) = child.stderr.take() {
+                                    let _ = std::io::Read::read_to_string(&mut pipe, &mut err_msg);
+                                }
+                                warn!(
+                                    with_audio,
+                                    %status,
+                                    stderr = err_msg.trim(),
+                                    "ffmpeg exited during startup"
+                                );
+                                None
+                            }
+                            Err(err) => {
+                                warn!(with_audio, error = %err, "failed probing ffmpeg child");
+                                None
+                            }
+                        }
+                    };
+
                     let want_any_audio = want_mic || want_system;
                     let mut child = if want_any_audio {
-                        spawn_ffmpeg(true).or_else(|| spawn_ffmpeg(false))
+                        spawn_and_probe(true).or_else(|| spawn_and_probe(false))
                     } else {
-                        spawn_ffmpeg(false)
+                        spawn_and_probe(false)
                     };
 
                     let Some(mut child) = child.take() else {
                         warn!("failed to spawn external ffmpeg process");
                         return;
                     };
+                    let mut err_pipe = child.stderr.take();
                     let Some(mut stdin) = child.stdin.take() else {
                         let _ = child.kill();
                         return;
@@ -1192,7 +1214,23 @@ fn spawn_recorder_backend(
                     }
 
                     drop(stdin);
-                    let _ = child.wait();
+                    match child.wait() {
+                        Ok(status) if !status.success() => {
+                            let mut err_msg = String::new();
+                            if let Some(ref mut pipe) = err_pipe {
+                                let _ = std::io::Read::read_to_string(pipe, &mut err_msg);
+                            }
+                            warn!(
+                                %status,
+                                stderr = err_msg.trim(),
+                                "ffmpeg exited with non-zero status"
+                            );
+                        }
+                        Err(err) => {
+                            warn!(error = %err, "failed waiting for ffmpeg exit");
+                        }
+                        _ => {}
+                    }
                 })
                 .map_err(|err| err.to_string())?;
 
