@@ -537,9 +537,12 @@ export function frameUrl(sessionId: string): string {
   return `kaptu://frame/${encoded}`;
 }
 
-/** Zero-Base64 video/GIF streaming URL with HTTP Range support via `kaptu://media/{key}`. */
-export function mediaUrl(frameKey: string): string {
+/** Zero-Base64 video/GIF streaming URL with HTTP Range support (uses local loopback HTTP when available so WebKitGTK GStreamer plays natively). */
+export function mediaUrl(frameKey: string, mediaBaseUrl?: string | null): string {
   const encoded = encodeURIComponent(frameKey);
+  if (mediaBaseUrl) {
+    return `${mediaBaseUrl}/${encoded}`;
+  }
   if (
     typeof window !== "undefined" &&
     window.location.protocol === "http:" &&

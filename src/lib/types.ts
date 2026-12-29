@@ -105,6 +105,7 @@ export interface UiPlatformInfo {
   config_path: string;
   supports_global_shortcuts: boolean;
   app_version: string;
+  media_base_url?: string | null;
 }
 
 export interface ShortcutBindingStatus {

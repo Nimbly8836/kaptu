@@ -144,7 +144,7 @@ detect_local_repo() {
 }
 
 ensure_runtime_deps() {
-  local deps=(gtk3 gtk-layer-shell webkit2gtk-4.1 libayatana-appindicator)
+  local deps=(gtk3 gtk-layer-shell webkit2gtk-4.1 libayatana-appindicator gst-libav)
   local missing=()
   for pkg in "${deps[@]}"; do
     if ! pacman -Qi "$pkg" >/dev/null 2>&1; then

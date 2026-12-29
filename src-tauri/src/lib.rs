@@ -44,7 +44,7 @@ use crate::ipc_server::{
 use crate::platform::{
     build_platform_services, configure_frameless_closable_window, ensure_display_env,
 };
-use crate::protocol::{FrameStore, handle_kaptu_uri};
+use crate::protocol::{FrameStore, handle_kaptu_uri, spawn_media_http_server};
 use crate::quick_access::QuickAccessStore;
 
 /// Lazily create or focus the Settings (`main`) window so `kaptu daemon` keeps zero
@@ -294,8 +294,13 @@ pub fn run_with_launch_mode(mode: LaunchMode) {
     let frames = FrameStore::default();
     let protocol_frames = frames.clone();
     let protocol_history = history.clone();
+    let media_base_url = spawn_media_http_server(history.clone());
 
-    info!(?mode, "starting Kaptu resident host");
+    info!(
+        ?mode,
+        media_http = media_base_url.is_some(),
+        "starting Kaptu resident host"
+    );
 
     let initial_shortcuts = config.shortcuts.clone();
 
@@ -305,6 +310,7 @@ pub fn run_with_launch_mode(mode: LaunchMode) {
             services,
             frames,
             history,
+            media_base_url,
             active_capture: RwLock::new(None),
             pending_shot: RwLock::new(None),
             active_scroll: RwLock::new(None),

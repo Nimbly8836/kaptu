@@ -12,6 +12,11 @@ depends=(
   'webkit2gtk-4.1'
   'libayatana-appindicator'
 )
+optdepends=(
+  'gst-libav: inline MP4 H.264/AAC video playback inside 3x3 Gallery'
+  'gpu-screen-recorder: 60fps zero-copy GPU screen recording'
+  'tesseract: offline OCR text extraction'
+)
 makedepends=(
   'cargo'
   'bun'

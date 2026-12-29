@@ -33,6 +33,7 @@ pub struct AppState {
     pub services: PlatformServices,
     pub frames: FrameStore,
     pub history: Arc<HistoryStore>,
+    pub media_base_url: Option<String>,
     pub active_capture: RwLock<Option<ActiveCapture>>,
     pub pending_shot: RwLock<Option<PendingShot>>,
     pub active_scroll: RwLock<Option<ActiveScroll>>,
@@ -57,15 +58,17 @@ pub struct UiPlatformInfo {
     pub config_path: String,
     pub supports_global_shortcuts: bool,
     pub app_version: String,
+    pub media_base_url: Option<String>,
 }
 
 #[tauri::command]
-pub fn get_ui_platform_info() -> UiPlatformInfo {
+pub fn get_ui_platform_info(state: State<'_, AppState>) -> UiPlatformInfo {
     UiPlatformInfo {
         modifier_style: modifier_style(),
         config_path: KaptuConfig::default_path().to_string_lossy().into_owned(),
         supports_global_shortcuts: shortcuts::supports_global_shortcuts(),
         app_version: env!("CARGO_PKG_VERSION").to_string(),
+        media_base_url: state.media_base_url.clone(),
     }
 }
 

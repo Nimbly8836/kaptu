@@ -40,6 +40,7 @@
     galleryRefresh,
     gallerySave,
     galleryStitchCollage,
+    getUiPlatformInfo,
     mediaUrl,
   } from "../lib/ipc";
   import type { HistoryRecord } from "../lib/types";
@@ -60,6 +61,8 @@
   let previewStageEl: HTMLDivElement | undefined = $state();
   let refreshing = $state(false);
   let busy = $state(false);
+  let mediaBaseUrl = $state<string | null>(null);
+  let videoPlayError = $state(false);
   let statusToast = $state<string | null>(null);
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -288,6 +291,7 @@
 
   function openPreview(rec: HistoryRecord | null) {
     previewRecord = rec;
+    videoPlayError = false;
     resetPreviewZoom();
   }
 
@@ -448,7 +452,8 @@
     let unlisten: (() => void) | null = null;
 
     void (async () => {
-      const initial = await galleryList();
+      const [initial, info] = await Promise.all([galleryList(), getUiPlatformInfo()]);
+      mediaBaseUrl = info.media_base_url ?? null;
       clampState(initial);
       if (isTauri()) {
         unlisten = await listen<HistoryRecord[]>("kaptu://gallery-updated", (event) => {
@@ -644,16 +649,45 @@
             <div
               class="kaptu-checker relative flex flex-1 items-center justify-center overflow-hidden rounded-[var(--kaptu-radius-md)] border border-[var(--kaptu-border-subtle)] p-4"
             >
-              <!-- svelte-ignore a11y_media_has_caption -->
-              <video
-                src={mediaUrl(previewRecord.frame_key)}
-                poster={frameUrl(previewRecord.frame_key)}
-                controls
-                autoplay
-                loop
-                playsinline
-                class="max-h-full max-w-full rounded-[8px] bg-black shadow-2xl"
-              ></video>
+              {#key previewRecord.id}
+                {#if !videoPlayError}
+                  <!-- svelte-ignore a11y_media_has_caption -->
+                  <video
+                    src={mediaUrl(previewRecord.frame_key, mediaBaseUrl)}
+                    poster={frameUrl(previewRecord.frame_key)}
+                    controls
+                    autoplay
+                    loop
+                    playsinline
+                    onerror={() => (videoPlayError = true)}
+                    class="max-h-full max-w-full rounded-[8px] bg-black shadow-2xl"
+                  ></video>
+                {:else}
+                  <div class="relative flex max-h-full max-w-full flex-col items-center justify-center gap-3">
+                    <img
+                      src={frameUrl(previewRecord.frame_key)}
+                      alt="Video poster preview"
+                      class="max-h-[70%] max-w-full rounded-[8px] opacity-60 shadow-xl"
+                    />
+                    <div class="kaptu-hud flex flex-col items-center gap-2 rounded-[12px] px-4 py-3 text-center">
+                      <span class="text-xs font-medium text-[var(--kaptu-text-primary)]">
+                        Embedded H.264 decoder unavailable in WebView
+                      </span>
+                      <span class="kaptu-mono-nums text-[11px] text-[var(--kaptu-text-muted)]">
+                        Linux: install <code class="text-[var(--kaptu-text-secondary)]">gst-libav</code> for inline MP4 playback
+                      </span>
+                      <button
+                        type="button"
+                        onclick={() => previewRecord && void handleOpenMedia(previewRecord.id)}
+                        class="mt-1 flex items-center gap-1.5 rounded-full bg-[var(--kaptu-accent)] px-3.5 py-1.5 text-xs font-semibold text-slate-950 hover:opacity-90"
+                      >
+                        <ExternalLink size={12} />
+                        <span>Open in System Player</span>
+                      </button>
+                    </div>
+                  </div>
+                {/if}
+              {/key}
 
               {#if focusedIndex > 0}
                 <button
@@ -709,7 +743,9 @@
                   : 'cursor-zoom-in'}"
             >
               <img
-                src={isGif(previewRecord) ? mediaUrl(previewRecord.frame_key) : frameUrl(previewRecord.frame_key)}
+                src={isGif(previewRecord)
+                  ? mediaUrl(previewRecord.frame_key, mediaBaseUrl)
+                  : frameUrl(previewRecord.frame_key)}
                 alt="Full capture preview"
                 draggable="false"
                 style="transform: translate3d({previewPan.x}px, {previewPan.y}px, 0) scale({previewZoom});"
