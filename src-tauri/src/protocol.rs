@@ -68,7 +68,11 @@ impl FrameStore {
     }
 }
 
-fn parse_byte_range(header_val: &str, total_len: u64) -> Option<(u64, u64)> {
+fn parse_byte_range(
+    header_val: &str,
+    total_len: u64,
+    max_open_ended_chunk: Option<u64>,
+) -> Option<(u64, u64)> {
     if total_len == 0 {
         return None;
     }
@@ -90,8 +94,12 @@ fn parse_byte_range(header_val: &str, total_len: u64) -> Option<(u64, u64)> {
         return None;
     }
     let end = if end_s.trim().is_empty() {
-        // Serve up to 2 MiB chunks per open-ended range request so video scrubbing stays snappy.
-        (start.saturating_add(2 * 1024 * 1024 - 1)).min(total_len - 1)
+        match max_open_ended_chunk {
+            Some(cap) => start
+                .saturating_add(cap.saturating_sub(1))
+                .min(total_len - 1),
+            None => total_len - 1,
+        }
     } else {
         end_s.trim().parse::<u64>().ok()?.min(total_len - 1)
     };
@@ -110,7 +118,8 @@ fn serve_media_file(
     let total_len = file.metadata().ok()?.len();
 
     if let Some(raw_range) = range_header {
-        let Some((start, end)) = parse_byte_range(raw_range, total_len) else {
+        let Some((start, end)) = parse_byte_range(raw_range, total_len, Some(4 * 1024 * 1024))
+        else {
             return Response::builder()
                 .status(StatusCode::RANGE_NOT_SATISFIABLE)
                 .header(CONTENT_RANGE, format!("bytes */{total_len}"))
@@ -226,7 +235,9 @@ pub fn handle_kaptu_uri(
 
 fn handle_media_http_conn(mut stream: TcpStream, history: &HistoryStore, expected_token: &str) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
+    // Do not set a short write timeout: when the user pauses a video, the media pipeline applies
+    // TCP backpressure until playback resumes; closing early would abort the stream mid-video.
+    let _ = stream.set_write_timeout(None);
 
     let mut reader = BufReader::new(match stream.try_clone() {
         Ok(s) => s,
@@ -303,7 +314,9 @@ fn handle_media_http_conn(mut stream: TcpStream, history: &HistoryStore, expecte
     let total_len = meta.len();
 
     let (status_line, start, end) = if let Some(ref raw_range) = range_header {
-        let Some((s, e)) = parse_byte_range(raw_range, total_len) else {
+        // Per RFC 9110 §14.1.2, open-ended `Range: bytes=start-` MUST stream all the way to EOF
+        // (truncating open-ended ranges causes GStreamer/WebKitGTK to emit EOS mid-video!).
+        let Some((s, e)) = parse_byte_range(raw_range, total_len, None) else {
             let hdr = format!(
                 "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */{total_len}\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
             );
@@ -468,7 +481,7 @@ mod tests {
             )
             .unwrap();
 
-        let base = spawn_media_http_server(history).expect("bind loopback media server");
+        let base = spawn_media_http_server(history.clone()).expect("bind loopback media server");
         let rest = base.strip_prefix("http://").unwrap();
         let (addr, prefix) = rest.split_once('/').unwrap();
 
@@ -496,6 +509,40 @@ mod tests {
         let mut out2 = Vec::new();
         s2.read_to_end(&mut out2).unwrap();
         assert!(String::from_utf8_lossy(&out2).starts_with("HTTP/1.1 403 Forbidden"));
+
+        // 3. Open-ended `Range: bytes=44-` on a >3 MiB file must stream all the way to EOF!
+        let big_path = dir.join("big.mp4");
+        let big_len = 3 * 1024 * 1024 + 123;
+        std::fs::write(&big_path, vec![0xABu8; big_len]).unwrap();
+        let big_rec = history
+            .push_recording(
+                1280,
+                720,
+                kaptu_core::HistoryMediaType::Video,
+                9000,
+                big_path.to_string_lossy().into_owned(),
+                b"\x89PNG\r\n\x1a\n",
+                true,
+                10,
+            )
+            .unwrap();
+        let mut s3 = TcpStream::connect(addr).unwrap();
+        let open_req = format!(
+            "GET /{prefix}/{} HTTP/1.1\r\nHost: {addr}\r\nRange: bytes=44-\r\n\r\n",
+            big_rec.frame_key
+        );
+        s3.write_all(open_req.as_bytes()).unwrap();
+        let mut out3 = Vec::new();
+        s3.read_to_end(&mut out3).unwrap();
+        let expected_hdr = format!("Content-Range: bytes 44-{}/{big_len}", big_len - 1);
+        let hdr_end = out3
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .expect("HTTP header separator");
+        let hdr_str = std::str::from_utf8(&out3[..hdr_end]).unwrap();
+        assert!(hdr_str.starts_with("HTTP/1.1 206 Partial Content"));
+        assert!(hdr_str.contains(&expected_hdr));
+        assert_eq!(out3.len() - (hdr_end + 4), big_len - 44);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
