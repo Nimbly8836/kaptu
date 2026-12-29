@@ -29,7 +29,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self' kaptu: http://kaptu.localhost; img-src 'self' data: blob: kaptu: http://kaptu.localhost; connect-src 'self' kaptu: http://kaptu.localhost blob:; style-src 'self' 'unsafe-inline'"
+      "csp": "default-src 'self' kaptu: http://kaptu.localhost; img-src 'self' data: blob: kaptu: http://kaptu.localhost http://127.0.0.1:*; media-src 'self' blob: kaptu: http://kaptu.localhost http://127.0.0.1:*; connect-src 'self' kaptu: http://kaptu.localhost http://127.0.0.1:* blob:; style-src 'self' 'unsafe-inline'"
     }
   },
   "bundle": {
