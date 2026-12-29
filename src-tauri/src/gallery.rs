@@ -1,7 +1,7 @@
 use std::fs;
 
 use kaptu_core::pack::{pack_files_to_zip, stitch_pngs_to_collage};
-use kaptu_core::{CaptureMode, HistoryRecord};
+use kaptu_core::{CaptureMode, HistoryMediaType, HistoryRecord};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 use tracing::info;
@@ -136,7 +136,7 @@ pub fn close_gallery(app: &AppHandle) {
     });
 }
 
-pub fn emit_gallery_update(app: &AppHandle) {
+pub(crate) fn emit_gallery_update(app: &AppHandle) {
     let state = app.state::<AppState>();
     let records = state.history.list();
     let app_handle = app.clone();
@@ -156,6 +156,25 @@ pub fn refresh_gallery(app: &AppHandle) -> Result<Vec<HistoryRecord>, String> {
 
 pub fn copy_record(app: &AppHandle, id: Uuid) -> Result<(), String> {
     let state = app.state::<AppState>();
+    let rec = state
+        .history
+        .get(id)
+        .ok_or_else(|| "capture not found in history".to_string())?;
+    if rec.media_type != HistoryMediaType::Image {
+        let media_path = rec
+            .media_path
+            .as_deref()
+            .or(rec.saved_path.as_deref())
+            .ok_or_else(|| "recording file path unavailable".to_string())?;
+        state
+            .services
+            .clipboard
+            .write_text(media_path)
+            .map_err(|err| err.to_string())?;
+        let _ = state.history.mark_copied(id);
+        emit_gallery_update(app);
+        return Ok(());
+    }
     let png = state
         .history
         .read_png(id)
@@ -168,6 +187,45 @@ pub fn copy_record(app: &AppHandle, id: Uuid) -> Result<(), String> {
         .map_err(|err| err.to_string())?;
     let _ = state.history.mark_copied(id);
     emit_gallery_update(app);
+    Ok(())
+}
+
+/// Open a saved video/GIF recording in the system default media player.
+pub fn open_media_record(app: &AppHandle, id: Uuid) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let rec = state
+        .history
+        .get(id)
+        .ok_or_else(|| "recording not found in history".to_string())?;
+    let media_path = rec
+        .media_path
+        .as_deref()
+        .or(rec.saved_path.as_deref())
+        .ok_or_else(|| "recording file not found on disk".to_string())?;
+
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(media_path)
+            .spawn()
+            .map_err(|err| err.to_string())?;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("cmd")
+            .creation_flags(0x0800_0000)
+            .args(["/C", "start", "", media_path])
+            .spawn()
+            .map_err(|err| err.to_string())?;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(media_path)
+            .spawn()
+            .map_err(|err| err.to_string())?;
+    }
     Ok(())
 }
 
@@ -186,6 +244,25 @@ pub fn save_records(app: &AppHandle, ids: &[Uuid]) -> Result<BatchSaveResult, St
 
     let mut saved_paths = Vec::with_capacity(ids.len());
     for &id in ids {
+        if let Some(rec) = state.history.get(id)
+            && rec.media_type != HistoryMediaType::Image
+            && let Some(src_str) = rec.media_path.as_deref().or(rec.saved_path.as_deref())
+        {
+            let src = std::path::Path::new(src_str);
+            if src.is_file() {
+                let ext = src.extension().and_then(|e| e.to_str()).unwrap_or(
+                    if rec.media_type == HistoryMediaType::Gif {
+                        "gif"
+                    } else {
+                        "mp4"
+                    },
+                );
+                let out_path = config.next_output_path(ext);
+                fs::copy(src, &out_path).map_err(|err| err.to_string())?;
+                saved_paths.push(out_path.to_string_lossy().into_owned());
+                continue;
+            }
+        }
         let Some(png) = state.history.read_png(id).map_err(|err| err.to_string())? else {
             continue;
         };
@@ -223,6 +300,23 @@ pub fn pack_records_to_zip(app: &AppHandle, ids: &[Uuid]) -> Result<PackZipResul
 
     let mut owned_entries: Vec<(String, Vec<u8>)> = Vec::with_capacity(ids.len());
     for (idx, &id) in ids.iter().enumerate() {
+        if let Some(rec) = state.history.get(id)
+            && rec.media_type != HistoryMediaType::Image
+            && let Some(src_str) = rec.media_path.as_deref().or(rec.saved_path.as_deref())
+            && let Ok(bytes) = fs::read(src_str)
+        {
+            let ext = std::path::Path::new(src_str)
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("mp4");
+            let name = format!(
+                "kaptu_{:02}_{}.{ext}",
+                idx + 1,
+                &id.simple().to_string()[..8]
+            );
+            owned_entries.push((name, bytes));
+            continue;
+        }
         let Some(png) = state.history.read_png(id).map_err(|err| err.to_string())? else {
             continue;
         };

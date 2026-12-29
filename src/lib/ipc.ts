@@ -10,6 +10,7 @@ import type {
   ExportSpec,
   HistoryRecord,
   KaptuConfig,
+  KeystrokeDisplayMode,
   ModifierStyle,
   NormalizedRect,
   OcrCompleteResult,
@@ -43,6 +44,8 @@ const FALLBACK_CONFIG: KaptuConfig = {
     quick_access_always_on_top: true,
     quick_access_auto_dismiss_secs: 0,
     capture_delay_secs: 0,
+    recording_keystroke_mode: "all_keys",
+    recording_cursor_halo: true,
   },
   annotation: {
     color: { r: 244, g: 63, b: 94, a: 255 },
@@ -389,6 +392,11 @@ export async function galleryOpenPin(id: string): Promise<void> {
   await invoke("gallery_open_pin", { id });
 }
 
+export async function galleryOpenMedia(id: string): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("gallery_open_media", { id });
+}
+
 export async function editorExportCopy(
   frameKey: string,
   spec: ExportSpec,
@@ -467,6 +475,8 @@ export async function getRecordingProgress(): Promise<RecordingProgress | null> 
 export interface InputHudConfig {
   show_keystrokes: boolean;
   show_mouse_clicks: boolean;
+  keystroke_mode?: KeystrokeDisplayMode;
+  cursor_halo?: boolean;
   display_x: number;
   display_y: number;
   display_width: number;
@@ -502,6 +512,19 @@ export function frameUrl(sessionId: string): string {
     return `http://kaptu.localhost/frame/${encoded}`;
   }
   return `kaptu://frame/${encoded}`;
+}
+
+/** Zero-Base64 video/GIF streaming URL with HTTP Range support via `kaptu://media/{key}`. */
+export function mediaUrl(frameKey: string): string {
+  const encoded = encodeURIComponent(frameKey);
+  if (
+    typeof window !== "undefined" &&
+    window.location.protocol === "http:" &&
+    window.location.hostname.endsWith(".localhost")
+  ) {
+    return `http://kaptu.localhost/media/${encoded}`;
+  }
+  return `kaptu://media/${encoded}`;
 }
 
 /**

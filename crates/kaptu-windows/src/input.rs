@@ -124,11 +124,23 @@ mod imp {
             .name("kaptu-win32-input".to_string())
             .spawn(move || {
                 let mut prev_state = [false; 256];
+                let mut prev_pt: Option<(i32, i32)> = None;
                 while !stop_thread.load(Ordering::SeqCst) {
                     let ctrl = key_down(0x11);
                     let shift = key_down(0x10);
                     let alt = key_down(0x12);
                     let win_key = key_down(0x5B) || key_down(0x5C);
+
+                    let mut cur_pt = POINT::default();
+                    unsafe { GetCursorPos(&mut cur_pt) };
+                    if prev_pt != Some((cur_pt.x, cur_pt.y)) {
+                        prev_pt = Some((cur_pt.x, cur_pt.y));
+                        callback(InputEvent::MouseMove {
+                            x: f64::from(cur_pt.x),
+                            y: f64::from(cur_pt.y),
+                            unix_ms: now_unix_ms(),
+                        });
+                    }
 
                     for &(vk, button) in &[
                         (0x01, MouseButton::Left),
@@ -137,12 +149,17 @@ mod imp {
                     ] {
                         let down = key_down(vk);
                         if down && !prev_state[vk as usize] {
-                            let mut pt = POINT::default();
-                            unsafe { GetCursorPos(&mut pt) };
                             callback(InputEvent::MouseClick {
                                 button,
-                                x: f64::from(pt.x),
-                                y: f64::from(pt.y),
+                                x: f64::from(cur_pt.x),
+                                y: f64::from(cur_pt.y),
+                                unix_ms: now_unix_ms(),
+                            });
+                        } else if !down && prev_state[vk as usize] {
+                            callback(InputEvent::MouseUp {
+                                button,
+                                x: f64::from(cur_pt.x),
+                                y: f64::from(cur_pt.y),
                                 unix_ms: now_unix_ms(),
                             });
                         }

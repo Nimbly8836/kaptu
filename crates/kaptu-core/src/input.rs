@@ -31,6 +31,17 @@ pub enum InputEvent {
         y: f64,
         unix_ms: i64,
     },
+    MouseUp {
+        button: MouseButton,
+        x: f64,
+        y: f64,
+        unix_ms: i64,
+    },
+    MouseMove {
+        x: f64,
+        y: f64,
+        unix_ms: i64,
+    },
 }
 
 /// RAII handle that stops an active global [`InputMonitor`] session when dropped.

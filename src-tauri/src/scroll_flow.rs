@@ -4,9 +4,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+#[cfg(not(target_os = "linux"))]
+use kaptu_core::ScreenCorner;
 use kaptu_core::{
-    CaptureMode, DisplayFrameMeta, NormalizedRect, ScreenCorner, ScrollStitchOutcome,
-    ScrollStitcher,
+    CaptureMode, DisplayFrameMeta, NormalizedRect, ScrollStitchOutcome, ScrollStitcher,
 };
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
@@ -96,19 +97,28 @@ fn show_scroll_bar_window(
             let state = app_main.state::<AppState>();
             let handle = overlay_handle_for_window(&window);
             let _ = state.services.overlay.set_capture_excluded(&handle, true);
+            #[cfg(not(target_os = "linux"))]
             let _ = state.services.overlay.configure_floating_panel(
                 &handle,
                 ScreenCorner::TopRight,
                 24,
                 24,
             );
+            #[cfg(target_os = "linux")]
+            let (pos_x, pos_y) = (
+                (bar_x - display_meta.logical_x).max(0.0),
+                (bar_y - display_meta.logical_y).max(0.0),
+            );
+            #[cfg(not(target_os = "linux"))]
+            let (pos_x, pos_y) = (bar_x, bar_y);
+
             let positioned = state
                 .services
                 .overlay
                 .position_floating_window(
                     &handle,
-                    bar_x,
-                    bar_y,
+                    pos_x,
+                    pos_y,
                     SCROLL_BAR_WIDTH,
                     SCROLL_BAR_HEIGHT,
                 )

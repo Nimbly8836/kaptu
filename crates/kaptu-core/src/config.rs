@@ -17,6 +17,17 @@ pub enum ScreenCorner {
     BottomRight,
 }
 
+/// Which keystrokes are visualized in the screen recording HUD overlay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum KeystrokeDisplayMode {
+    /// Display every key press (typing + shortcuts).
+    #[default]
+    AllKeys,
+    /// Display only shortcut combinations (with Ctrl / Alt / Shift / Super) and special command keys.
+    ShortcutsOnly,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GeneralConfig {
@@ -36,6 +47,10 @@ pub struct GeneralConfig {
     /// `0` disables automatic dismissal.
     pub quick_access_auto_dismiss_secs: u32,
     pub capture_delay_secs: u32,
+    /// Choose whether recording HUD shows all typed keys or shortcut combos only.
+    pub recording_keystroke_mode: KeystrokeDisplayMode,
+    /// Show a soft cursor spotlight halo & active drag ring during screen recording.
+    pub recording_cursor_halo: bool,
 }
 
 impl Default for GeneralConfig {
@@ -56,6 +71,8 @@ impl Default for GeneralConfig {
             quick_access_always_on_top: true,
             quick_access_auto_dismiss_secs: 0,
             capture_delay_secs: 0,
+            recording_keystroke_mode: KeystrokeDisplayMode::AllKeys,
+            recording_cursor_halo: true,
         }
     }
 }

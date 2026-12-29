@@ -15,13 +15,13 @@ pub mod state;
 pub mod traits;
 
 pub use action::Action;
-pub use config::{KaptuConfig, ScreenCorner};
+pub use config::{KaptuConfig, KeystrokeDisplayMode, ScreenCorner};
 pub use error::{KaptuError, Result};
 pub use geometry::{
     CapturedFrame, DisplayFrameMeta, LogicalPoint, LogicalSize, NormalizedRect, PhysicalRect,
     WindowInfo,
 };
-pub use history::{HistoryRecord, HistoryStore};
+pub use history::{HistoryMediaType, HistoryRecord, HistoryStore};
 pub use input::{InputEvent, InputMonitor, InputMonitorGuard, MouseButton, NoopInputGuard};
 pub use recording::{
     GifStreamWriter, RecordingCompleteResult, RecordingFormat, RecordingProgress, RecordingSpec,

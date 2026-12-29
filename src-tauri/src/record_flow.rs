@@ -9,10 +9,12 @@ use std::time::{Duration, Instant};
 
 use image::RgbaImage;
 use image::imageops::{self, FilterType};
+#[cfg(not(target_os = "linux"))]
+use kaptu_core::ScreenCorner;
 use kaptu_core::{
-    DisplayFrameMeta, GifStreamWriter, InputEvent, InputMonitorGuard, NormalizedRect,
-    RecordingCompleteResult, RecordingFormat, RecordingProgress, RecordingSpec, ScreenCorner,
-    compute_scaled_dimensions,
+    DisplayFrameMeta, GifStreamWriter, HistoryMediaType, InputEvent, InputMonitorGuard,
+    KeystrokeDisplayMode, NormalizedRect, RecordingCompleteResult, RecordingFormat,
+    RecordingProgress, RecordingSpec, compute_scaled_dimensions,
 };
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
@@ -32,6 +34,8 @@ const RECORD_BAR_HEIGHT: f64 = 64.0;
 pub struct InputHudConfigPayload {
     pub show_keystrokes: bool,
     pub show_mouse_clicks: bool,
+    pub keystroke_mode: KeystrokeDisplayMode,
+    pub cursor_halo: bool,
     pub display_x: f64,
     pub display_y: f64,
     pub display_width: f64,
@@ -65,6 +69,7 @@ pub struct ActiveRecording {
     pub stop_timer: Arc<AtomicBool>,
     pub display: DisplayFrameMeta,
     pub selection: NormalizedRect,
+    pub poster_png: Option<Vec<u8>>,
     pub input_guard: Option<Box<dyn InputMonitorGuard>>,
     pub hint: Option<String>,
     backend: Mutex<Option<RecorderBackendHandle>>,
@@ -101,9 +106,22 @@ pub fn show_hud_layer(
 ) {
     let app_handle = app.clone();
     let display_meta = display.clone();
+    let (keystroke_mode, cursor_halo) = app
+        .state::<AppState>()
+        .config
+        .read()
+        .map(|cfg| {
+            (
+                cfg.general.recording_keystroke_mode,
+                cfg.general.recording_cursor_halo,
+            )
+        })
+        .unwrap_or((KeystrokeDisplayMode::AllKeys, true));
     let payload = InputHudConfigPayload {
         show_keystrokes,
         show_mouse_clicks,
+        keystroke_mode,
+        cursor_halo,
         display_x: display.logical_x,
         display_y: display.logical_y,
         display_width: display.logical_width,
@@ -198,7 +216,8 @@ pub fn hide_hud_layer(app: &AppHandle) {
 }
 
 /// Compute a smart initial position for a freely draggable floating pill (`record-bar`,
-/// `scroll-bar`, or `countdown`) strictly OUTSIDE `selection` (`below -> above -> top-center`).
+/// `scroll-bar`, or `countdown`) strictly OUTSIDE `selection`
+/// (`below -> above -> right -> left -> top-center`).
 pub fn compute_floating_bar_position(
     display: &DisplayFrameMeta,
     selection: NormalizedRect,
@@ -206,25 +225,37 @@ pub fn compute_floating_bar_position(
     bar_h: f64,
 ) -> (f64, f64) {
     let margin = 18.0;
-    let center_x = selection.x + selection.width * 0.5 - bar_w * 0.5;
+    let gap = 16.0;
     let min_x = display.logical_x + margin;
     let max_x = (display.logical_x + display.logical_width - bar_w - margin).max(min_x);
-    let x = center_x.clamp(min_x, max_x);
+    let min_y = display.logical_y + 42.0;
+    let max_y = (display.logical_y + display.logical_height - bar_h - 24.0).max(min_y);
 
-    let below_y = selection.y + selection.height + 16.0;
-    let max_y = display.logical_y + display.logical_height - bar_h - 24.0;
-    let above_y = selection.y - bar_h - 16.0;
-    let min_y = display.logical_y + 38.0;
+    let center_x = (selection.x + selection.width * 0.5 - bar_w * 0.5).clamp(min_x, max_x);
+    let center_y = (selection.y + selection.height * 0.5 - bar_h * 0.5).clamp(min_y, max_y);
 
-    let y = if below_y <= max_y {
-        below_y
-    } else if above_y >= min_y {
-        above_y
-    } else {
-        min_y
-    };
+    let below_y = selection.y + selection.height + gap;
+    if below_y <= max_y {
+        return (center_x, below_y);
+    }
 
-    (x, y)
+    let above_y = selection.y - bar_h - gap;
+    if above_y >= min_y {
+        return (center_x, above_y);
+    }
+
+    let right_x = selection.x + selection.width + gap;
+    if right_x <= max_x {
+        return (right_x, center_y);
+    }
+
+    let left_x = selection.x - bar_w - gap;
+    if left_x >= min_x {
+        return (left_x, center_y);
+    }
+
+    // Fullscreen fallback: park unobtrusively at top-center (also excluded from capture).
+    (center_x, min_y)
 }
 
 fn show_record_bar_window(
@@ -269,21 +300,30 @@ fn show_record_bar_window(
             let handle = overlay_handle_for_window(&window);
             let _ = state.services.overlay.set_capture_excluded(&handle, true);
             // On macOS, NSStatusWindowLevel + Stationary prevents yabai from tiling the floating pill;
-            // on Linux, layer-shell anchors it neatly at TopRight and `show_passive_overlay` elevates it
-            // to Layer::Overlay strictly above the passive `input-hud`.
+            // on Linux, `position_floating_window` anchors TOP|LEFT at exact monitor-local offsets
+            // strictly OUTSIDE `selection` (and `show_passive_overlay` sets `no_screen_share = true`).
+            #[cfg(not(target_os = "linux"))]
             let _ = state.services.overlay.configure_floating_panel(
                 &handle,
                 ScreenCorner::TopRight,
                 24,
                 24,
             );
+            #[cfg(target_os = "linux")]
+            let (pos_x, pos_y) = (
+                (bar_x - display_meta.logical_x).max(0.0),
+                (bar_y - display_meta.logical_y).max(0.0),
+            );
+            #[cfg(not(target_os = "linux"))]
+            let (pos_x, pos_y) = (bar_x, bar_y);
+
             let positioned = state
                 .services
                 .overlay
                 .position_floating_window(
                     &handle,
-                    bar_x,
-                    bar_y,
+                    pos_x,
+                    pos_y,
                     RECORD_BAR_WIDTH,
                     RECORD_BAR_HEIGHT,
                 )
@@ -395,6 +435,24 @@ pub fn start_recording(app: &AppHandle, spec: RecordingSpec) -> Result<Recording
     let elapsed_ms = Arc::new(AtomicU64::new(0));
     let mut hud_hint: Option<String> = None;
 
+    // Capture a lightweight PNG poster thumbnail of the recorded region before starting the
+    // encoder so finished videos & GIFs appear immediately in the 3×3 Capture Gallery.
+    let poster_png = state
+        .services
+        .capture
+        .capture_region(&target.id, spec.selection)
+        .ok()
+        .and_then(|(rect, rgba)| {
+            let (tw, th) = compute_scaled_dimensions(rect.width, rect.height, 960);
+            if tw == rect.width && th == rect.height {
+                kaptu_core::render::encode_rgba_to_png(rect.width, rect.height, &rgba).ok()
+            } else {
+                let img = RgbaImage::from_raw(rect.width, rect.height, rgba)?;
+                let resized = imageops::resize(&img, tw, th, FilterType::Triangle);
+                kaptu_core::render::encode_rgba_to_png(tw, th, resized.as_raw()).ok()
+            }
+        });
+
     // Single yabai/Hyprland-safe click-through overlay renders the dashed border + keystrokes + clicks.
     // Exclude from capture only when neither keystrokes nor clicks are requested.
     show_hud_layer(
@@ -421,7 +479,9 @@ pub fn start_recording(app: &AppHandle, spec: RecordingSpec) -> Result<Recording
                 }
                 let allow = match &event {
                     InputEvent::KeyDown { .. } => keys_flag.load(Ordering::Relaxed),
-                    InputEvent::MouseClick { .. } => clicks_flag.load(Ordering::Relaxed),
+                    InputEvent::MouseClick { .. }
+                    | InputEvent::MouseUp { .. }
+                    | InputEvent::MouseMove { .. } => clicks_flag.load(Ordering::Relaxed),
                 };
                 if allow && let Some(win) = app_ev.get_webview_window("input-hud") {
                     let _ = win.emit("kaptu://input-event", &event);
@@ -491,6 +551,7 @@ pub fn start_recording(app: &AppHandle, spec: RecordingSpec) -> Result<Recording
             stop_timer: stop_timer.clone(),
             display: target.clone(),
             selection: spec.selection,
+            poster_png,
             input_guard,
             hint: hud_hint.clone(),
             backend: Mutex::new(Some(backend_handle)),
@@ -964,9 +1025,21 @@ pub fn toggle_recording_hud(
         if let Some(m) = show_mouse_clicks {
             active.show_mouse_clicks.store(m, Ordering::Relaxed);
         }
+        let (keystroke_mode, cursor_halo) = state
+            .config
+            .read()
+            .map(|cfg| {
+                (
+                    cfg.general.recording_keystroke_mode,
+                    cfg.general.recording_cursor_halo,
+                )
+            })
+            .unwrap_or((KeystrokeDisplayMode::AllKeys, true));
         let payload = InputHudConfigPayload {
             show_keystrokes: active.show_keystrokes.load(Ordering::Relaxed),
             show_mouse_clicks: active.show_mouse_clicks.load(Ordering::Relaxed),
+            keystroke_mode,
+            cursor_halo,
             display_x: active.display.logical_x,
             display_y: active.display.logical_y,
             display_width: active.display.logical_width,
@@ -1037,6 +1110,37 @@ pub fn stop_recording(app: &AppHandle) -> Result<RecordingCompleteResult, String
     let path_str = active.output_path.to_string_lossy().into_owned();
     let copied_path = state.services.clipboard.write_text(&path_str).is_ok();
 
+    if size_bytes > 0
+        && let Ok(cfg) = state.config.read()
+        && cfg.history.enabled
+    {
+        let poster = active.poster_png.unwrap_or_else(|| {
+            // Minimal 16x9 dark fallback poster PNG if initial capture wasn't available.
+            let fallback = [18u8, 20, 28, 255].repeat(16 * 9);
+            kaptu_core::render::encode_rgba_to_png(16, 9, &fallback).unwrap_or_default()
+        });
+        if !poster.is_empty() {
+            let media_type = match active.format {
+                RecordingFormat::Mp4 => HistoryMediaType::Video,
+                RecordingFormat::Gif => HistoryMediaType::Gif,
+            };
+            if let Err(err) = state.history.push_recording(
+                active.width,
+                active.height,
+                media_type,
+                duration_ms,
+                path_str.clone(),
+                &poster,
+                copied_path,
+                cfg.history.max_entries,
+            ) {
+                warn!(error = %err, "failed to add recording to gallery history");
+            } else {
+                crate::gallery::emit_gallery_update(app);
+            }
+        }
+    }
+
     info!(
         path = %path_str,
         duration_ms,
@@ -1056,4 +1160,60 @@ pub fn stop_recording(app: &AppHandle) -> Result<RecordingCompleteResult, String
         size_bytes,
         copied_path,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_display() -> DisplayFrameMeta {
+        DisplayFrameMeta {
+            id: "DP-1".into(),
+            name: "DP-1".into(),
+            logical_x: 0.0,
+            logical_y: 0.0,
+            logical_width: 1920.0,
+            logical_height: 1080.0,
+            physical_width: 1920,
+            physical_height: 1080,
+            scale_factor: 1.0,
+            is_primary: true,
+        }
+    }
+
+    fn rect(x: f64, y: f64, width: f64, height: f64) -> NormalizedRect {
+        NormalizedRect {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    #[test]
+    fn floating_bar_prefers_below_above_right_left_outside_selection() {
+        let disp = sample_display();
+        let bar_w = 400.0;
+        let bar_h = 56.0;
+
+        // 1. Center box -> placed strictly below.
+        let center = rect(400.0, 200.0, 600.0, 400.0);
+        let (_, y1) = compute_floating_bar_position(&disp, center, bar_w, bar_h);
+        assert!(y1 >= center.y + center.height + 16.0);
+
+        // 2. Bottom box -> placed strictly above.
+        let bottom = rect(400.0, 620.0, 600.0, 440.0);
+        let (_, y2) = compute_floating_bar_position(&disp, bottom, bar_w, bar_h);
+        assert!(y2 + bar_h <= bottom.y - 16.0);
+
+        // 3. Tall left-aligned box -> placed strictly to the right.
+        let tall_left = rect(40.0, 20.0, 800.0, 1040.0);
+        let (x3, _) = compute_floating_bar_position(&disp, tall_left, bar_w, bar_h);
+        assert!(x3 >= tall_left.x + tall_left.width + 16.0);
+
+        // 4. Tall right-aligned box -> placed strictly to the left.
+        let tall_right = rect(1080.0, 20.0, 800.0, 1040.0);
+        let (x4, _) = compute_floating_bar_position(&disp, tall_right, bar_w, bar_h);
+        assert!(x4 + bar_w <= tall_right.x - 16.0);
+    }
 }

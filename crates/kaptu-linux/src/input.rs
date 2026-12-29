@@ -174,6 +174,8 @@ impl InputMonitor for LinuxEvdevInputMonitor {
                 // tv_sec (8), tv_usec (8), type (2), code (2), value (4)
                 const EV_SIZE: usize = 24;
                 const EV_KEY: u16 = 1;
+                const EV_REL: u16 = 2;
+                const EV_ABS: u16 = 3;
                 const BTN_LEFT: u16 = 0x110;
                 const BTN_RIGHT: u16 = 0x111;
                 const BTN_MIDDLE: u16 = 0x112;
@@ -182,10 +184,13 @@ impl InputMonitor for LinuxEvdevInputMonitor {
                 let mut shift = false;
                 let mut alt = false;
                 let mut super_key = false;
+                let mut last_move_ms: i64 = 0;
+                let mut last_pos: Option<(f64, f64)> = None;
                 let mut buf = [0u8; EV_SIZE * 16];
 
                 while !stop_thread.load(Ordering::SeqCst) {
                     let mut any_data = false;
+                    let mut saw_motion = false;
                     for file in &mut files {
                         loop {
                             match file.read(&mut buf) {
@@ -197,6 +202,10 @@ impl InputMonitor for LinuxEvdevInputMonitor {
                                         let value = i32::from_ne_bytes([
                                             chunk[20], chunk[21], chunk[22], chunk[23],
                                         ]);
+                                        if ev_type == EV_REL || ev_type == EV_ABS {
+                                            saw_motion = true;
+                                            continue;
+                                        }
                                         if ev_type != EV_KEY {
                                             continue;
                                         }
@@ -221,25 +230,38 @@ impl InputMonitor for LinuxEvdevInputMonitor {
                                             _ => {}
                                         }
 
-                                        // Only emit on fresh press (`value == 1`).
-                                        if value != 1 {
-                                            continue;
-                                        }
-
                                         if matches!(code, BTN_LEFT | BTN_RIGHT | BTN_MIDDLE) {
                                             let button = match code {
                                                 BTN_LEFT => MouseButton::Left,
                                                 BTN_RIGHT => MouseButton::Right,
                                                 _ => MouseButton::Middle,
                                             };
-                                            if let Some((x, y)) = hyprland_cursor_pos() {
+                                            if value == 1
+                                                && let Some((x, y)) = hyprland_cursor_pos()
+                                            {
+                                                last_pos = Some((x, y));
                                                 callback(InputEvent::MouseClick {
                                                     button,
                                                     x,
                                                     y,
                                                     unix_ms: now_unix_ms(),
                                                 });
+                                            } else if value == 0
+                                                && let Some((x, y)) = hyprland_cursor_pos()
+                                            {
+                                                last_pos = Some((x, y));
+                                                callback(InputEvent::MouseUp {
+                                                    button,
+                                                    x,
+                                                    y,
+                                                    unix_ms: now_unix_ms(),
+                                                });
                                             }
+                                            continue;
+                                        }
+
+                                        // Only emit keystrokes on fresh press (`value == 1`).
+                                        if value != 1 {
                                             continue;
                                         }
 
@@ -266,6 +288,22 @@ impl InputMonitor for LinuxEvdevInputMonitor {
                                     }
                                 }
                                 _ => break,
+                            }
+                        }
+                    }
+
+                    if saw_motion {
+                        let now = now_unix_ms();
+                        if now - last_move_ms >= 16
+                            && let Some((x, y)) = hyprland_cursor_pos()
+                        {
+                            let moved = last_pos
+                                .map(|(px, py)| (x - px).abs() >= 1.0 || (y - py).abs() >= 1.0)
+                                .unwrap_or(true);
+                            if moved {
+                                last_move_ms = now;
+                                last_pos = Some((x, y));
+                                callback(InputEvent::MouseMove { x, y, unix_ms: now });
                             }
                         }
                     }

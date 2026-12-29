@@ -48,6 +48,19 @@ export type InputEvent =
       x: number;
       y: number;
       unix_ms: number;
+    }
+  | {
+      type: "mouse_up";
+      button: MouseButton;
+      x: number;
+      y: number;
+      unix_ms: number;
+    }
+  | {
+      type: "mouse_move";
+      x: number;
+      y: number;
+      unix_ms: number;
     };
 
 export type RecordingFormat = "mp4" | "gif";
@@ -176,6 +189,8 @@ export interface QuickAccessItem {
   frame_key: string;
 }
 
+export type HistoryMediaType = "image" | "video" | "gif";
+
 export interface HistoryRecord {
   id: string;
   created_at_unix_ms: number;
@@ -186,6 +201,9 @@ export interface HistoryRecord {
   saved_path: string | null;
   filename: string;
   frame_key: string;
+  media_type?: HistoryMediaType;
+  duration_ms?: number | null;
+  media_path?: string | null;
 }
 
 export interface PackZipResult {
@@ -379,6 +397,8 @@ export interface EditorExportResult {
 
 export type ScreenCorner = "top_left" | "top_right" | "bottom_left" | "bottom_right";
 
+export type KeystrokeDisplayMode = "all_keys" | "shortcuts_only";
+
 export interface GeneralConfig {
   save_dir: string;
   filename_template: string;
@@ -392,6 +412,8 @@ export interface GeneralConfig {
   quick_access_always_on_top: boolean;
   quick_access_auto_dismiss_secs: number;
   capture_delay_secs: number;
+  recording_keystroke_mode: KeystrokeDisplayMode;
+  recording_cursor_halo: boolean;
 }
 
 export interface AnnotationDefaults {

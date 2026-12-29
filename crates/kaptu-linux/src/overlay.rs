@@ -456,8 +456,8 @@ impl OverlaySurface for LayerShellOverlaySurface {
     fn position_floating_window(
         &self,
         handle: &OverlayHandle,
-        _x: f64,
-        _y: f64,
+        x: f64,
+        y: f64,
         width: f64,
         height: f64,
     ) -> Result<bool> {
@@ -473,12 +473,30 @@ impl OverlaySurface for LayerShellOverlaySurface {
         // preferred size (`size_request`), NOT `default_size` — without `set_size_request`,
         // an empty/loading WebKitWebView reports 0x0 and Wayland refuses to map it!
         unsafe {
+            // For `record-bar` and `scroll-bar`, anchor strictly at TOP|LEFT with exact
+            // display-local margins computed OUTSIDE the capture/recording selection so the
+            // floating control bar NEVER sits inside the recorded area!
+            if handle.window_label == "record-bar" || handle.window_label == "scroll-bar" {
+                Self::ensure_layer_window(win);
+                let mx = x.round().max(0.0) as std::ffi::c_int;
+                let my = y.round().max(0.0) as std::ffi::c_int;
+                ffi::gtk_layer_set_anchor(win, ffi::GTK_LAYER_SHELL_EDGE_LEFT, 1);
+                ffi::gtk_layer_set_anchor(win, ffi::GTK_LAYER_SHELL_EDGE_TOP, 1);
+                ffi::gtk_layer_set_anchor(win, ffi::GTK_LAYER_SHELL_EDGE_RIGHT, 0);
+                ffi::gtk_layer_set_anchor(win, ffi::GTK_LAYER_SHELL_EDGE_BOTTOM, 0);
+                ffi::gtk_layer_set_margin(win, ffi::GTK_LAYER_SHELL_EDGE_LEFT, mx);
+                ffi::gtk_layer_set_margin(win, ffi::GTK_LAYER_SHELL_EDGE_TOP, my);
+                ffi::gtk_layer_set_margin(win, ffi::GTK_LAYER_SHELL_EDGE_RIGHT, 0);
+                ffi::gtk_layer_set_margin(win, ffi::GTK_LAYER_SHELL_EDGE_BOTTOM, 0);
+            }
             ffi::gtk_widget_set_size_request(win, w, h);
             ffi::gtk_window_set_default_size(win, w, h);
             ffi::gtk_window_resize(win, w, h);
         }
         tracing::info!(
             window = %handle.window_label,
+            x = x.round() as i32,
+            y = y.round() as i32,
             width = w,
             height = h,
             "sized gtk-layer-shell floating window"
@@ -519,10 +537,15 @@ impl OverlaySurface for LayerShellOverlaySurface {
                 }
             } else {
                 // Interactive floating control pill (record-bar / scroll-bar / quick-access):
-                // place record-bar & scroll-bar on Layer::Overlay above the passive HUD.
+                // place record-bar & scroll-bar on Layer::Overlay above the passive HUD, and
+                // register Hyprland `no_screen_share = true` so the floating bar is NEVER
+                // recorded into screen recordings (even during fullscreen captures!).
                 if handle.window_label == "record-bar" || handle.window_label == "scroll-bar" {
                     ffi::gtk_layer_set_namespace(win, c"kaptu-controls".as_ptr());
                     ffi::gtk_layer_set_layer(win, ffi::GTK_LAYER_SHELL_LAYER_OVERLAY);
+                    let _ = Self::try_hyprland_ipc(
+                        "eval hl.layer_rule({ name = \"kaptu-controls-noshare\", match = { namespace = \"^kaptu-controls$\" }, no_screen_share = true })",
+                    );
                 }
                 if let Some(disp) = display {
                     let monitor = Self::find_gdk_monitor(disp);

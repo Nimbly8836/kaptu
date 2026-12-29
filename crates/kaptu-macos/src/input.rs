@@ -13,7 +13,7 @@ pub struct MacOsEventTapMonitor;
 mod imp {
     use std::ffi::c_void;
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 
     use kaptu_core::{InputEvent, InputMonitorGuard, KaptuError, MouseButton, Result};
 
@@ -22,9 +22,18 @@ mod imp {
     const K_CG_EVENT_TAP_OPTION_LISTEN_ONLY: u32 = 1;
 
     const K_CG_EVENT_LEFT_MOUSE_DOWN: u32 = 1;
+    const K_CG_EVENT_LEFT_MOUSE_UP: u32 = 2;
     const K_CG_EVENT_RIGHT_MOUSE_DOWN: u32 = 3;
+    const K_CG_EVENT_RIGHT_MOUSE_UP: u32 = 4;
+    const K_CG_EVENT_MOUSE_MOVED: u32 = 5;
+    const K_CG_EVENT_LEFT_MOUSE_DRAGGED: u32 = 6;
+    const K_CG_EVENT_RIGHT_MOUSE_DRAGGED: u32 = 7;
     const K_CG_EVENT_KEY_DOWN: u32 = 10;
     const K_CG_EVENT_OTHER_MOUSE_DOWN: u32 = 25;
+    const K_CG_EVENT_OTHER_MOUSE_UP: u32 = 26;
+    const K_CG_EVENT_OTHER_MOUSE_DRAGGED: u32 = 27;
+
+    static LAST_MOVE_MS: AtomicI64 = AtomicI64::new(0);
 
     const K_CG_KEYBOARD_EVENT_KEYCODE: u32 = 9;
 
@@ -211,6 +220,36 @@ mod imp {
                     unix_ms: now_unix_ms(),
                 });
             }
+            K_CG_EVENT_LEFT_MOUSE_UP | K_CG_EVENT_RIGHT_MOUSE_UP | K_CG_EVENT_OTHER_MOUSE_UP => {
+                let pt = unsafe { CGEventGetLocation(event) };
+                let button = match event_type {
+                    K_CG_EVENT_LEFT_MOUSE_UP => MouseButton::Left,
+                    K_CG_EVENT_RIGHT_MOUSE_UP => MouseButton::Right,
+                    _ => MouseButton::Middle,
+                };
+                (ctx.callback)(InputEvent::MouseUp {
+                    button,
+                    x: pt.x,
+                    y: pt.y,
+                    unix_ms: now_unix_ms(),
+                });
+            }
+            K_CG_EVENT_MOUSE_MOVED
+            | K_CG_EVENT_LEFT_MOUSE_DRAGGED
+            | K_CG_EVENT_RIGHT_MOUSE_DRAGGED
+            | K_CG_EVENT_OTHER_MOUSE_DRAGGED => {
+                let now = now_unix_ms();
+                let prev = LAST_MOVE_MS.load(Ordering::Relaxed);
+                if now - prev >= 16 {
+                    LAST_MOVE_MS.store(now, Ordering::Relaxed);
+                    let pt = unsafe { CGEventGetLocation(event) };
+                    (ctx.callback)(InputEvent::MouseMove {
+                        x: pt.x,
+                        y: pt.y,
+                        unix_ms: now,
+                    });
+                }
+            }
             K_CG_EVENT_KEY_DOWN => {
                 let keycode =
                     unsafe { CGEventGetIntegerValueField(event, K_CG_KEYBOARD_EVENT_KEYCODE) };
@@ -254,8 +293,15 @@ mod imp {
             .name("kaptu-macos-event-tap".to_string())
             .spawn(move || {
                 let mask: u64 = (1u64 << K_CG_EVENT_LEFT_MOUSE_DOWN)
+                    | (1u64 << K_CG_EVENT_LEFT_MOUSE_UP)
                     | (1u64 << K_CG_EVENT_RIGHT_MOUSE_DOWN)
+                    | (1u64 << K_CG_EVENT_RIGHT_MOUSE_UP)
+                    | (1u64 << K_CG_EVENT_MOUSE_MOVED)
+                    | (1u64 << K_CG_EVENT_LEFT_MOUSE_DRAGGED)
+                    | (1u64 << K_CG_EVENT_RIGHT_MOUSE_DRAGGED)
                     | (1u64 << K_CG_EVENT_OTHER_MOUSE_DOWN)
+                    | (1u64 << K_CG_EVENT_OTHER_MOUSE_UP)
+                    | (1u64 << K_CG_EVENT_OTHER_MOUSE_DRAGGED)
                     | (1u64 << K_CG_EVENT_KEY_DOWN);
 
                 let ctx_box = Box::new(TapContext { callback });

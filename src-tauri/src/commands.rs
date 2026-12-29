@@ -385,6 +385,13 @@ pub async fn gallery_open_pin(app: AppHandle, id: Uuid) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub async fn gallery_open_media(app: AppHandle, id: Uuid) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || gallery::open_media_record(&app, id))
+        .await
+        .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
 pub async fn editor_export_copy(
     app: AppHandle,
     frame_key: String,

@@ -10,12 +10,15 @@
     ChevronRight,
     Copy,
     Download,
+    ExternalLink,
     Eye,
+    Film,
     Grid3x3,
     LayoutGrid,
     Maximize2,
     Pencil,
     Pin,
+    Play,
     RefreshCw,
     Square,
     Trash2,
@@ -31,11 +34,13 @@
     galleryDelete,
     galleryList,
     galleryOpenEditor,
+    galleryOpenMedia,
     galleryOpenPin,
     galleryPackZip,
     galleryRefresh,
     gallerySave,
     galleryStitchCollage,
+    mediaUrl,
   } from "../lib/ipc";
   import type { HistoryRecord } from "../lib/types";
   import { computeWheelZoom } from "../lib/zoom";
@@ -66,6 +71,43 @@
   let effectiveTargetIds = $derived(
     selectedIds.length > 0 ? selectedIds : focusedRecord ? [focusedRecord.id] : [],
   );
+  let effectiveTargetRecords = $derived(
+    records.filter((r) => effectiveTargetIds.includes(r.id)),
+  );
+  let hasOnlyImagesSelected = $derived(
+    effectiveTargetRecords.length > 0 &&
+      effectiveTargetRecords.every((r) => (r.media_type ?? "image") === "image"),
+  );
+  let isFocusedMedia = $derived(
+    focusedRecord !== null && (focusedRecord.media_type ?? "image") !== "image",
+  );
+
+  function isVideo(rec: HistoryRecord): boolean {
+    return rec.media_type === "video";
+  }
+
+  function isGif(rec: HistoryRecord): boolean {
+    return rec.media_type === "gif";
+  }
+
+  function isRecording(rec: HistoryRecord): boolean {
+    return rec.media_type === "video" || rec.media_type === "gif";
+  }
+
+  function formatDuration(ms?: number | null): string {
+    const totalSec = Math.max(0, Math.round((ms ?? 0) / 1000));
+    const m = Math.floor(totalSec / 60);
+    const s = totalSec % 60;
+    return `${m}:${String(s).padStart(2, "0")}`;
+  }
+
+  async function handleOpenMedia(id: string) {
+    try {
+      await galleryOpenMedia(id);
+    } catch (err) {
+      showToast(`Open failed: ${String(err)}`);
+    }
+  }
 
   function showToast(msg: string) {
     statusToast = msg;
@@ -151,10 +193,11 @@
   async function handleCopy(explicitId?: string) {
     const targetId = explicitId ?? effectiveTargetIds[0];
     if (!targetId || busy) return;
+    const targetRec = records.find((r) => r.id === targetId);
     busy = true;
     try {
       await galleryCopy(targetId);
-      showToast("Copied to clipboard");
+      showToast(targetRec && isRecording(targetRec) ? "Copied file path to clipboard" : "Copied to clipboard");
       setTimeout(() => {
         void closeGallery();
       }, 220);
@@ -508,8 +551,8 @@
     <!-- Main Content: 3×3 Grid OR Quick Lightbox Preview -->
     <div class="relative flex-1 overflow-hidden p-4">
       {#if previewRecord}
-        {@const isTallPreview = previewRecord.height / Math.max(1, previewRecord.width) > 2.0}
-        <!-- Zoomable Lightbox Preview -->
+        {@const isTallPreview = !isRecording(previewRecord) && previewRecord.height / Math.max(1, previewRecord.width) > 2.0}
+        <!-- Lightbox Preview (Native Video / Animated GIF Player or Zoomable Image) -->
         <div
           transition:fade={{ duration: 120 }}
           class="flex h-full w-full flex-col gap-3"
@@ -525,53 +568,70 @@
               <span class="kaptu-kbd">V</span>
             </button>
 
-            <!-- Zoom Controls -->
-            <div class="flex items-center gap-1 rounded-[var(--kaptu-radius-sm)] border border-[var(--kaptu-border-subtle)] bg-black/35 p-0.5">
-              <button
-                type="button"
-                onclick={() => setZoomClamped(previewZoom / 1.25)}
-                title="Zoom out (-)"
-                aria-label="Zoom out"
-                class="flex h-6 w-6 items-center justify-center rounded-[5px] text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]"
-              >
-                <ZoomOut size={13} />
-              </button>
-              <button
-                type="button"
-                onclick={resetPreviewZoom}
-                title="Reset to Fit (0)"
-                class="kaptu-mono-nums min-w-[52px] rounded-[5px] px-1.5 py-0.5 text-[11px] font-medium text-[var(--kaptu-text-primary)] hover:bg-[var(--kaptu-surface-hover)]"
-              >
-                {Math.round(previewZoom * 100)}%
-              </button>
-              <button
-                type="button"
-                onclick={() => setZoomClamped(previewZoom * 1.25)}
-                title="Zoom in (+)"
-                aria-label="Zoom in"
-                class="flex h-6 w-6 items-center justify-center rounded-[5px] text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]"
-              >
-                <ZoomIn size={13} />
-              </button>
-              <span class="mx-0.5 h-3.5 w-px bg-[var(--kaptu-border-subtle)]"></span>
-              <button
-                type="button"
-                onclick={zoomToActualPixels}
-                title="Actual 1:1 pixels (1)"
-                class="kaptu-mono-nums rounded-[5px] px-1.5 py-0.5 text-[10.5px] text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]"
-              >
-                1:1
-              </button>
-              <button
-                type="button"
-                onclick={resetPreviewZoom}
-                title="Fit to window (0)"
-                aria-label="Fit to window"
-                class="flex h-6 w-6 items-center justify-center rounded-[5px] text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]"
-              >
-                <Maximize2 size={12} />
-              </button>
-            </div>
+            {#if isRecording(previewRecord)}
+              <div class="flex items-center gap-2">
+                <span class="kaptu-mono-nums flex items-center gap-1.5 rounded-full border border-rose-400/30 bg-rose-500/15 px-2.5 py-0.5 text-[11px] font-medium text-rose-200">
+                  <Film size={12} />
+                  <span>{isGif(previewRecord) ? "GIF" : "VIDEO"} · {formatDuration(previewRecord.duration_ms)}</span>
+                </span>
+                <button
+                  type="button"
+                  onclick={() => previewRecord && void handleOpenMedia(previewRecord.id)}
+                  class="flex items-center gap-1 rounded-[var(--kaptu-radius-sm)] border border-[var(--kaptu-border-subtle)] bg-black/35 px-2.5 py-1 text-[11px] text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]"
+                >
+                  <ExternalLink size={12} />
+                  <span>Open in Player</span>
+                </button>
+              </div>
+            {:else}
+              <!-- Zoom Controls (images only) -->
+              <div class="flex items-center gap-1 rounded-[var(--kaptu-radius-sm)] border border-[var(--kaptu-border-subtle)] bg-black/35 p-0.5">
+                <button
+                  type="button"
+                  onclick={() => setZoomClamped(previewZoom / 1.25)}
+                  title="Zoom out (-)"
+                  aria-label="Zoom out"
+                  class="flex h-6 w-6 items-center justify-center rounded-[5px] text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]"
+                >
+                  <ZoomOut size={13} />
+                </button>
+                <button
+                  type="button"
+                  onclick={resetPreviewZoom}
+                  title="Reset to Fit (0)"
+                  class="kaptu-mono-nums min-w-[52px] rounded-[5px] px-1.5 py-0.5 text-[11px] font-medium text-[var(--kaptu-text-primary)] hover:bg-[var(--kaptu-surface-hover)]"
+                >
+                  {Math.round(previewZoom * 100)}%
+                </button>
+                <button
+                  type="button"
+                  onclick={() => setZoomClamped(previewZoom * 1.25)}
+                  title="Zoom in (+)"
+                  aria-label="Zoom in"
+                  class="flex h-6 w-6 items-center justify-center rounded-[5px] text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]"
+                >
+                  <ZoomIn size={13} />
+                </button>
+                <span class="mx-0.5 h-3.5 w-px bg-[var(--kaptu-border-subtle)]"></span>
+                <button
+                  type="button"
+                  onclick={zoomToActualPixels}
+                  title="Actual 1:1 pixels (1)"
+                  class="kaptu-mono-nums rounded-[5px] px-1.5 py-0.5 text-[10.5px] text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]"
+                >
+                  1:1
+                </button>
+                <button
+                  type="button"
+                  onclick={resetPreviewZoom}
+                  title="Fit to window (0)"
+                  aria-label="Fit to window"
+                  class="flex h-6 w-6 items-center justify-center rounded-[5px] text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]"
+                >
+                  <Maximize2 size={12} />
+                </button>
+              </div>
+            {/if}
 
             <div class="kaptu-mono-nums flex items-center gap-2 text-xs text-[var(--kaptu-text-secondary)]">
               <span>{previewRecord.width} × {previewRecord.height}</span>
@@ -580,80 +640,119 @@
             </div>
           </div>
 
-          <div
-            bind:this={previewStageEl}
-            role="application"
-            aria-label="Zoomable screenshot preview — scroll to zoom, drag to pan, double-click to toggle 200%"
-            onwheel={(e) => {
-              if (isTallPreview && previewZoom <= 1.01 && !e.ctrlKey && !e.metaKey) {
-                return;
-              }
-              handlePreviewWheel(e);
-            }}
-            onpointerdown={handlePreviewPointerDown}
-            onpointermove={handlePreviewPointerMove}
-            onpointerup={handlePreviewPointerUp}
-            ondblclick={() => {
-              if (previewZoom > 1.05) {
-                resetPreviewZoom();
-              } else {
-                setZoomClamped(2);
-              }
-            }}
-            class="kaptu-checker relative flex flex-1 rounded-[var(--kaptu-radius-md)] border border-[var(--kaptu-border-subtle)] p-4 {isTallPreview && previewZoom <= 1.01
-              ? 'items-start justify-center overflow-y-auto overflow-x-hidden'
-              : 'items-center justify-center overflow-hidden'} {previewZoom > 1
-              ? previewPanning
-                ? 'cursor-grabbing'
-                : 'cursor-grab'
-              : isTallPreview
-                ? 'cursor-ns-resize'
-                : 'cursor-zoom-in'}"
-          >
-            <img
-              src={frameUrl(previewRecord.frame_key)}
-              alt="Full capture preview"
-              draggable="false"
-              style="transform: translate3d({previewPan.x}px, {previewPan.y}px, 0) scale({previewZoom});"
-              class="pointer-events-none rounded-[6px] shadow-2xl transition-transform {isTallPreview && previewZoom <= 1.01
-                ? 'h-auto w-full max-w-[780px]'
-                : 'max-h-full max-w-full object-contain'} {previewPanning ? 'duration-0' : 'duration-100'}"
-            />
-
-            {#if focusedIndex > 0}
-              <button
-                type="button"
-                aria-label="Previous screenshot"
-                onpointerdown={(e) => e.stopPropagation()}
-                onclick={() => moveFocus(-1)}
-                class="kaptu-hud absolute left-3 top-1/2 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full text-[var(--kaptu-text-primary)] opacity-80 transition-opacity hover:opacity-100"
-              >
-                <ChevronLeft size={18} />
-              </button>
-            {/if}
-
-            {#if focusedIndex < records.length - 1}
-              <button
-                type="button"
-                aria-label="Next screenshot"
-                onpointerdown={(e) => e.stopPropagation()}
-                onclick={() => moveFocus(1)}
-                class="kaptu-hud absolute right-3 top-1/2 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full text-[var(--kaptu-text-primary)] opacity-80 transition-opacity hover:opacity-100"
-              >
-                <ChevronRight size={18} />
-              </button>
-            {/if}
-
+          {#if isVideo(previewRecord)}
             <div
-              class="kaptu-hud pointer-events-none absolute bottom-3 left-1/2 flex -translate-x-1/2 items-center gap-2 rounded-full px-3 py-1 text-[10.5px] text-[var(--kaptu-text-secondary)] opacity-80"
+              class="kaptu-checker relative flex flex-1 items-center justify-center overflow-hidden rounded-[var(--kaptu-radius-md)] border border-[var(--kaptu-border-subtle)] p-4"
             >
-              <span>Scroll to zoom</span>
-              <span>·</span>
-              <span>Drag to pan</span>
-              <span>·</span>
-              <span>Double-click 200%</span>
+              <!-- svelte-ignore a11y_media_has_caption -->
+              <video
+                src={mediaUrl(previewRecord.frame_key)}
+                poster={frameUrl(previewRecord.frame_key)}
+                controls
+                autoplay
+                loop
+                playsinline
+                class="max-h-full max-w-full rounded-[8px] bg-black shadow-2xl"
+              ></video>
+
+              {#if focusedIndex > 0}
+                <button
+                  type="button"
+                  aria-label="Previous capture"
+                  onclick={() => moveFocus(-1)}
+                  class="kaptu-hud absolute left-3 top-1/2 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full text-[var(--kaptu-text-primary)] opacity-80 transition-opacity hover:opacity-100"
+                >
+                  <ChevronLeft size={18} />
+                </button>
+              {/if}
+
+              {#if focusedIndex < records.length - 1}
+                <button
+                  type="button"
+                  aria-label="Next capture"
+                  onclick={() => moveFocus(1)}
+                  class="kaptu-hud absolute right-3 top-1/2 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full text-[var(--kaptu-text-primary)] opacity-80 transition-opacity hover:opacity-100"
+                >
+                  <ChevronRight size={18} />
+                </button>
+              {/if}
             </div>
-          </div>
+          {:else}
+            <div
+              bind:this={previewStageEl}
+              role="application"
+              aria-label="Zoomable screenshot preview — scroll to zoom, drag to pan, double-click to toggle 200%"
+              onwheel={(e) => {
+                if (isTallPreview && previewZoom <= 1.01 && !e.ctrlKey && !e.metaKey) {
+                  return;
+                }
+                handlePreviewWheel(e);
+              }}
+              onpointerdown={handlePreviewPointerDown}
+              onpointermove={handlePreviewPointerMove}
+              onpointerup={handlePreviewPointerUp}
+              ondblclick={() => {
+                if (previewZoom > 1.05) {
+                  resetPreviewZoom();
+                } else {
+                  setZoomClamped(2);
+                }
+              }}
+              class="kaptu-checker relative flex flex-1 rounded-[var(--kaptu-radius-md)] border border-[var(--kaptu-border-subtle)] p-4 {isTallPreview && previewZoom <= 1.01
+                ? 'items-start justify-center overflow-y-auto overflow-x-hidden'
+                : 'items-center justify-center overflow-hidden'} {previewZoom > 1
+                ? previewPanning
+                  ? 'cursor-grabbing'
+                  : 'cursor-grab'
+                : isTallPreview
+                  ? 'cursor-ns-resize'
+                  : 'cursor-zoom-in'}"
+            >
+              <img
+                src={isGif(previewRecord) ? mediaUrl(previewRecord.frame_key) : frameUrl(previewRecord.frame_key)}
+                alt="Full capture preview"
+                draggable="false"
+                style="transform: translate3d({previewPan.x}px, {previewPan.y}px, 0) scale({previewZoom});"
+                class="pointer-events-none rounded-[6px] shadow-2xl transition-transform {isTallPreview && previewZoom <= 1.01
+                  ? 'h-auto w-full max-w-[780px]'
+                  : 'max-h-full max-w-full object-contain'} {previewPanning ? 'duration-0' : 'duration-100'}"
+              />
+
+              {#if focusedIndex > 0}
+                <button
+                  type="button"
+                  aria-label="Previous screenshot"
+                  onpointerdown={(e) => e.stopPropagation()}
+                  onclick={() => moveFocus(-1)}
+                  class="kaptu-hud absolute left-3 top-1/2 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full text-[var(--kaptu-text-primary)] opacity-80 transition-opacity hover:opacity-100"
+                >
+                  <ChevronLeft size={18} />
+                </button>
+              {/if}
+
+              {#if focusedIndex < records.length - 1}
+                <button
+                  type="button"
+                  aria-label="Next screenshot"
+                  onpointerdown={(e) => e.stopPropagation()}
+                  onclick={() => moveFocus(1)}
+                  class="kaptu-hud absolute right-3 top-1/2 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full text-[var(--kaptu-text-primary)] opacity-80 transition-opacity hover:opacity-100"
+                >
+                  <ChevronRight size={18} />
+                </button>
+              {/if}
+
+              <div
+                class="kaptu-hud pointer-events-none absolute bottom-3 left-1/2 flex -translate-x-1/2 items-center gap-2 rounded-full px-3 py-1 text-[10.5px] text-[var(--kaptu-text-secondary)] opacity-80"
+              >
+                <span>Scroll to zoom</span>
+                <span>·</span>
+                <span>Drag to pan</span>
+                <span>·</span>
+                <span>Double-click 200%</span>
+              </div>
+            </div>
+          {/if}
         </div>
       {:else if pageRecords.length === 0}
         <!-- Clean Empty State -->
@@ -722,10 +821,29 @@
               >
                 <img
                   src={frameUrl(rec.frame_key)}
-                  alt="Captured screenshot"
+                  alt={isRecording(rec) ? "Recorded video thumbnail" : "Captured screenshot"}
                   draggable="false"
                   class="max-h-full max-w-full rounded-[5px] object-contain shadow-md transition-transform duration-200 group-hover:scale-[1.02]"
                 />
+
+                {#if isRecording(rec)}
+                  <!-- Video / GIF Play Indicator & Duration Pill -->
+                  <div
+                    class="pointer-events-none absolute inset-0 flex items-center justify-center"
+                  >
+                    <span
+                      class="flex h-9 w-9 items-center justify-center rounded-full border border-white/25 bg-black/55 text-white shadow-lg backdrop-blur-xs transition-transform duration-150 group-hover:scale-110"
+                    >
+                      <Play size={15} class="translate-x-[1px] fill-current" />
+                    </span>
+                  </div>
+                  <span
+                    class="kaptu-mono-nums pointer-events-none absolute bottom-1.5 left-1.5 flex items-center gap-1 rounded bg-black/68 px-1.5 py-0.5 text-[9.5px] leading-none font-semibold text-white/90"
+                  >
+                    <span>{isGif(rec) ? "GIF" : "MP4"}</span>
+                    <span>{formatDuration(rec.duration_ms)}</span>
+                  </span>
+                {/if}
 
                 <!-- Multi-Select Numbered Order Badge -->
                 <button
@@ -760,7 +878,7 @@
                 >
                   <button
                     type="button"
-                    title="Quick preview (V)"
+                    title={isRecording(rec) ? "Play recording (V)" : "Quick preview (V)"}
                     onclick={(e) => {
                       e.stopPropagation();
                       focusedIndex = globalIdx;
@@ -768,22 +886,40 @@
                     }}
                     class="flex h-6 w-6 items-center justify-center rounded-[5px] text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]"
                   >
-                    <Eye size={12} />
+                    {#if isRecording(rec)}
+                      <Play size={12} />
+                    {:else}
+                      <Eye size={12} />
+                    {/if}
                   </button>
+                  {#if isRecording(rec)}
+                    <button
+                      type="button"
+                      title="Open in default player"
+                      onclick={(e) => {
+                        e.stopPropagation();
+                        void handleOpenMedia(rec.id);
+                      }}
+                      class="flex h-6 w-6 items-center justify-center rounded-[5px] text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]"
+                    >
+                      <ExternalLink size={12} />
+                    </button>
+                  {:else}
+                    <button
+                      type="button"
+                      title="Edit & Annotate (E)"
+                      onclick={(e) => {
+                        e.stopPropagation();
+                        void handleEdit([rec.id]);
+                      }}
+                      class="flex h-6 w-6 items-center justify-center rounded-[5px] text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]"
+                    >
+                      <Pencil size={12} />
+                    </button>
+                  {/if}
                   <button
                     type="button"
-                    title="Edit & Annotate (E)"
-                    onclick={(e) => {
-                      e.stopPropagation();
-                      void handleEdit([rec.id]);
-                    }}
-                    class="flex h-6 w-6 items-center justify-center rounded-[5px] text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]"
-                  >
-                    <Pencil size={12} />
-                  </button>
-                  <button
-                    type="button"
-                    title="Copy PNG (Enter)"
+                    title={isRecording(rec) ? "Copy file path (Enter)" : "Copy PNG (Enter)"}
                     onclick={(e) => {
                       e.stopPropagation();
                       void handleCopy(rec.id);
@@ -815,42 +951,65 @@
       class="flex h-12 shrink-0 items-center justify-between border-t border-[var(--kaptu-border-subtle)] bg-[rgba(14,15,19,0.96)] px-4"
     >
       <div class="flex items-center gap-1">
-        <button
-          type="button"
-          disabled={effectiveTargetIds.length === 0 || busy}
-          onclick={() => void handleEdit()}
-          title="Annotate & Beautify (E)"
-          class="flex items-center gap-1.5 rounded-[var(--kaptu-radius-sm)] px-2.5 py-1.5 text-xs transition-all active:scale-[0.97] disabled:opacity-40 {selectedIds.length > 1
-            ? 'bg-[var(--kaptu-accent-soft)] font-medium text-[var(--kaptu-accent)]'
-            : 'text-[var(--kaptu-text-primary)] hover:bg-[var(--kaptu-surface-hover)]'}"
-        >
-          <Pencil size={13} />
-          <span>{selectedIds.length > 1 ? `Edit (${selectedIds.length})` : "Edit"}</span>
-        </button>
+        {#if isFocusedMedia && selectedIds.length <= 1 && focusedRecord}
+          <button
+            type="button"
+            disabled={busy}
+            onclick={() => focusedRecord && openPreview(focusedRecord)}
+            title="Play recording (V)"
+            class="flex items-center gap-1.5 rounded-[var(--kaptu-radius-sm)] px-2.5 py-1.5 text-xs text-[var(--kaptu-text-primary)] transition-all hover:bg-[var(--kaptu-surface-hover)] active:scale-[0.97] disabled:opacity-40"
+          >
+            <Play size={13} />
+            <span>Play</span>
+          </button>
+          <button
+            type="button"
+            disabled={busy}
+            onclick={() => focusedRecord && void handleOpenMedia(focusedRecord.id)}
+            title="Open in default player"
+            class="flex items-center gap-1.5 rounded-[var(--kaptu-radius-sm)] px-2.5 py-1.5 text-xs text-[var(--kaptu-text-secondary)] transition-colors hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)] active:scale-[0.97] disabled:opacity-40"
+          >
+            <ExternalLink size={13} />
+            <span>Open</span>
+          </button>
+        {:else}
+          <button
+            type="button"
+            disabled={!hasOnlyImagesSelected || busy}
+            onclick={() => void handleEdit()}
+            title="Annotate & Beautify (E)"
+            class="flex items-center gap-1.5 rounded-[var(--kaptu-radius-sm)] px-2.5 py-1.5 text-xs transition-all active:scale-[0.97] disabled:opacity-40 {selectedIds.length > 1
+              ? 'bg-[var(--kaptu-accent-soft)] font-medium text-[var(--kaptu-accent)]'
+              : 'text-[var(--kaptu-text-primary)] hover:bg-[var(--kaptu-surface-hover)]'}"
+          >
+            <Pencil size={13} />
+            <span>{selectedIds.length > 1 ? `Edit (${selectedIds.length})` : "Edit"}</span>
+          </button>
 
-        <button
-          type="button"
-          disabled={effectiveTargetIds.length < 2 || busy}
-          onclick={() => void handleStitchCollage()}
-          title="Stitch selected screenshots into one grid collage PNG (G)"
-          class="flex items-center gap-1.5 rounded-[var(--kaptu-radius-sm)] px-2.5 py-1.5 text-xs text-[var(--kaptu-text-secondary)] transition-colors hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)] active:scale-[0.97] disabled:opacity-35"
-        >
-          <LayoutGrid size={13} />
-          <span>Collage</span>
-        </button>
+          <button
+            type="button"
+            disabled={!hasOnlyImagesSelected || effectiveTargetIds.length < 2 || busy}
+            onclick={() => void handleStitchCollage()}
+            title="Stitch selected screenshots into one grid collage PNG (G)"
+            class="flex items-center gap-1.5 rounded-[var(--kaptu-radius-sm)] px-2.5 py-1.5 text-xs text-[var(--kaptu-text-secondary)] transition-colors hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)] active:scale-[0.97] disabled:opacity-35"
+          >
+            <LayoutGrid size={13} />
+            <span>Collage</span>
+          </button>
+        {/if}
 
         <button
           type="button"
           disabled={effectiveTargetIds.length === 0 || busy}
           onclick={() => void handlePackZip()}
-          title="Bundle selected screenshots into a ZIP archive (Z)"
+          title="Bundle selected captures into a ZIP archive (Z)"
           class="flex items-center gap-1.5 rounded-[var(--kaptu-radius-sm)] px-2.5 py-1.5 text-xs text-[var(--kaptu-text-secondary)] transition-colors hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)] active:scale-[0.97] disabled:opacity-40"
         >
           <Archive size={13} />
           <span>{selectedIds.length > 1 ? `ZIP (${selectedIds.length})` : "ZIP"}</span>
         </button>
 
-        {#if selectedIds.length <= 1}
+        {#if selectedIds.length <= 1 && !isFocusedMedia}
           <button
             type="button"
             disabled={effectiveTargetIds.length === 0 || busy}
@@ -867,7 +1026,7 @@
           type="button"
           disabled={effectiveTargetIds.length === 0 || busy}
           onclick={() => void handleSave()}
-          title="Save PNG"
+          title={isFocusedMedia ? "Save copy of recording" : "Save PNG"}
           class="flex items-center gap-1.5 rounded-[var(--kaptu-radius-sm)] px-2.5 py-1.5 text-xs text-[var(--kaptu-text-secondary)] transition-colors hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)] active:scale-[0.97] disabled:opacity-40"
         >
           <Download size={13} />
@@ -879,11 +1038,11 @@
             type="button"
             disabled={effectiveTargetIds.length === 0 || busy}
             onclick={() => void handleCopy()}
-            title="Copy PNG to clipboard (Enter)"
+            title={isFocusedMedia ? "Copy recording path (Enter)" : "Copy PNG to clipboard (Enter)"}
             class="flex items-center gap-1.5 rounded-[var(--kaptu-radius-sm)] px-2.5 py-1.5 text-xs text-[var(--kaptu-text-secondary)] transition-colors hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)] active:scale-[0.97] disabled:opacity-40"
           >
             <Copy size={13} />
-            <span>Copy</span>
+            <span>{isFocusedMedia ? "Copy Path" : "Copy"}</span>
           </button>
         {/if}
 

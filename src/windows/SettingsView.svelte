@@ -688,6 +688,51 @@ o.launch_on_start("kaptu daemon")`;
             </label>
           </div>
 
+          <!-- Recording Keystroke & Cursor HUD Preferences -->
+          <div class="grid grid-cols-2 items-center gap-3 border-t border-[var(--kaptu-border-subtle)] pt-3">
+            <div class="flex flex-col gap-1.5">
+              <span class="text-[11px] text-[var(--kaptu-text-muted)]">Recording Keystroke HUD</span>
+              <div class="grid grid-cols-2 gap-1">
+                <button
+                  type="button"
+                  onclick={() => {
+                    if (!config) return;
+                    config.general.recording_keystroke_mode = "all_keys";
+                    void handleSave();
+                  }}
+                  class="rounded-[var(--kaptu-radius-sm)] border px-2 py-1 text-[11px] transition-colors {config.general.recording_keystroke_mode === 'all_keys'
+                    ? 'border-[var(--kaptu-border-accent)] bg-[var(--kaptu-accent-soft)] font-medium text-[var(--kaptu-accent)]'
+                    : 'border-[var(--kaptu-border-subtle)] bg-black/25 text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)]'}"
+                >
+                  All Keys
+                </button>
+                <button
+                  type="button"
+                  onclick={() => {
+                    if (!config) return;
+                    config.general.recording_keystroke_mode = "shortcuts_only";
+                    void handleSave();
+                  }}
+                  class="rounded-[var(--kaptu-radius-sm)] border px-2 py-1 text-[11px] transition-colors {config.general.recording_keystroke_mode === 'shortcuts_only'
+                    ? 'border-[var(--kaptu-border-accent)] bg-[var(--kaptu-accent-soft)] font-medium text-[var(--kaptu-accent)]'
+                    : 'border-[var(--kaptu-border-subtle)] bg-black/25 text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)]'}"
+                >
+                  Shortcuts Only
+                </button>
+              </div>
+            </div>
+
+            <label class="flex cursor-pointer items-center gap-2 pt-4 text-xs text-[var(--kaptu-text-secondary)]">
+              <input
+                type="checkbox"
+                bind:checked={config.general.recording_cursor_halo}
+                onchange={() => void handleSave()}
+                class="accent-[var(--kaptu-accent)]"
+              />
+              <span>Cursor spotlight halo &amp; motion trail</span>
+            </label>
+          </div>
+
           <div class="flex items-center justify-between border-t border-[var(--kaptu-border-subtle)] pt-3">
             <span class="text-xs text-[var(--kaptu-text-muted)]">
               Beautifier defaults:
