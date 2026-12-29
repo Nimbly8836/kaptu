@@ -49,6 +49,7 @@ pub struct InputHudConfigPayload {
 enum RecorderBackendHandle {
     ExternalProcess {
         child: Child,
+        supports_sigusr2_pause: bool,
     },
     FrameLoop {
         stop_flag: Arc<AtomicBool>,
@@ -876,6 +877,110 @@ fn spawn_recorder_backend(
         ];
         let has_ffmpeg = find_executable(ffmpeg_candidates).is_some();
 
+        // 0. Linux GPU zero-copy recorder (`gpu-screen-recorder` — pre-installed on Omarchy!).
+        // Uses KMS/VA-API/NVENC/QSV directly on the GPU for locked 60 FPS with VFR content
+        // adaptation, <2% CPU, native region crop, native SIGUSR2 pause, and native dual-mix audio.
+        #[cfg(target_os = "linux")]
+        if let Some(bin) = find_executable(&["gpu-screen-recorder"]) {
+            let out_path = config.next_output_path("mp4");
+            let is_full_display = selection.width >= target.logical_width - 4.0
+                && selection.height >= target.logical_height - 4.0
+                && (selection.x - target.logical_x).abs() <= 4.0
+                && (selection.y - target.logical_y).abs() <= 4.0;
+
+            let capture_target = if is_full_display && !target.id.trim().is_empty() {
+                target.id.clone()
+            } else {
+                let rw = selection.width.round().max(16.0) as u32;
+                let rh = selection.height.round().max(16.0) as u32;
+                let rx = selection.x.round() as i32;
+                let ry = selection.y.round() as i32;
+                format!("{rw}x{rh}+{rx}+{ry}")
+            };
+
+            let mut cmd = Command::new(bin);
+            cmd.args([
+                "-w",
+                &capture_target,
+                "-f",
+                "60",
+                "-fm",
+                "vfr",
+                "-c",
+                "mp4",
+                "-k",
+                "h264",
+                "-ac",
+                "aac",
+                "-fallback-cpu-encoding",
+                "yes",
+            ]);
+
+            let audio_label = match (spec.record_system_audio, spec.record_microphone) {
+                (true, true) => {
+                    cmd.args(["-a", "default_output|default_input"]);
+                    " + System + Mic"
+                }
+                (true, false) => {
+                    cmd.args(["-a", "default_output"]);
+                    " + System"
+                }
+                (false, true) => {
+                    cmd.args(["-a", "default_input"]);
+                    " + Mic"
+                }
+                (false, false) => "",
+            };
+            cmd.arg("-o").arg(&out_path);
+
+            if let Ok(mut child) = cmd
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .spawn()
+            {
+                std::thread::sleep(Duration::from_millis(260));
+                match child.try_wait() {
+                    Ok(None) => {
+                        info!(
+                            target = %capture_target,
+                            audio = audio_label,
+                            "started gpu-screen-recorder (60fps VFR GPU)"
+                        );
+                        return Ok((
+                            RecordingFormat::Mp4,
+                            out_path,
+                            phys_w,
+                            phys_h,
+                            format!("gpu-screen-recorder (60fps GPU{audio_label})"),
+                            RecorderBackendHandle::ExternalProcess {
+                                child,
+                                supports_sigusr2_pause: true,
+                            },
+                        ));
+                    }
+                    Ok(Some(status)) => {
+                        let mut err_msg = String::new();
+                        if let Some(mut err_pipe) = child.stderr.take() {
+                            let _ = std::io::Read::read_to_string(&mut err_pipe, &mut err_msg);
+                        }
+                        warn!(
+                            %status,
+                            stderr = err_msg.trim(),
+                            "gpu-screen-recorder exited prematurely; falling back to next recorder"
+                        );
+                        let _ = fs::remove_file(&out_path);
+                    }
+                    Err(err) => {
+                        warn!(error = %err, "failed to probe gpu-screen-recorder; falling back");
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        let _ = fs::remove_file(&out_path);
+                    }
+                }
+            }
+        }
+
         // 1. Linux Wayland native hardware GPU recorders (`wl-screenrec` / `wf-recorder`).
         // Note: both tools accept only ONE audio device at a time; when BOTH system audio and
         // microphone are requested and `ffmpeg` is available, skip directly to `ffmpeg` so we can
@@ -938,7 +1043,10 @@ fn spawn_recorder_backend(
                                 phys_w,
                                 phys_h,
                                 format!("wl-screenrec (GPU{audio_label})"),
-                                RecorderBackendHandle::ExternalProcess { child },
+                                RecorderBackendHandle::ExternalProcess {
+                                    child,
+                                    supports_sigusr2_pause: false,
+                                },
                             ));
                         }
                         Ok(Some(status)) => {
@@ -987,7 +1095,10 @@ fn spawn_recorder_backend(
                                 phys_w,
                                 phys_h,
                                 format!("wf-recorder{audio_label}"),
-                                RecorderBackendHandle::ExternalProcess { child },
+                                RecorderBackendHandle::ExternalProcess {
+                                    child,
+                                    supports_sigusr2_pause: false,
+                                },
                             ));
                         }
                         Ok(Some(status)) => {
@@ -1058,7 +1169,16 @@ fn spawn_recorder_backend(
                     #[cfg(target_os = "macos")]
                     let codec_args = ["-c:v", "h264_videotoolbox", "-b:v", "8M"];
                     #[cfg(not(target_os = "macos"))]
-                    let codec_args = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "22"];
+                    let codec_args = [
+                        "-c:v",
+                        "libx264",
+                        "-preset",
+                        "ultrafast",
+                        "-tune",
+                        "zerolatency",
+                        "-crf",
+                        "23",
+                    ];
 
                     let spawn_ffmpeg = |with_audio: bool| -> Option<Child> {
                         let mut cmd = Command::new(&ffmpeg_bin);
@@ -1208,6 +1328,20 @@ fn spawn_recorder_backend(
                         return;
                     };
 
+                    // Decouple region capture and ffmpeg pipe write so encoding overlaps with capture.
+                    let (frame_tx, frame_rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(2);
+                    let writer_join = std::thread::Builder::new()
+                        .name("kaptu-ffmpeg-writer".to_string())
+                        .spawn(move || {
+                            while let Ok(bytes) = frame_rx.recv() {
+                                if stdin.write_all(&bytes).is_err() {
+                                    break;
+                                }
+                            }
+                            drop(stdin);
+                        })
+                        .ok();
+
                     let frame_interval = Duration::from_millis((1000 / u64::from(fps)).max(16));
                     while !stop_loop.load(Ordering::SeqCst) {
                         if paused.load(Ordering::Relaxed) {
@@ -1216,20 +1350,20 @@ fn spawn_recorder_backend(
                         }
                         let tick = Instant::now();
                         let state = app_loop.state::<AppState>();
-                        if let Ok(frame) = state.services.capture.capture_display(&display_id)
-                            && let Ok((rect, rgba)) = frame.crop_logical(selection)
+                        if let Ok((rect, rgba)) =
+                            state.services.capture.capture_region(&display_id, selection)
                         {
                             let bytes = if rect.width == enc_w && rect.height == enc_h {
                                 rgba
                             } else if let Some(img) =
                                 RgbaImage::from_raw(rect.width, rect.height, rgba)
                             {
-                                imageops::resize(&img, enc_w, enc_h, FilterType::Triangle)
+                                imageops::resize(&img, enc_w, enc_h, FilterType::Nearest)
                                     .into_raw()
                             } else {
                                 continue;
                             };
-                            if stdin.write_all(&bytes).is_err() {
+                            if frame_tx.send(bytes).is_err() {
                                 break;
                             }
                         }
@@ -1238,7 +1372,10 @@ fn spawn_recorder_backend(
                         }
                     }
 
-                    drop(stdin);
+                    drop(frame_tx);
+                    if let Some(h) = writer_join {
+                        let _ = h.join();
+                    }
                     match child.wait() {
                         Ok(status) if !status.success() => {
                             let mut err_msg = String::new();
@@ -1301,7 +1438,10 @@ fn spawn_recorder_backend(
                     phys_w,
                     phys_h,
                     "macOS Native (MOV)".to_string(),
-                    RecorderBackendHandle::ExternalProcess { child },
+                    RecorderBackendHandle::ExternalProcess {
+                        child,
+                        supports_sigusr2_pause: false,
+                    },
                 ));
             }
         }
@@ -1373,12 +1513,23 @@ pub fn toggle_recording_pause(app: &AppHandle) -> Result<bool, String> {
 
     #[cfg(unix)]
     if let Ok(backend_guard) = active.backend.lock()
-        && let Some(RecorderBackendHandle::ExternalProcess { child }) = backend_guard.as_ref()
+        && let Some(RecorderBackendHandle::ExternalProcess {
+            child,
+            supports_sigusr2_pause,
+        }) = backend_guard.as_ref()
     {
-        let sig = if next_paused { "-STOP" } else { "-CONT" };
+        let sig = if *supports_sigusr2_pause {
+            "-USR2"
+        } else if next_paused {
+            "-STOP"
+        } else {
+            "-CONT"
+        };
         let pid = child.id().to_string();
         let _ = Command::new("kill").args([sig, &pid]).status();
     }
+
+    write_recording_state_file(&recording_status_snapshot(app));
 
     let progress = RecordingProgress {
         active: true,
@@ -1482,16 +1633,22 @@ pub fn stop_recording(app: &AppHandle) -> Result<RecordingCompleteResult, String
         && let Some(backend) = backend_guard.take()
     {
         match backend {
-            RecorderBackendHandle::ExternalProcess { mut child } => {
+            RecorderBackendHandle::ExternalProcess {
+                mut child,
+                supports_sigusr2_pause,
+            } => {
                 #[cfg(unix)]
                 {
                     let pid = child.id().to_string();
-                    // Ensure paused external process resumes before SIGINT so MP4/MOV finalizes cleanly.
-                    let _ = Command::new("kill").args(["-CONT", &pid]).status();
+                    if !supports_sigusr2_pause {
+                        // Ensure SIGSTOP-paused external process resumes before SIGINT so MP4/MOV finalizes cleanly.
+                        let _ = Command::new("kill").args(["-CONT", &pid]).status();
+                    }
                     let _ = Command::new("kill").args(["-INT", &pid]).status();
                 }
                 #[cfg(not(unix))]
                 {
+                    let _ = supports_sigusr2_pause;
                     let _ = child.kill();
                 }
                 let _ = child.wait();
