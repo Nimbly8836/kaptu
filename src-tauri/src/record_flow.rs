@@ -701,6 +701,119 @@ pub fn start_recording(app: &AppHandle, spec: RecordingSpec) -> Result<Recording
     Ok(initial_progress)
 }
 
+#[cfg(target_os = "linux")]
+#[derive(Debug, Clone, Default)]
+struct LinuxAudioSources {
+    system_monitor: Option<String>,
+    microphone: Option<String>,
+}
+
+#[cfg(target_os = "linux")]
+fn run_pactl_stdout(args: &[&str]) -> Option<String> {
+    let out = Command::new("pactl")
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if s.is_empty() { None } else { Some(s) }
+}
+
+/// Parse `pactl list short sources` and select the best desktop monitor (`.monitor`) and
+/// real microphone (non-`.monitor`) source names, preferring `default_sink` / `default_source`.
+#[cfg(any(target_os = "linux", test))]
+fn pick_linux_audio_sources(
+    default_sink: Option<&str>,
+    default_source: Option<&str>,
+    short_sources_output: &str,
+) -> (Option<String>, Option<String>) {
+    let sources: Vec<&str> = short_sources_output
+        .lines()
+        .filter_map(|line| line.split_whitespace().nth(1))
+        .collect();
+
+    let system_monitor = default_sink
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|sink| {
+            if sink.ends_with(".monitor") {
+                sink.to_string()
+            } else {
+                format!("{sink}.monitor")
+            }
+        })
+        .or_else(|| {
+            sources
+                .iter()
+                .find(|name| name.ends_with(".monitor"))
+                .map(|s| (*s).to_string())
+        });
+
+    let microphone = default_source
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.ends_with(".monitor"))
+        .map(ToString::to_string)
+        .or_else(|| {
+            sources
+                .iter()
+                .find(|name| !name.ends_with(".monitor"))
+                .map(|s| (*s).to_string())
+        });
+
+    (system_monitor, microphone)
+}
+
+#[cfg(target_os = "linux")]
+fn resolve_linux_audio_sources() -> LinuxAudioSources {
+    let mut default_sink = run_pactl_stdout(&["get-default-sink"]);
+    let mut default_source = run_pactl_stdout(&["get-default-source"]);
+
+    if (default_sink.is_none() || default_source.is_none())
+        && let Some(info_out) = run_pactl_stdout(&["info"])
+    {
+        for line in info_out.lines() {
+            if default_sink.is_none()
+                && let Some(val) = line.strip_prefix("Default Sink:")
+            {
+                let v = val.trim();
+                if !v.is_empty() {
+                    default_sink = Some(v.to_string());
+                }
+            } else if default_source.is_none()
+                && let Some(val) = line.strip_prefix("Default Source:")
+            {
+                let v = val.trim();
+                if !v.is_empty() {
+                    default_source = Some(v.to_string());
+                }
+            }
+        }
+    }
+
+    let short_sources = run_pactl_stdout(&["list", "short", "sources"]).unwrap_or_default();
+    let (system_monitor, microphone) = pick_linux_audio_sources(
+        default_sink.as_deref(),
+        default_source.as_deref(),
+        &short_sources,
+    );
+
+    info!(
+        system_monitor = ?system_monitor,
+        microphone = ?microphone,
+        "resolved Linux PipeWire/PulseAudio recording sources"
+    );
+
+    LinuxAudioSources {
+        system_monitor,
+        microphone,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn spawn_recorder_backend(
     app: &AppHandle,
@@ -723,9 +836,31 @@ fn spawn_recorder_backend(
     String,
 > {
     if spec.format == RecordingFormat::Mp4 {
-        // 1. Linux Wayland native hardware GPU recorders (`wl-screenrec` / `wf-recorder`)
         #[cfg(target_os = "linux")]
-        {
+        let linux_audio = if spec.record_microphone || spec.record_system_audio {
+            resolve_linux_audio_sources()
+        } else {
+            LinuxAudioSources::default()
+        };
+
+        let ffmpeg_candidates: &[&str] = &[
+            "ffmpeg",
+            "/opt/homebrew/bin/ffmpeg",
+            "/usr/local/bin/ffmpeg",
+            "/usr/bin/ffmpeg",
+        ];
+        let has_ffmpeg = find_executable(ffmpeg_candidates).is_some();
+
+        // 1. Linux Wayland native hardware GPU recorders (`wl-screenrec` / `wf-recorder`).
+        // Note: both tools accept only ONE audio device at a time; when BOTH system audio and
+        // microphone are requested and `ffmpeg` is available, skip directly to `ffmpeg` so we can
+        // natively mix both PipeWire streams (`amix`).
+        #[cfg(target_os = "linux")]
+        let skip_single_audio_recorder =
+            spec.record_system_audio && spec.record_microphone && has_ffmpeg;
+
+        #[cfg(target_os = "linux")]
+        if !skip_single_audio_recorder {
             let geom = format!(
                 "{},{} {}x{}",
                 selection.x.round() as i32,
@@ -735,10 +870,30 @@ fn spawn_recorder_backend(
             );
             let out_path = config.next_output_path("mp4");
 
+            // Resolve the exact PipeWire/PulseAudio source requested by the user:
+            // - System Audio -> `<default_sink>.monitor` (NEVER bare `--audio` / `-a`, which records mic!)
+            // - Microphone   -> `<default_source>` (non-monitor input)
+            let single_audio_device: Option<String> = if spec.record_system_audio {
+                linux_audio.system_monitor.clone()
+            } else if spec.record_microphone {
+                linux_audio.microphone.clone()
+            } else {
+                None
+            };
+            let audio_label = if spec.record_system_audio && single_audio_device.is_some() {
+                " + System"
+            } else if spec.record_microphone {
+                " + Mic"
+            } else {
+                ""
+            };
+
             if let Some(bin) = find_executable(&["wl-screenrec"]) {
                 let mut cmd = Command::new(bin);
                 cmd.args(["-g", &geom, "-f"]).arg(&out_path);
-                if spec.record_microphone || spec.record_system_audio {
+                if let Some(dev) = &single_audio_device {
+                    cmd.args(["--audio", "--audio-device", dev]);
+                } else if spec.record_microphone {
                     cmd.arg("--audio");
                 }
                 if let Ok(mut child) = cmd
@@ -757,7 +912,7 @@ fn spawn_recorder_backend(
                                 out_path,
                                 phys_w,
                                 phys_h,
-                                "wl-screenrec (GPU)".to_string(),
+                                format!("wl-screenrec (GPU{audio_label})"),
                                 RecorderBackendHandle::ExternalProcess { child },
                             ));
                         }
@@ -786,7 +941,10 @@ fn spawn_recorder_backend(
             if let Some(bin) = find_executable(&["wf-recorder"]) {
                 let mut cmd = Command::new(bin);
                 cmd.args(["-g", &geom, "-f"]).arg(&out_path);
-                if spec.record_microphone || spec.record_system_audio {
+                if let Some(dev) = &single_audio_device {
+                    // wf-recorder uses getopt_long optional-arg for `--audio=DEVICE`
+                    cmd.arg(format!("--audio={dev}"));
+                } else if spec.record_microphone {
                     cmd.arg("-a");
                 }
                 if let Ok(mut child) = cmd
@@ -803,7 +961,7 @@ fn spawn_recorder_backend(
                                 out_path,
                                 phys_w,
                                 phys_h,
-                                "wf-recorder".to_string(),
+                                format!("wf-recorder{audio_label}"),
                                 RecorderBackendHandle::ExternalProcess { child },
                             ));
                         }
@@ -831,12 +989,7 @@ fn spawn_recorder_backend(
         }
 
         // 2. External system `ffmpeg` CLI pipe (never statically linked — license-safe, supports true Pause/Resume!)
-        let ffmpeg_candidates: &[&str] = &[
-            "ffmpeg",
-            "/opt/homebrew/bin/ffmpeg",
-            "/usr/local/bin/ffmpeg",
-            "/usr/bin/ffmpeg",
-        ];
+        let _ = has_ffmpeg;
         if let Some(ffmpeg_bin) = find_executable(ffmpeg_candidates) {
             let out_path = config.next_output_path("mp4");
             let fps = spec.fps.clamp(10, 30);
@@ -847,6 +1000,29 @@ fn spawn_recorder_backend(
             let display_id = target.id.clone();
             let out_path_thread = out_path.clone();
             let want_mic = spec.record_microphone;
+            let want_system = spec.record_system_audio;
+            #[cfg(target_os = "linux")]
+            let sys_dev = if want_system {
+                linux_audio.system_monitor.clone()
+            } else {
+                None
+            };
+            #[cfg(target_os = "linux")]
+            let mic_dev = if want_mic {
+                linux_audio
+                    .microphone
+                    .clone()
+                    .or_else(|| Some("default".to_string()))
+            } else {
+                None
+            };
+
+            let audio_tag = match (want_system, want_mic) {
+                (true, true) => "ffmpeg (MP4 + System + Mic)",
+                (true, false) => "ffmpeg (MP4 + System)",
+                (false, true) => "ffmpeg (MP4 + Mic)",
+                (false, false) => "ffmpeg (MP4)",
+            };
 
             let join = std::thread::Builder::new()
                 .name("kaptu-ffmpeg-pipe".to_string())
@@ -859,7 +1035,7 @@ fn spawn_recorder_backend(
                     #[cfg(not(target_os = "macos"))]
                     let codec_args = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "22"];
 
-                    let spawn_ffmpeg = |with_mic: bool| -> Option<Child> {
+                    let spawn_ffmpeg = |with_audio: bool| -> Option<Child> {
                         let mut cmd = Command::new(&ffmpeg_bin);
                         cmd.args([
                             "-y",
@@ -874,19 +1050,90 @@ fn spawn_recorder_backend(
                             "-i",
                             "pipe:0",
                         ]);
-                        if with_mic {
+                        if with_audio {
                             #[cfg(target_os = "macos")]
-                            cmd.args([
-                                "-f",
-                                "avfoundation",
-                                "-i",
-                                ":0",
-                                "-c:a",
-                                "aac",
-                                "-shortest",
-                            ]);
+                            if want_mic {
+                                cmd.args([
+                                    "-f",
+                                    "avfoundation",
+                                    "-i",
+                                    ":0",
+                                    "-c:a",
+                                    "aac",
+                                    "-ac",
+                                    "2",
+                                    "-shortest",
+                                ]);
+                            }
                             #[cfg(target_os = "linux")]
-                            cmd.args(["-f", "pulse", "-i", "default", "-c:a", "aac", "-shortest"]);
+                            match (&sys_dev, &mic_dev) {
+                                (Some(sys), Some(mic)) => {
+                                    cmd.args([
+                                        "-thread_queue_size",
+                                        "1024",
+                                        "-f",
+                                        "pulse",
+                                        "-i",
+                                        sys.as_str(),
+                                        "-thread_queue_size",
+                                        "1024",
+                                        "-f",
+                                        "pulse",
+                                        "-i",
+                                        mic.as_str(),
+                                        "-filter_complex",
+                                        "[1:a][2:a]amix=inputs=2:duration=longest:dropout_transition=2[aout]",
+                                        "-map",
+                                        "0:v:0",
+                                        "-map",
+                                        "[aout]",
+                                        "-c:a",
+                                        "aac",
+                                        "-ac",
+                                        "2",
+                                        "-shortest",
+                                    ]);
+                                }
+                                (Some(sys), None) => {
+                                    cmd.args([
+                                        "-thread_queue_size",
+                                        "1024",
+                                        "-f",
+                                        "pulse",
+                                        "-i",
+                                        sys.as_str(),
+                                        "-map",
+                                        "0:v:0",
+                                        "-map",
+                                        "1:a:0",
+                                        "-c:a",
+                                        "aac",
+                                        "-ac",
+                                        "2",
+                                        "-shortest",
+                                    ]);
+                                }
+                                (None, Some(mic)) => {
+                                    cmd.args([
+                                        "-thread_queue_size",
+                                        "1024",
+                                        "-f",
+                                        "pulse",
+                                        "-i",
+                                        mic.as_str(),
+                                        "-map",
+                                        "0:v:0",
+                                        "-map",
+                                        "1:a:0",
+                                        "-c:a",
+                                        "aac",
+                                        "-ac",
+                                        "2",
+                                        "-shortest",
+                                    ]);
+                                }
+                                (None, None) => {}
+                            }
                         }
                         cmd.args(codec_args)
                             .args(["-pix_fmt", "yuv420p", "-movflags", "+faststart"])
@@ -898,7 +1145,8 @@ fn spawn_recorder_backend(
                             .ok()
                     };
 
-                    let mut child = if want_mic {
+                    let want_any_audio = want_mic || want_system;
+                    let mut child = if want_any_audio {
                         spawn_ffmpeg(true).or_else(|| spawn_ffmpeg(false))
                     } else {
                         spawn_ffmpeg(false)
@@ -953,11 +1201,7 @@ fn spawn_recorder_backend(
                 out_path,
                 enc_w,
                 enc_h,
-                if want_mic {
-                    "ffmpeg (MP4 + Mic)".to_string()
-                } else {
-                    "ffmpeg (MP4)".to_string()
-                },
+                audio_tag.to_string(),
                 RecorderBackendHandle::FrameLoop {
                     stop_flag,
                     join: Some(join),
@@ -1310,5 +1554,42 @@ mod tests {
         let tall_right = rect(1080.0, 20.0, 800.0, 1040.0);
         let (x4, _) = compute_floating_bar_position(&disp, tall_right, bar_w, bar_h);
         assert!(x4 + bar_w <= tall_right.x - 16.0);
+    }
+
+    #[test]
+    fn picks_distinct_system_monitor_and_microphone_sources() {
+        let short = "\
+58\talsa_output.pci-0000_c4_00.6.analog-stereo.monitor\tPipeWire\ts32le 2ch 48000Hz\tSUSPENDED
+128\talsa_output.usb-Topping_E2x2-00.analog-surround-21.monitor\tPipeWire\ts32le 3ch 48000Hz\tSUSPENDED
+142\talsa_input.usb-Razer_Inc_Razer_Seiren_X-00.analog-stereo\tPipeWire\ts16le 2ch 48000Hz\tSUSPENDED
+";
+        let (sys, mic) = pick_linux_audio_sources(
+            Some("alsa_output.usb-Topping_E2x2-00.analog-surround-21"),
+            Some("alsa_input.usb-Razer_Inc_Razer_Seiren_X-00.analog-stereo"),
+            short,
+        );
+        assert_eq!(
+            sys.as_deref(),
+            Some("alsa_output.usb-Topping_E2x2-00.analog-surround-21.monitor")
+        );
+        assert_eq!(
+            mic.as_deref(),
+            Some("alsa_input.usb-Razer_Inc_Razer_Seiren_X-00.analog-stereo")
+        );
+
+        // Even if default_source mistakenly points to a `.monitor`, microphone must pick a real input!
+        let (sys2, mic2) = pick_linux_audio_sources(
+            None,
+            Some("alsa_output.pci-0000_c4_00.6.analog-stereo.monitor"),
+            short,
+        );
+        assert_eq!(
+            sys2.as_deref(),
+            Some("alsa_output.pci-0000_c4_00.6.analog-stereo.monitor")
+        );
+        assert_eq!(
+            mic2.as_deref(),
+            Some("alsa_input.usb-Razer_Inc_Razer_Seiren_X-00.analog-stereo")
+        );
     }
 }
