@@ -17,8 +17,8 @@ BarWidget {
   property bool recordingPaused: false
   property int recordingElapsedMs: 0
 
-  readonly property string runtimeDir: Quickshell.env("XDG_RUNTIME_DIR") || "/tmp"
-  readonly property string recordingStatePath: runtimeDir + "/kaptu/recording.json"
+  readonly property string stateHome: Quickshell.env("XDG_STATE_HOME") || (Quickshell.env("HOME") + "/.local/state")
+  readonly property string recordingStatePath: stateHome + "/kaptu/recording.json"
 
   readonly property string releaseTag: "v0.2.1"
   readonly property string releaseUrl: "https://github.com/Nimbly8836/kaptu/releases/tag/v0.2.1"
@@ -141,7 +141,7 @@ BarWidget {
     command: ["xdg-open", root.releaseUrl]
   }
 
-  // Zero-polling inotify watcher for Kaptu's live recording state file.
+  // Zero-polling inotify watcher for Kaptu's persistent recording state file (`~/.local/state/kaptu/recording.json`).
   FileView {
     id: recordingStateFile
     path: root.autoCheck ? root.recordingStatePath : ""
@@ -152,6 +152,14 @@ BarWidget {
     onLoadFailed: {
       if (root.autoCheck) root.clearRecordingState()
     }
+  }
+
+  // Active-only timer: never runs while idle; keeps the bar timer ticking smoothly during recording.
+  Timer {
+    running: root.recordingActive && !root.recordingPaused
+    interval: 1000
+    repeat: true
+    onTriggered: root.recordingElapsedMs += 1000
   }
 
   Translations {

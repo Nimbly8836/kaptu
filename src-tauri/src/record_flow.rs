@@ -84,6 +84,24 @@ impl RecordingStatusSnapshot {
 }
 
 pub fn recording_state_file_path() -> PathBuf {
+    // Prefer persistent `$XDG_STATE_HOME/kaptu/recording.json` (`~/.local/state/kaptu/recording.json`)
+    // matching Omarchy's own Quickshell `FileView` state files so the inode persists across reboots.
+    if let Some(state_home) = std::env::var_os("XDG_STATE_HOME")
+        && !state_home.is_empty()
+    {
+        return PathBuf::from(state_home)
+            .join("kaptu")
+            .join("recording.json");
+    }
+    if let Some(home) = std::env::var_os("HOME")
+        && !home.is_empty()
+    {
+        return PathBuf::from(home)
+            .join(".local")
+            .join("state")
+            .join("kaptu")
+            .join("recording.json");
+    }
     let base = std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
@@ -106,14 +124,21 @@ pub fn write_recording_state_file(snap: &RecordingStatusSnapshot) {
     let Ok(json) = serde_json::to_string(snap) else {
         return;
     };
-    let tmp = path.with_extension("json.tmp");
-    if fs::write(&tmp, format!("{json}\n")).is_ok() {
+    // Write IN-PLACE (`truncate(true)`) instead of `fs::rename` so the file inode stays
+    // constant and Quickshell `FileView { watchChanges: true }` receives every inotify event.
+    if let Ok(mut file) = fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(&path)
+    {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+            let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
         }
-        let _ = fs::rename(&tmp, &path);
+        let _ = file.write_all(format!("{json}\n").as_bytes());
+        let _ = file.flush();
     }
 }
 

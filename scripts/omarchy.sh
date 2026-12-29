@@ -567,9 +567,19 @@ do_install_or_upgrade() {
       ;;
   esac
 
-  link_omarchy_plugin "$RESOLVED_SRC_DIR"
+  # Ensure the persistent recording state file exists BEFORE reloading Omarchy shell plugins
+  # so Quickshell's `FileView { watchChanges: true }` attaches cleanly to its inode immediately.
+  local state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/kaptu"
+  mkdir -p "$state_dir"
+  chmod 700 "$state_dir" 2>/dev/null || true
+  if [[ ! -f "${state_dir}/recording.json" ]]; then
+    printf '{"recording":false,"paused":false,"elapsed_ms":0,"format":null,"width":0,"height":0,"output":null}\n' > "${state_dir}/recording.json"
+    chmod 600 "${state_dir}/recording.json" 2>/dev/null || true
+  fi
+
   configure_autostart
   start_daemon
+  link_omarchy_plugin "$RESOLVED_SRC_DIR"
 
   echo
   local active_pkg
