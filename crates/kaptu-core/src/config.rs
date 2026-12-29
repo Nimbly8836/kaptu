@@ -72,7 +72,7 @@ impl Default for GeneralConfig {
             quick_access_auto_dismiss_secs: 0,
             capture_delay_secs: 0,
             recording_keystroke_mode: KeystrokeDisplayMode::AllKeys,
-            recording_cursor_halo: true,
+            recording_cursor_halo: false,
         }
     }
 }

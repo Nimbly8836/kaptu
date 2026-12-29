@@ -46,7 +46,7 @@ const FALLBACK_CONFIG: KaptuConfig = {
     quick_access_auto_dismiss_secs: 0,
     capture_delay_secs: 0,
     recording_keystroke_mode: "all_keys",
-    recording_cursor_halo: true,
+    recording_cursor_halo: false,
   },
   annotation: {
     color: { r: 244, g: 63, b: 94, a: 255 },

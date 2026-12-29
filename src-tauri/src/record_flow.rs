@@ -226,7 +226,7 @@ pub fn show_hud_layer(
                 cfg.general.recording_cursor_halo,
             )
         })
-        .unwrap_or((KeystrokeDisplayMode::AllKeys, true));
+        .unwrap_or((KeystrokeDisplayMode::AllKeys, false));
     let payload = InputHudConfigPayload {
         show_keystrokes,
         show_mouse_clicks,
@@ -1586,7 +1586,7 @@ pub fn toggle_recording_hud(
                     cfg.general.recording_cursor_halo,
                 )
             })
-            .unwrap_or((KeystrokeDisplayMode::AllKeys, true));
+            .unwrap_or((KeystrokeDisplayMode::AllKeys, false));
         let payload = InputHudConfigPayload {
             show_keystrokes: active.show_keystrokes.load(Ordering::Relaxed),
             show_mouse_clicks: active.show_mouse_clicks.load(Ordering::Relaxed),

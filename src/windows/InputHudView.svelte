@@ -39,7 +39,7 @@
   let showKeystrokes = $state(true);
   let showMouseClicks = $state(true);
   let keystrokeMode = $state<KeystrokeDisplayMode>("all_keys");
-  let cursorHaloEnabled = $state(true);
+  let cursorHaloEnabled = $state(false);
   let displayOrigin = $state({ x: 0, y: 0 });
   let displayLogicalSize = $state({ w: 0, h: 0 });
   let viewportCssSize = $state({ w: window.innerWidth || 1, h: window.innerHeight || 1 });
@@ -230,7 +230,7 @@
     showKeystrokes = cfg.show_keystrokes;
     showMouseClicks = cfg.show_mouse_clicks;
     keystrokeMode = cfg.keystroke_mode ?? "all_keys";
-    cursorHaloEnabled = cfg.cursor_halo ?? true;
+    cursorHaloEnabled = cfg.cursor_halo ?? false;
     displayOrigin = { x: cfg.display_x, y: cfg.display_y };
     displayLogicalSize = { w: cfg.display_width, h: cfg.display_height };
     borderRect = cfg.border_rect;
