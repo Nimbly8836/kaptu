@@ -333,20 +333,75 @@ impl OcrBackend for WindowsOcrBackend {
         let lines_vec = ocr_result
             .Lines()
             .map_err(|e| KaptuError::Ocr(e.to_string()))?;
-        let mut lines = Vec::new();
+        let mut ocr_lines = Vec::new();
         for line in lines_vec {
-            if let Ok(text) = line.Text() {
-                let s = text.to_string();
-                if !s.trim().is_empty() {
-                    lines.push(s);
+            let Ok(text) = line.Text() else {
+                continue;
+            };
+            let s = text.to_string();
+            if s.trim().is_empty() {
+                continue;
+            }
+            let mut words = Vec::new();
+            let mut min_x = f64::INFINITY;
+            let mut min_y = f64::INFINITY;
+            let mut max_x = f64::NEG_INFINITY;
+            let mut max_y = f64::NEG_INFINITY;
+            if let Ok(w_list) = line.Words() {
+                for w in w_list {
+                    if let (Ok(wt), Ok(br)) = (w.Text(), w.BoundingRect()) {
+                        let w_str = wt.to_string();
+                        let rx = f64::from(br.X);
+                        let ry = f64::from(br.Y);
+                        let rw = f64::from(br.Width).max(1.0);
+                        let rh = f64::from(br.Height).max(1.0);
+                        min_x = min_x.min(rx);
+                        min_y = min_y.min(ry);
+                        max_x = max_x.max(rx + rw);
+                        max_y = max_y.max(ry + rh);
+                        if !w_str.trim().is_empty() {
+                            words.push(kaptu_core::OcrWord {
+                                text: w_str.trim().to_string(),
+                                rect: kaptu_core::NormalizedRect {
+                                    x: rx,
+                                    y: ry,
+                                    width: rw,
+                                    height: rh,
+                                },
+                            });
+                        }
+                    }
                 }
             }
+            let rect = if max_x > min_x && max_y > min_y {
+                kaptu_core::NormalizedRect {
+                    x: min_x,
+                    y: min_y,
+                    width: max_x - min_x,
+                    height: max_y - min_y,
+                }
+            } else {
+                kaptu_core::NormalizedRect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 0.0,
+                    height: 0.0,
+                }
+            };
+            ocr_lines.push(kaptu_core::OcrLine {
+                text: s.trim().to_string(),
+                rect,
+                confidence: None,
+                words,
+            });
         }
 
+        let text = kaptu_core::reflow_ocr_lines(&ocr_lines);
         Ok(OcrResult {
-            text: lines.join("\n"),
+            text,
             language: Some("user-profile".to_string()),
             confidence: None,
+            lines: ocr_lines,
         })
     }
 }

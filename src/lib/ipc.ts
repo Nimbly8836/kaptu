@@ -14,6 +14,7 @@ import type {
   ModifierStyle,
   NormalizedRect,
   OcrCompleteResult,
+  OcrResult,
   OcrToastPayload,
   PackZipResult,
   QuickAccessItem,
@@ -89,6 +90,11 @@ const FALLBACK_CONFIG: KaptuConfig = {
     capture_ocr: "",
     open_history: "Alt+Shift+H",
     pin_clipboard: "",
+  },
+  ocr: {
+    engine: "auto",
+    api_url: "",
+    api_key: "",
   },
 };
 
@@ -328,6 +334,16 @@ export async function quickAccessDismiss(id: string): Promise<void> {
   await invoke("quick_access_dismiss", { id });
 }
 
+export async function quickAccessDelete(id: string): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  return invoke<boolean>("quick_access_delete", { id });
+}
+
+export async function quickAccessPrepareDrag(id: string): Promise<string> {
+  if (!isTauriRuntime()) return "";
+  return invoke<string>("quick_access_prepare_drag", { id });
+}
+
 export async function quickAccessOpenEditor(id: string): Promise<void> {
   if (!isTauriRuntime()) return;
   await invoke("quick_access_open_editor", { id });
@@ -425,6 +441,13 @@ export async function editorExportPin(
     return { width: spec.scene.source_width, height: spec.scene.source_height, copied: false, saved_path: null };
   }
   return invoke<EditorExportResult>("editor_export_pin", { frameKey, spec });
+}
+
+export async function editorOcrFrame(frameKey: string): Promise<OcrResult> {
+  if (!isTauriRuntime()) {
+    return { text: "", language: null, confidence: null, lines: [] };
+  }
+  return invoke<OcrResult>("editor_ocr_frame", { frameKey });
 }
 
 export async function startScrollingCapture(selection: NormalizedRect): Promise<ScrollProgress> {

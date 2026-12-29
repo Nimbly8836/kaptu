@@ -733,6 +733,69 @@ o.launch_on_start("kaptu daemon")`;
             </label>
           </div>
 
+          <!-- OCR Engine Preferences (Built-in OS OCR vs Custom HTTP OCR API) -->
+          <div class="flex flex-col gap-2.5 border-t border-[var(--kaptu-border-subtle)] pt-3">
+            <div class="flex items-center justify-between gap-3">
+              <div class="flex flex-col gap-0.5">
+                <span class="text-[11px] text-[var(--kaptu-text-muted)]">OCR Engine (Capture Text &amp; Editor Live Text)</span>
+                <span class="text-[11px] text-[var(--kaptu-text-secondary)]">
+                  Auto uses Apple Vision / Windows OCR / local Tesseract; or point to a PaddleOCR HTTP endpoint.
+                </span>
+              </div>
+              <div class="grid shrink-0 grid-cols-2 gap-1">
+                <button
+                  type="button"
+                  onclick={() => {
+                    if (!config) return;
+                    config.ocr.engine = "auto";
+                    void handleSave();
+                  }}
+                  class="rounded-[var(--kaptu-radius-sm)] border px-2.5 py-1 text-[11px] transition-colors {config.ocr.engine === 'auto'
+                    ? 'border-[var(--kaptu-border-accent)] bg-[var(--kaptu-accent-soft)] font-medium text-[var(--kaptu-accent)]'
+                    : 'border-[var(--kaptu-border-subtle)] bg-black/25 text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)]'}"
+                >
+                  Built-in (Auto)
+                </button>
+                <button
+                  type="button"
+                  onclick={() => {
+                    if (!config) return;
+                    config.ocr.engine = "http_api";
+                    void handleSave();
+                  }}
+                  class="rounded-[var(--kaptu-radius-sm)] border px-2.5 py-1 text-[11px] transition-colors {config.ocr.engine === 'http_api'
+                    ? 'border-[var(--kaptu-border-accent)] bg-[var(--kaptu-accent-soft)] font-medium text-[var(--kaptu-accent)]'
+                    : 'border-[var(--kaptu-border-subtle)] bg-black/25 text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)]'}"
+                >
+                  HTTP API
+                </button>
+              </div>
+            </div>
+
+            {#if config.ocr.engine === "http_api"}
+              <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <label class="flex flex-col gap-1 text-[11px] text-[var(--kaptu-text-muted)]">
+                  <span>OCR Endpoint URL</span>
+                  <input
+                    type="url"
+                    placeholder="http://127.0.0.1:8008/ocr"
+                    bind:value={config.ocr.api_url}
+                    class="kaptu-mono-nums rounded-[var(--kaptu-radius-sm)] border border-[var(--kaptu-border-subtle)] bg-black/35 px-2.5 py-1.5 text-xs text-[var(--kaptu-text-primary)] outline-none focus:border-[var(--kaptu-border-accent)]"
+                  />
+                </label>
+                <label class="flex flex-col gap-1 text-[11px] text-[var(--kaptu-text-muted)]">
+                  <span>API Key (optional)</span>
+                  <input
+                    type="password"
+                    placeholder="Bearer / X-API-Key"
+                    bind:value={config.ocr.api_key}
+                    class="kaptu-mono-nums rounded-[var(--kaptu-radius-sm)] border border-[var(--kaptu-border-subtle)] bg-black/35 px-2.5 py-1.5 text-xs text-[var(--kaptu-text-primary)] outline-none focus:border-[var(--kaptu-border-accent)]"
+                  />
+                </label>
+              </div>
+            {/if}
+          </div>
+
           <div class="flex items-center justify-between border-t border-[var(--kaptu-border-subtle)] pt-3">
             <span class="text-xs text-[var(--kaptu-text-muted)]">
               Beautifier defaults:

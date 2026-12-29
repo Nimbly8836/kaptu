@@ -443,10 +443,38 @@ export interface ShortcutConfig {
   pin_clipboard: string;
 }
 
+export type OcrEngineMode = "auto" | "http_api";
+
+export interface OcrConfig {
+  engine: OcrEngineMode;
+  api_url: string;
+  api_key: string;
+}
+
+export interface OcrWord {
+  text: string;
+  rect: NormalizedRect;
+}
+
+export interface OcrLine {
+  text: string;
+  rect: NormalizedRect;
+  confidence: number | null;
+  words: OcrWord[];
+}
+
+export interface OcrResult {
+  text: string;
+  language: string | null;
+  confidence: number | null;
+  lines: OcrLine[];
+}
+
 export interface KaptuConfig {
   general: GeneralConfig;
   annotation: AnnotationDefaults;
   background: BackgroundSpec;
   history: HistoryConfig;
   shortcuts: ShortcutConfig;
+  ocr: OcrConfig;
 }

@@ -20,6 +20,18 @@ use crate::platform::{
 };
 use crate::quick_access;
 
+/// Error returned by a blocking shell-pipeline capture (`kaptu shot`).
+#[derive(Debug, Clone)]
+pub enum ShotError {
+    Cancelled,
+    Failed(String),
+}
+
+/// One-shot channel waiting for the interactive overlay to deliver raw PNG bytes to `kaptu shot`.
+pub struct PendingShot {
+    pub tx: std::sync::mpsc::SyncSender<Result<Vec<u8>, ShotError>>,
+}
+
 /// Active capture session kept in memory only while the overlay is open.
 /// When `frame` is `None`, the overlay is live & transparent over the real desktop
 /// (CleanShot X default) and captures fresh pixels on confirm.
@@ -525,6 +537,25 @@ fn capture_region_now(
     let png_bytes = encode_rgba_to_png(phys_rect.width, phys_rect.height, &cropped_rgba)
         .map_err(|err| err.to_string())?;
 
+    // If a blocking `kaptu shot` shell pipeline is waiting on this overlay session, deliver raw
+    // PNG bytes directly without writing to clipboard, history, save_dir, or Quick Access.
+    if let Some(pending) = state
+        .pending_shot
+        .write()
+        .ok()
+        .and_then(|mut guard| guard.take())
+    {
+        let _ = pending.tx.send(Ok(png_bytes));
+        quick_access::resume_after_activity(app);
+        return Ok(CaptureCompleteResult {
+            width: phys_rect.width,
+            height: phys_rect.height,
+            copied: false,
+            saved_path: None,
+            quick_access_item: None,
+        });
+    }
+
     let should_copy = copy_override.unwrap_or(config.general.auto_copy);
     let should_save = save_override.unwrap_or(config.general.auto_save);
 
@@ -665,11 +696,32 @@ pub fn confirm_capture(
     let png_bytes = encode_rgba_to_png(phys_rect.width, phys_rect.height, &cropped_rgba)
         .map_err(|err| err.to_string())?;
 
+    // If a blocking `kaptu shot` shell pipeline is waiting on this overlay session, deliver raw
+    // PNG bytes directly without writing to clipboard, history, save_dir, or Quick Access.
+    if let Some(pending) = state
+        .pending_shot
+        .write()
+        .ok()
+        .and_then(|mut guard| guard.take())
+    {
+        let _ = pending.tx.send(Ok(png_bytes));
+        quick_access::resume_after_activity(app);
+        return Ok(CaptureCompleteResult {
+            width: phys_rect.width,
+            height: phys_rect.height,
+            copied: false,
+            saved_path: None,
+            quick_access_item: None,
+        });
+    }
+
     let should_copy = copy_override.unwrap_or(config.general.auto_copy);
     let should_save = save_override.unwrap_or(config.general.auto_save);
 
     let mut copied = false;
+    let mut prev_clipboard = None;
     if should_copy {
+        prev_clipboard = quick_access::snapshot_clipboard(&state);
         state
             .services
             .clipboard
@@ -688,8 +740,9 @@ pub fn confirm_capture(
         saved_path = Some(out_path.to_string_lossy().into_owned());
     }
 
+    let mut history_id = None;
     if config.history.enabled {
-        if let Err(err) = state.history.push_png(
+        match state.history.push_png(
             phys_rect.width,
             phys_rect.height,
             active.session.mode,
@@ -698,21 +751,27 @@ pub fn confirm_capture(
             saved_path.clone(),
             config.history.max_entries,
         ) {
-            warn!(error = %err, "failed to persist capture into history");
-        } else {
-            gallery::emit_gallery_update(app);
+            Ok(rec) => {
+                history_id = Some(rec.id);
+                gallery::emit_gallery_update(app);
+            }
+            Err(err) => {
+                warn!(error = %err, "failed to persist capture into history");
+            }
         }
     }
 
     let should_push_qa = config.general.show_quick_access || open_editor || open_pin;
     let quick_access_item = if should_push_qa {
-        let item = quick_access::push_capture(
+        let item = quick_access::push_capture_with_meta(
             app,
             phys_rect.width,
             phys_rect.height,
             png_bytes,
             copied,
             saved_path.clone(),
+            history_id,
+            prev_clipboard,
         );
         if open_editor {
             let _ = quick_access::open_editor_for_item(app, item.id);
@@ -784,11 +843,7 @@ pub fn confirm_ocr_capture(
         }
     };
 
-    match state
-        .services
-        .ocr
-        .recognize_rgba(phys_rect.width, phys_rect.height, &cropped_rgba)
-    {
+    match crate::editor::run_ocr_rgba(&state, phys_rect.width, phys_rect.height, &cropped_rgba) {
         Ok(ocr) => {
             let text = ocr.text.trim().to_string();
             if text.is_empty() {
@@ -968,8 +1023,86 @@ pub fn cancel_capture(app: &AppHandle) -> Result<(), String> {
     {
         state.frames.remove(&prev.session.session_id.to_string());
     }
+    if let Some(pending) = state
+        .pending_shot
+        .write()
+        .ok()
+        .and_then(|mut guard| guard.take())
+    {
+        let _ = pending.tx.send(Err(ShotError::Cancelled));
+    }
     quick_access::resume_after_activity(app);
     Ok(())
+}
+
+/// Execute a blocking shell-pipeline PNG capture (`kaptu shot`) without touching clipboard,
+/// save directory, history, or Quick Access.
+pub fn run_blocking_shot(
+    app: &AppHandle,
+    mode: CaptureMode,
+    timeout: Option<Duration>,
+) -> Result<Vec<u8>, ShotError> {
+    let state = app.state::<AppState>();
+
+    if mode == CaptureMode::Fullscreen {
+        let displays = state
+            .services
+            .capture
+            .list_displays()
+            .map_err(|err| ShotError::Failed(err.to_string()))?;
+        let windows = state
+            .services
+            .windows
+            .list_visible_windows()
+            .unwrap_or_default();
+        let cursor = state.services.windows.cursor_position();
+        let target = pick_target_display(&displays, &windows, cursor)
+            .ok_or_else(|| ShotError::Failed("no active display available".to_string()))?;
+        let frame = state
+            .services
+            .capture
+            .capture_display(&target.id)
+            .map_err(|err| ShotError::Failed(err.to_string()))?;
+        return encode_rgba_to_png(
+            frame.meta.physical_width,
+            frame.meta.physical_height,
+            &frame.rgba,
+        )
+        .map_err(|err| ShotError::Failed(err.to_string()));
+    }
+
+    let (tx, rx) = std::sync::mpsc::sync_channel::<Result<Vec<u8>, ShotError>>(1);
+    {
+        let mut guard = state
+            .pending_shot
+            .write()
+            .map_err(|_| ShotError::Failed("failed to lock pending shot state".to_string()))?;
+        if guard.is_some() {
+            return Err(ShotError::Failed(
+                "another blocking shot is already in progress".to_string(),
+            ));
+        }
+        *guard = Some(PendingShot { tx });
+    }
+
+    if let Err(err) = start_capture(app, mode) {
+        if let Ok(mut guard) = state.pending_shot.write() {
+            *guard = None;
+        }
+        return Err(ShotError::Failed(err));
+    }
+
+    match timeout {
+        Some(dur) => match rx.recv_timeout(dur) {
+            Ok(res) => res,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                let _ = cancel_capture(app);
+                Err(ShotError::Failed("shot timed out".to_string()))
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(ShotError::Cancelled),
+        },
+        None => rx.recv().unwrap_or(Err(ShotError::Cancelled)),
+    }
 }
 
 /// Central handler for the unified [`Action`] bus (invoked by CLI IPC, frontend, or shortcuts).

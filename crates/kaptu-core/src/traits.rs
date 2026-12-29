@@ -1,10 +1,9 @@
-use serde::{Deserialize, Serialize};
-
 use crate::Result;
 use crate::config::ScreenCorner;
 use crate::geometry::{
     CapturedFrame, DisplayFrameMeta, LogicalPoint, NormalizedRect, PhysicalRect, WindowInfo,
 };
+pub use crate::ocr::{OcrLine, OcrResult, OcrWord};
 
 /// Opaque native handle descriptor passed from the Tauri host to [`OverlaySurface`].
 ///
@@ -15,14 +14,6 @@ pub struct OverlayHandle {
     /// Optional raw platform pointer (e.g., `GtkApplicationWindow*`, `NSWindow*`, `HWND`)
     /// encoded as `usize` for safe cross-boundary transport inside the same process.
     pub native_ptr: Option<usize>,
-}
-
-/// Result of an OCR recognition call.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct OcrResult {
-    pub text: String,
-    pub language: Option<String>,
-    pub confidence: Option<f32>,
 }
 
 /// Trait 1/5: Capture raw RGBA screen frames and normalized display geometry.

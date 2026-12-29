@@ -20,6 +20,7 @@
     Pin,
     Redo2,
     RotateCcw,
+    ScanText,
     ShieldCheck,
     SlidersHorizontal,
     Sparkles,
@@ -53,9 +54,11 @@
     rgbaToHex,
   } from "../engine/presets";
   import {
+    copyText,
     editorExportCopy,
     editorExportPin,
     editorExportSave,
+    editorOcrFrame,
     frameUrl,
     getConfig,
     getUiPlatformInfo,
@@ -71,6 +74,7 @@
     LogicalPoint,
     ModifierStyle,
     NormalizedRect,
+    OcrResult,
     RgbaColor,
   } from "../lib/types";
 
@@ -148,6 +152,71 @@
   let strokeWidth = $state(7);
   let fontSize = $state(28);
   let rectCornerRadius = $state(8);
+
+  // Live Text (selectable OCR overlay inside Editor, toggled with `O`)
+  let liveTextOpen = $state(false);
+  let liveTextLoading = $state(false);
+  let liveTextError = $state<string | null>(null);
+  let liveTextResult = $state<OcrResult | null>(null);
+  let liveTextLayerEl: HTMLDivElement | undefined = $state();
+  const ocrCache = new Map<string, OcrResult>();
+
+  async function toggleLiveText() {
+    if (liveTextOpen) {
+      liveTextOpen = false;
+      liveTextError = null;
+      return;
+    }
+    if (!activeFrameKey) return;
+    liveTextOpen = true;
+    liveTextError = null;
+    selectedId = null;
+    cropDraft = null;
+    redraw();
+
+    const cached = ocrCache.get(activeFrameKey);
+    if (cached) {
+      liveTextResult = cached;
+      return;
+    }
+
+    liveTextLoading = true;
+    liveTextResult = null;
+    const key = activeFrameKey;
+    try {
+      const res = await editorOcrFrame(key);
+      ocrCache.set(key, res);
+      if (activeFrameKey === key) {
+        liveTextResult = res;
+        if (!res.text.trim() && res.lines.length === 0) {
+          liveTextError = "No text detected in this screenshot";
+        }
+      }
+    } catch (err) {
+      if (activeFrameKey === key) {
+        liveTextError = err instanceof Error ? err.message : String(err);
+      }
+    } finally {
+      if (activeFrameKey === key) {
+        liveTextLoading = false;
+      }
+    }
+  }
+
+  async function copyLiveTextAll() {
+    const text = liveTextResult?.text?.trim();
+    if (!text) return;
+    await copyText(text);
+    showToast(`Copied ${text.length} chars`);
+  }
+
+  async function copyLiveTextSelectionOrAll() {
+    const sel = window.getSelection()?.toString().trim() ?? "";
+    const text = sel || liveTextResult?.text?.trim() || "";
+    if (!text) return;
+    await copyText(text);
+    showToast(sel ? `Copied ${sel.length} selected chars` : `Copied ${text.length} chars`);
+  }
   let textPillBg = $state(false);
   let pixelateBlockSize = $state(16);
   let blurRadius = $state(14);
@@ -897,6 +966,7 @@
   }
 
   function handlePointerDown(event: PointerEvent) {
+    if (liveTextOpen) return;
     if (event.button !== 0 || !canvasEl) return;
     if (pendingTextPoint) {
       commitPendingText();
@@ -1242,7 +1312,20 @@
     }
     if (mod && event.key.toLowerCase() === "c") {
       event.preventDefault();
+      if (liveTextOpen) {
+        void copyLiveTextSelectionOrAll();
+        return;
+      }
       void handleExportCopy();
+      return;
+    }
+    if (mod && event.key.toLowerCase() === "a" && liveTextOpen && liveTextLayerEl) {
+      event.preventDefault();
+      const range = document.createRange();
+      range.selectNodeContents(liveTextLayerEl);
+      const sel = window.getSelection();
+      sel?.removeAllRanges();
+      sel?.addRange(range);
       return;
     }
     if (mod && event.key.toLowerCase() === "s") {
@@ -1304,6 +1387,11 @@
       return;
     }
     if (event.key === "Escape") {
+      if (liveTextOpen) {
+        liveTextOpen = false;
+        liveTextError = null;
+        return;
+      }
       if (cropDraft) {
         cropDraft = null;
         redraw();
@@ -1314,12 +1402,22 @@
       return;
     }
 
+    if (event.key.toLowerCase() === "o") {
+      event.preventDefault();
+      void toggleLiveText();
+      return;
+    }
+
+    if (liveTextOpen) {
+      return;
+    }
+
     const keyToolMap: Record<string, AnnotationTool> = {
       v: "select",
       a: "arrow",
       l: "line",
       r: "rectangle",
-      o: "ellipse",
+      e: "ellipse",
       n: "counter",
       t: "text",
       h: "highlighter",
@@ -1406,7 +1504,7 @@
     { id: "arrow", label: "Arrow", key: "A" },
     { id: "line", label: "Line", key: "L" },
     { id: "rectangle", label: "Rect", key: "R" },
-    { id: "ellipse", label: "Ellipse", key: "O" },
+    { id: "ellipse", label: "Ellipse", key: "E" },
     { id: "counter", label: "Step", key: "N" },
     { id: "text", label: "Text", key: "T" },
     { id: "highlighter", label: "Highlight", key: "H" },
@@ -1465,10 +1563,13 @@
       {#each TOOLS as t (t.id)}
         <button
           type="button"
-          onclick={() => selectTool(t.id)}
+          onclick={() => {
+            liveTextOpen = false;
+            selectTool(t.id);
+          }}
           title={`${t.label} (${t.key})`}
           aria-label={t.label}
-          class="flex h-7 w-7 items-center justify-center rounded-[6px] transition-colors {tool === t.id
+          class="flex h-7 w-7 items-center justify-center rounded-[6px] transition-colors {!liveTextOpen && tool === t.id
             ? 'bg-[var(--kaptu-accent-soft)] text-[var(--kaptu-accent)]'
             : 'text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]'}"
         >
@@ -1488,6 +1589,22 @@
           {/if}
         </button>
       {/each}
+
+      <span class="mx-0.5 h-4 w-px bg-[var(--kaptu-border-subtle)]"></span>
+
+      <button
+        type="button"
+        disabled={!activeFrameKey}
+        onclick={() => void toggleLiveText()}
+        title="Live Text OCR — Select & copy text directly on image (O)"
+        aria-label="Live Text OCR"
+        class="flex h-7 items-center gap-1 rounded-[6px] px-2 text-[11px] font-medium transition-colors {liveTextOpen
+          ? 'bg-[var(--kaptu-accent-soft)] text-[var(--kaptu-accent)]'
+          : 'text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]'}"
+      >
+        <ScanText size={14} />
+        <span>Text</span>
+      </button>
     </div>
 
     <!-- Right: Deterministic Rust Export Actions + Window Controls -->
@@ -1756,10 +1873,82 @@
                 ></button>
               </div>
             {/if}
+            <!-- Live Text Selectable OCR Overlay (aligned 1:1 over physical image pixels) -->
+            {#if liveTextOpen && displayW > 0 && displayH > 0}
+              <div
+                role="region"
+                aria-label="Live Text OCR overlay"
+                onpointerdown={(e) => e.stopPropagation()}
+                class="absolute inset-0 z-20 overflow-hidden"
+              >
+                {#if liveTextLoading}
+                  <div class="pointer-events-none absolute inset-0 bg-sky-500/[0.06]">
+                    <div
+                      class="kaptu-ocr-sweep absolute inset-x-0 h-16 bg-gradient-to-b from-transparent via-sky-400/30 to-transparent"
+                    ></div>
+                  </div>
+                {:else if liveTextResult && liveTextResult.lines.length > 0}
+                  <div
+                    bind:this={liveTextLayerEl}
+                    class="kaptu-live-text-layer absolute inset-0 select-text"
+                  >
+                    {#each liveTextResult.lines as line, idx (`${idx}-${line.rect.x}-${line.rect.y}`)}
+                      {#if line.rect.width > 0 && line.rect.height > 0}
+                        {@const lx = (line.rect.x - cropX + layout.imgX) * scaleX}
+                        {@const ly = (line.rect.y - cropY + layout.imgY) * scaleY}
+                        {@const lw = Math.max(10, line.rect.width * scaleX)}
+                        {@const lh = Math.max(10, line.rect.height * scaleY)}
+                        <span
+                          style="left:{lx.toFixed(1)}px;top:{ly.toFixed(1)}px;width:{lw.toFixed(1)}px;height:{lh.toFixed(1)}px;font-size:{Math.max(8, lh * 0.82).toFixed(1)}px;line-height:{lh.toFixed(1)}px;"
+                          class="kaptu-ocr-box absolute cursor-text overflow-hidden whitespace-pre rounded-[3px] border border-sky-400/35 bg-sky-400/[0.08] text-transparent transition-colors hover:border-sky-300/80 hover:bg-sky-400/[0.18]"
+                          >{line.text}{"\n"}</span
+                        >
+                      {/if}
+                    {/each}
+                  </div>
+                {/if}
+              </div>
+            {/if}
           </div>
         </div>
       {:else}
         <p class="text-sm text-[var(--kaptu-text-muted)]">No capture loaded.</p>
+      {/if}
+
+      <!-- Live Text Floating Action Pill -->
+      {#if liveTextOpen}
+        <div
+          class="kaptu-hud absolute bottom-4 left-1/2 z-30 flex -translate-x-1/2 items-center gap-2 rounded-[var(--kaptu-radius-pill)] border-[var(--kaptu-border-accent)] px-3.5 py-1.5 shadow-xl"
+        >
+          <ScanText size={13} class="text-[var(--kaptu-accent)]" />
+          {#if liveTextLoading}
+            <span class="text-xs text-[var(--kaptu-text-secondary)]">Recognizing text…</span>
+          {:else if liveTextError}
+            <span class="max-w-[280px] truncate text-xs text-rose-300">{liveTextError}</span>
+          {:else if liveTextResult}
+            <span class="kaptu-mono-nums text-xs text-[var(--kaptu-text-secondary)]">
+              Live Text · {liveTextResult.lines.length} lines · Drag to select
+            </span>
+            <button
+              type="button"
+              onclick={() => void copyLiveTextAll()}
+              class="flex items-center gap-1 rounded-full bg-[var(--kaptu-accent)] px-2.5 py-0.5 text-[11px] font-semibold text-slate-950 hover:opacity-90"
+            >
+              <Copy size={11} />
+              <span>Copy All</span>
+            </button>
+          {/if}
+          <button
+            type="button"
+            onclick={() => {
+              liveTextOpen = false;
+              liveTextError = null;
+            }}
+            class="rounded-full px-2 py-0.5 text-[11px] text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]"
+          >
+            Done
+          </button>
+        </div>
       {/if}
 
       <!-- Crop Confirmation Bar -->
@@ -2289,3 +2478,23 @@
     </footer>
   {/if}
 </div>
+
+<style>
+  @keyframes kaptu-ocr-sweep {
+    0% {
+      transform: translateY(-100%);
+    }
+    100% {
+      transform: translateY(1000%);
+    }
+  }
+
+  .kaptu-ocr-sweep {
+    animation: kaptu-ocr-sweep 1.35s ease-in-out infinite;
+  }
+
+  .kaptu-ocr-box::selection {
+    background: rgba(56, 189, 248, 0.42);
+    color: transparent;
+  }
+</style>

@@ -12,6 +12,7 @@
     Pin,
     ScanText,
     Timer,
+    Trash2,
     X,
   } from "@lucide/svelte";
   import {
@@ -22,10 +23,12 @@
     openGallery,
     quickAccessCopy,
     quickAccessCursorInside,
+    quickAccessDelete,
     quickAccessDismiss,
     quickAccessList,
     quickAccessOpenEditor,
     quickAccessOpenPin,
+    quickAccessPrepareDrag,
     quickAccessSave,
     quickAccessTransientState,
   } from "../lib/ipc";
@@ -42,6 +45,9 @@
   let autoCopy = $state(true);
   let autoSave = $state(false);
   let hovered = $state(false);
+  let draggingOut = $state(false);
+  let dragFilePath = $state<string>("");
+  let dragPreparedId = "";
   let mainEl: HTMLElement | undefined = $state();
 
   let lastTopId: string | null = null;
@@ -98,6 +104,53 @@
   }
 
   let currentItem = $derived(items[activeIndex] ?? items[0] ?? null);
+
+  $effect(() => {
+    const id = currentItem?.id ?? "";
+    if (!id) {
+      dragFilePath = "";
+      dragPreparedId = "";
+      return;
+    }
+    if (id === dragPreparedId) return;
+    dragPreparedId = id;
+    dragFilePath = currentItem?.saved_path ?? "";
+    void quickAccessPrepareDrag(id)
+      .then((path) => {
+        if (dragPreparedId === id && path) {
+          dragFilePath = path;
+        }
+      })
+      .catch(() => {});
+  });
+
+  function toFileUri(path: string): string {
+    const normalized = path.replace(/\\/g, "/");
+    const prefixed = normalized.startsWith("/") ? `file://${normalized}` : `file:///${normalized}`;
+    return encodeURI(prefixed);
+  }
+
+  function handleDragStart(event: DragEvent) {
+    if (!currentItem || !event.dataTransfer) return;
+    draggingOut = true;
+    const path = dragFilePath || currentItem.saved_path || "";
+    event.dataTransfer.effectAllowed = "copy";
+    if (path) {
+      const uri = toFileUri(path);
+      const filename = path.split(/[\\/]/).pop() || "Kaptu.png";
+      event.dataTransfer.setData("text/uri-list", `${uri}\r\n`);
+      event.dataTransfer.setData("DownloadURL", `image/png:${filename}:${uri}`);
+      event.dataTransfer.setData("text/plain", path);
+    } else {
+      event.dataTransfer.setData("text/uri-list", frameUrl(currentItem.frame_key));
+    }
+  }
+
+  function handleDragEnd() {
+    setTimeout(() => {
+      draggingOut = false;
+    }, 80);
+  }
 
   /** Smooth directional slide + micro-scale + opacity transition for fast photo flipping. */
   function photoSlide(
@@ -168,6 +221,9 @@
     } else if (event.key === "Escape" && currentItem) {
       event.preventDefault();
       void handleDismiss(currentItem.id);
+    } else if ((event.key === "Delete" || event.key === "Backspace") && currentItem) {
+      event.preventDefault();
+      void handleDelete(currentItem.id);
     }
   }
 
@@ -230,6 +286,10 @@
 
   async function handleDismiss(id: string) {
     await quickAccessDismiss(id);
+  }
+
+  async function handleDelete(id: string) {
+    await quickAccessDelete(id);
   }
 
   async function handleOpenGallery() {
@@ -404,17 +464,28 @@
       out:fade={{ duration: 120 }}
       class="group relative flex h-full min-h-0 w-full flex-1 items-center justify-center overflow-hidden rounded-[11px] border border-[var(--kaptu-border-strong)] bg-[#101218] shadow-[0_10px_26px_rgba(0,0,0,0.48)]"
     >
-      <!-- Animated Vertical Photo Carousel -->
+      <!-- Animated Vertical Photo Carousel (Click -> Gallery, Drag -> Drop PNG file anywhere!) -->
       {#key currentItem.id}
-        <button
-          type="button"
+        <div
+          role="button"
+          tabindex="0"
+          draggable="true"
+          ondragstart={handleDragStart}
+          ondragend={handleDragEnd}
+          onclick={() => {
+            if (!draggingOut) void handleOpenGallery();
+          }}
+          onkeydown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              void handleOpenGallery();
+            }
+          }}
           in:photoSlide={{ dir: switchDirection, outgoing: false, duration: 195 }}
           out:photoSlide={{ dir: switchDirection, outgoing: true, duration: 150 }}
-          onpointerdown={(e) => onPrimaryDown(e, () => void handleOpenGallery())}
-          onclick={(e) => onKeyboardClick(e, () => void handleOpenGallery())}
-          title="Click to open 3×3 Gallery · Scroll to switch photos"
-          aria-label="Open 3×3 Capture Gallery"
-          class="absolute inset-0 flex h-full w-full items-center justify-center p-1"
+          title="Drag out as PNG file · Click to open 3×3 Gallery · Scroll to switch"
+          aria-label="Drag PNG out or click to open 3×3 Capture Gallery"
+          class="absolute inset-0 flex h-full w-full cursor-grab items-center justify-center p-1 active:cursor-grabbing"
         >
           <img
             src={frameUrl(currentItem.frame_key)}
@@ -422,7 +493,7 @@
             draggable="false"
             class="pointer-events-none max-h-full max-w-full rounded-[7px] object-contain transition-transform duration-200 {hovered ? 'scale-[1.015]' : ''}"
           />
-        </button>
+        </div>
       {/key}
 
       <!-- Hover-Only Edge-Docked Controls Layer (keeps center photo 100% clear for scrolling) -->
@@ -526,6 +597,17 @@
               class="flex h-6 w-6 items-center justify-center rounded-[6px] text-[var(--kaptu-accent)] transition-all hover:bg-[rgba(56,189,248,0.18)] active:scale-95"
             >
               <Grid3x3 size={13} />
+            </button>
+
+            <button
+              type="button"
+              onpointerdown={(e) => onPrimaryDown(e, () => void handleDelete(currentItem.id))}
+              onclick={(e) => onKeyboardClick(e, () => void handleDelete(currentItem.id))}
+              title="Delete & restore previous clipboard"
+              aria-label="Delete capture and restore previous clipboard"
+              class="flex h-6 w-6 items-center justify-center rounded-[6px] text-white/75 transition-all hover:bg-[rgba(244,63,94,0.24)] hover:text-rose-300 active:scale-95"
+            >
+              <Trash2 size={12.5} />
             </button>
           </div>
         </div>

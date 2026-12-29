@@ -11,9 +11,9 @@ use tauri::{AppHandle, Emitter, State};
 use uuid::Uuid;
 
 use crate::capture_flow::{
-    ActiveCapture, CaptureCompleteResult, OcrCompleteResult, cancel_capture as flow_cancel_capture,
-    cancel_delayed_capture as flow_cancel_delayed_capture, confirm_capture as flow_confirm_capture,
-    confirm_ocr_capture as flow_confirm_ocr_capture,
+    ActiveCapture, CaptureCompleteResult, OcrCompleteResult, PendingShot,
+    cancel_capture as flow_cancel_capture, cancel_delayed_capture as flow_cancel_delayed_capture,
+    confirm_capture as flow_confirm_capture, confirm_ocr_capture as flow_confirm_ocr_capture,
     freeze_active_capture as flow_freeze_active_capture, handle_action, reveal_overlay_for_session,
     schedule_delayed_capture,
 };
@@ -34,6 +34,7 @@ pub struct AppState {
     pub frames: FrameStore,
     pub history: Arc<HistoryStore>,
     pub active_capture: RwLock<Option<ActiveCapture>>,
+    pub pending_shot: RwLock<Option<PendingShot>>,
     pub active_scroll: RwLock<Option<ActiveScroll>>,
     pub active_recording: RwLock<Option<ActiveRecording>>,
     pub input_hud_config: RwLock<Option<InputHudConfigPayload>>,
@@ -295,6 +296,20 @@ pub async fn quick_access_dismiss(app: AppHandle, id: Uuid) -> Result<(), String
 }
 
 #[tauri::command]
+pub async fn quick_access_delete(app: AppHandle, id: Uuid) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || quick_access::delete_item(&app, id))
+        .await
+        .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+pub async fn quick_access_prepare_drag(app: AppHandle, id: Uuid) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || quick_access::prepare_drag_file(&app, id))
+        .await
+        .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
 pub async fn quick_access_open_editor(app: AppHandle, id: Uuid) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || quick_access::open_editor_for_item(&app, id))
         .await
@@ -387,6 +402,16 @@ pub async fn gallery_open_pin(app: AppHandle, id: Uuid) -> Result<(), String> {
 #[tauri::command]
 pub async fn gallery_open_media(app: AppHandle, id: Uuid) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || gallery::open_media_record(&app, id))
+        .await
+        .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+pub async fn editor_ocr_frame(
+    app: AppHandle,
+    frame_key: String,
+) -> Result<kaptu_core::OcrResult, String> {
+    tauri::async_runtime::spawn_blocking(move || editor::ocr_frame(&app, &frame_key))
         .await
         .map_err(|err| err.to_string())?
 }

@@ -1,9 +1,11 @@
 {
   "title": "Kaptu",
   "tooltip": "Kaptu — 左键：截图 · 右键：功能菜单 · 中键：3×3 画廊",
+  "tooltip.recording": "正在录屏 (%1) — 左键点击停止录制",
   "tooltip.missing": "未检测到 Kaptu — 点击查看安装引导",
   "hint.leftClick": "左键图标直接截图",
   "status.missing": "未安装本体",
+  "action.stopRecording": "停止录屏 (%1)",
   "action.capture": "全功能截图",
   "action.scroll": "滚动长截图",
   "action.record": "屏幕录制",

@@ -90,13 +90,16 @@ impl OcrBackend for MacOsOcrBackend {
                     text: String::new(),
                     language: None,
                     confidence: None,
+                    lines: Vec::new(),
                 });
             };
 
             let count = observations.count();
-            let mut lines = Vec::with_capacity(count);
+            let mut ocr_lines = Vec::with_capacity(count);
             let mut conf_sum = 0.0f64;
             let mut conf_count = 0usize;
+            let img_w = f64::from(width);
+            let img_h = f64::from(height);
 
             for i in 0..count {
                 let obs = observations.objectAtIndex(i);
@@ -110,7 +113,21 @@ impl OcrBackend for MacOsOcrBackend {
                     let conf: f32 = unsafe { msg_send![&top, confidence] };
                     let line = line_ns.to_string();
                     if !line.trim().is_empty() {
-                        lines.push(line);
+                        // Vision CGRect/NSRect uses normalized bottom-left coordinates [0..1].
+                        let bbox: objc2_foundation::NSRect =
+                            unsafe { msg_send![&obs, boundingBox] };
+                        let rect = kaptu_core::NormalizedRect {
+                            x: (bbox.origin.x * img_w).max(0.0),
+                            y: ((1.0 - bbox.origin.y - bbox.size.height) * img_h).max(0.0),
+                            width: (bbox.size.width * img_w).max(1.0),
+                            height: (bbox.size.height * img_h).max(1.0),
+                        };
+                        ocr_lines.push(kaptu_core::OcrLine {
+                            text: line.trim().to_string(),
+                            rect,
+                            confidence: Some(conf),
+                            words: Vec::new(),
+                        });
                         conf_sum += f64::from(conf);
                         conf_count += 1;
                     }
@@ -123,10 +140,12 @@ impl OcrBackend for MacOsOcrBackend {
                 None
             };
 
+            let text = kaptu_core::reflow_ocr_lines(&ocr_lines);
             Ok(OcrResult {
-                text: lines.join("\n"),
+                text,
                 language: Some("auto".to_string()),
                 confidence,
+                lines: ocr_lines,
             })
         })
     }

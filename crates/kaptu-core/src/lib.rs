@@ -6,6 +6,7 @@ pub mod error;
 pub mod geometry;
 pub mod history;
 pub mod input;
+pub mod ocr;
 pub mod pack;
 pub mod recording;
 pub mod render;
@@ -15,7 +16,7 @@ pub mod state;
 pub mod traits;
 
 pub use action::Action;
-pub use config::{KaptuConfig, KeystrokeDisplayMode, ScreenCorner};
+pub use config::{KaptuConfig, KeystrokeDisplayMode, OcrConfig, OcrEngineMode, ScreenCorner};
 pub use error::{KaptuError, Result};
 pub use geometry::{
     CapturedFrame, DisplayFrameMeta, LogicalPoint, LogicalSize, NormalizedRect, PhysicalRect,
@@ -23,6 +24,9 @@ pub use geometry::{
 };
 pub use history::{HistoryMediaType, HistoryRecord, HistoryStore};
 pub use input::{InputEvent, InputMonitor, InputMonitorGuard, MouseButton, NoopInputGuard};
+pub use ocr::{
+    OcrLine, OcrResult, OcrWord, parse_http_ocr_json, parse_tesseract_tsv, reflow_ocr_lines,
+};
 pub use recording::{
     GifStreamWriter, RecordingCompleteResult, RecordingFormat, RecordingProgress, RecordingSpec,
     compute_scaled_dimensions,
@@ -34,6 +38,5 @@ pub use scene::{
 pub use scroll::{ScrollStitchOutcome, ScrollStitcher};
 pub use state::{CaptureMode, CaptureSession, HistoryEntry, PlatformServices, QuickAccessItem};
 pub use traits::{
-    CaptureBackend, ClipboardBackend, OcrBackend, OcrResult, OverlayHandle, OverlaySurface,
-    WindowLocator,
+    CaptureBackend, ClipboardBackend, OcrBackend, OverlayHandle, OverlaySurface, WindowLocator,
 };

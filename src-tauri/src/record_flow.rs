@@ -56,6 +56,90 @@ enum RecorderBackendHandle {
     },
 }
 
+/// Compact recording status snapshot exposed via `kaptu status` and `$XDG_RUNTIME_DIR/kaptu/recording.json`
+/// so external status bars (e.g. Omarchy Quickshell `FileView`) display live state with zero polling.
+#[derive(Debug, Clone, Serialize)]
+pub struct RecordingStatusSnapshot {
+    pub recording: bool,
+    pub paused: bool,
+    pub elapsed_ms: u64,
+    pub format: Option<RecordingFormat>,
+    pub width: u32,
+    pub height: u32,
+    pub output: Option<String>,
+}
+
+impl RecordingStatusSnapshot {
+    pub fn inactive() -> Self {
+        Self {
+            recording: false,
+            paused: false,
+            elapsed_ms: 0,
+            format: None,
+            width: 0,
+            height: 0,
+            output: None,
+        }
+    }
+}
+
+pub fn recording_state_file_path() -> PathBuf {
+    let base = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    base.join("kaptu").join("recording.json")
+}
+
+pub fn write_recording_state_file(snap: &RecordingStatusSnapshot) {
+    let path = recording_state_file_path();
+    let Some(dir) = path.parent() else {
+        return;
+    };
+    if fs::create_dir_all(dir).is_err() {
+        return;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+    }
+    let Ok(json) = serde_json::to_string(snap) else {
+        return;
+    };
+    let tmp = path.with_extension("json.tmp");
+    if fs::write(&tmp, format!("{json}\n")).is_ok() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+        }
+        let _ = fs::rename(&tmp, &path);
+    }
+}
+
+pub fn clear_recording_state_file() {
+    write_recording_state_file(&RecordingStatusSnapshot::inactive());
+}
+
+pub fn recording_status_snapshot(app: &AppHandle) -> RecordingStatusSnapshot {
+    let state = app.state::<AppState>();
+    let Ok(guard) = state.active_recording.read() else {
+        return RecordingStatusSnapshot::inactive();
+    };
+    let Some(rec) = guard.as_ref() else {
+        return RecordingStatusSnapshot::inactive();
+    };
+    RecordingStatusSnapshot {
+        recording: true,
+        paused: rec.paused.load(Ordering::Relaxed),
+        elapsed_ms: rec.elapsed_ms.load(Ordering::Relaxed),
+        format: Some(rec.format),
+        width: rec.width,
+        height: rec.height,
+        output: Some(rec.output_path.to_string_lossy().into_owned()),
+    }
+}
+
 pub struct ActiveRecording {
     pub output_path: PathBuf,
     pub format: RecordingFormat,
@@ -517,6 +601,7 @@ pub fn start_recording(app: &AppHandle, spec: RecordingSpec) -> Result<Recording
             Ok(started) => started,
             Err(err) => {
                 hide_hud_layer(app);
+                clear_recording_state_file();
                 crate::quick_access::resume_after_activity(app);
                 return Err(err);
             }
@@ -559,6 +644,7 @@ pub fn start_recording(app: &AppHandle, spec: RecordingSpec) -> Result<Recording
     }
 
     show_record_bar_window(app, &target, spec.selection, &initial_progress);
+    write_recording_state_file(&recording_status_snapshot(app));
 
     // Timer thread tracks active (unpaused) elapsed milliseconds cleanly.
     let app_timer = app.clone();
@@ -566,6 +652,7 @@ pub fn start_recording(app: &AppHandle, spec: RecordingSpec) -> Result<Recording
         .name("kaptu-record-timer".to_string())
         .spawn(move || {
             let mut last_tick = Instant::now();
+            let mut last_file_sec: u64 = 0;
             while !stop_timer.load(Ordering::SeqCst) {
                 std::thread::sleep(Duration::from_millis(200));
                 if stop_timer.load(Ordering::SeqCst) {
@@ -579,10 +666,17 @@ pub fn start_recording(app: &AppHandle, spec: RecordingSpec) -> Result<Recording
                 }
                 last_tick = now;
 
+                let cur_ms = elapsed_ms.load(Ordering::Relaxed);
+                let cur_sec = cur_ms / 1000;
+                if cur_sec != last_file_sec {
+                    last_file_sec = cur_sec;
+                    write_recording_state_file(&recording_status_snapshot(&app_timer));
+                }
+
                 let progress = RecordingProgress {
                     active: true,
                     paused: is_paused,
-                    elapsed_ms: elapsed_ms.load(Ordering::Relaxed),
+                    elapsed_ms: cur_ms,
                     width: out_w,
                     height: out_h,
                     format: actual_format,
@@ -1149,6 +1243,7 @@ pub fn stop_recording(app: &AppHandle) -> Result<RecordingCompleteResult, String
         "screen recording saved"
     );
 
+    clear_recording_state_file();
     crate::quick_access::resume_after_activity(app);
 
     Ok(RecordingCompleteResult {

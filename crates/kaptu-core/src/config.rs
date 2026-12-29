@@ -205,6 +205,37 @@ impl ShortcutConfig {
     }
 }
 
+/// OCR engine selection stored in `config.toml`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum OcrEngineMode {
+    /// Use the built-in OS OCR backend (Apple Vision / Windows.Media.Ocr / Linux Tesseract).
+    #[default]
+    Auto,
+    /// Send PNG to a user-configured local or LAN HTTP OCR service (e.g. PaddleOCR / PP-OCR).
+    HttpApi,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OcrConfig {
+    pub engine: OcrEngineMode,
+    /// Optional HTTP OCR endpoint URL when `engine = "http_api"`.
+    pub api_url: String,
+    /// Optional Bearer / API key header for the HTTP OCR endpoint.
+    pub api_key: String,
+}
+
+impl Default for OcrConfig {
+    fn default() -> Self {
+        Self {
+            engine: OcrEngineMode::Auto,
+            api_url: String::new(),
+            api_key: String::new(),
+        }
+    }
+}
+
 /// Declarative, dotfiles-friendly `config.toml` shared identically across all OSes.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default)]
@@ -214,6 +245,7 @@ pub struct KaptuConfig {
     pub background: BackgroundSpec,
     pub history: HistoryConfig,
     pub shortcuts: ShortcutConfig,
+    pub ocr: OcrConfig,
 }
 
 impl KaptuConfig {

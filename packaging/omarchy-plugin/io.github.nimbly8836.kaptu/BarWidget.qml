@@ -1,4 +1,5 @@
 import QtQuick
+import Quickshell
 import Quickshell.Io
 import qs.Commons
 import qs.Commons as Commons
@@ -12,6 +13,12 @@ BarWidget {
   property bool kaptuInstalled: true
   property bool autoCheck: true
   property bool copiedUrl: false
+  property bool recordingActive: false
+  property bool recordingPaused: false
+  property int recordingElapsedMs: 0
+
+  readonly property string runtimeDir: Quickshell.env("XDG_RUNTIME_DIR") || "/tmp"
+  readonly property string recordingStatePath: runtimeDir + "/kaptu/recording.json"
 
   readonly property string releaseTag: "v0.2.1"
   readonly property string releaseUrl: "https://github.com/Nimbly8836/kaptu/releases/tag/v0.2.1"
@@ -20,11 +27,48 @@ BarWidget {
     "capture",
     "scroll",
     "record",
+    "stop",
     "ocr",
     "history",
     "pin",
     "settings"
   ]
+
+  function formatElapsed(ms) {
+    var totalSec = Math.max(0, Math.floor(ms / 1000))
+    var mins = Math.floor(totalSec / 60)
+    var secs = totalSec % 60
+    return (mins < 10 ? "0" : "") + String(mins) + ":" + (secs < 10 ? "0" : "") + String(secs)
+  }
+
+  function clearRecordingState() {
+    root.recordingActive = false
+    root.recordingPaused = false
+    root.recordingElapsedMs = 0
+  }
+
+  function parseRecordingState(raw) {
+    var text = String(raw || "").trim()
+    if (!text || text.length > 4096) {
+      root.clearRecordingState()
+      return
+    }
+    try {
+      var obj = JSON.parse(text)
+      if (!obj || typeof obj !== "object" || !obj.recording) {
+        root.clearRecordingState()
+        return
+      }
+      var ms = Number(obj.elapsed_ms)
+      if (!isFinite(ms) || ms < 0) ms = 0
+      if (ms > 86400000) ms = 86400000
+      root.recordingActive = true
+      root.recordingPaused = Boolean(obj.paused)
+      root.recordingElapsedMs = Math.floor(ms)
+    } catch (e) {
+      root.clearRecordingState()
+    }
+  }
 
   function close() {
     popupOpen = false
@@ -97,6 +141,19 @@ BarWidget {
     command: ["xdg-open", root.releaseUrl]
   }
 
+  // Zero-polling inotify watcher for Kaptu's live recording state file.
+  FileView {
+    id: recordingStateFile
+    path: root.autoCheck ? root.recordingStatePath : ""
+    watchChanges: root.autoCheck
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: root.parseRecordingState(text())
+    onLoadFailed: {
+      if (root.autoCheck) root.clearRecordingState()
+    }
+  }
+
   Translations {
     id: strings
     directory: Qt.resolvedUrl("i18n")
@@ -109,10 +166,14 @@ BarWidget {
     id: button
     anchors.fill: parent
     bar: root.bar
-    text: "󰄀"
-    active: root.popupOpen
-    dimmed: !root.kaptuInstalled
-    tooltipText: root.kaptuInstalled ? strings.t("tooltip") : strings.t("tooltip.missing")
+    text: root.recordingActive
+      ? (root.vertical ? "󰑊" : ("󰑊 " + root.formatElapsed(root.recordingElapsedMs)))
+      : "󰄀"
+    active: root.popupOpen || root.recordingActive
+    dimmed: !root.kaptuInstalled && !root.recordingActive
+    tooltipText: root.recordingActive
+      ? strings.t("tooltip.recording").arg(root.formatElapsed(root.recordingElapsedMs))
+      : (root.kaptuInstalled ? strings.t("tooltip") : strings.t("tooltip.missing"))
     onPressed: function(mouseButton) {
       if (!root.kaptuInstalled) {
         root.popupOpen = !root.popupOpen
@@ -122,6 +183,8 @@ BarWidget {
         root.popupOpen = !root.popupOpen
       } else if (mouseButton === Qt.MiddleButton) {
         root.runKaptu("history")
+      } else if (root.recordingActive) {
+        root.runKaptu("stop")
       } else {
         root.runKaptu("capture")
       }
@@ -142,6 +205,7 @@ BarWidget {
     contentHeight: popup.fittedContentHeight(column.implicitHeight)
 
     readonly property real menuContentWidth: Math.max(
+      rowStop.visible ? rowStop.contentWidth : 0,
       rowCapture.contentWidth,
       rowScroll.contentWidth,
       rowRecord.contentWidth,
@@ -201,6 +265,18 @@ BarWidget {
         visible: root.kaptuInstalled
         width: parent.width
         spacing: Style.space(4)
+
+        PopupMenuRow {
+          id: rowStop
+          visible: root.recordingActive
+          text: "󰓛  " + strings.t("action.stopRecording").arg(root.formatElapsed(root.recordingElapsedMs))
+          onTriggered: root.runKaptu("stop")
+        }
+
+        PanelSeparator {
+          visible: root.recordingActive
+          foreground: Commons.Color.popups.text
+        }
 
         PopupMenuRow {
           id: rowCapture

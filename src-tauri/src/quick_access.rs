@@ -66,9 +66,18 @@ fn placement_from_state(state: &AppState) -> QuickAccessPlacement {
         })
 }
 
+/// Snapshot of the clipboard captured right before Kaptu overwrites it with a new screenshot,
+/// so deleting the capture from Quick Access can seamlessly restore the user's previous clipboard.
+#[derive(Clone)]
+pub enum ClipboardSnapshot {
+    Text(String),
+    Png(Vec<u8>),
+}
+
 pub struct QuickAccessEntry {
     pub item: QuickAccessItem,
     pub png_bytes: Vec<u8>,
+    pub history_id: Option<Uuid>,
 }
 
 /// Holds recent captures shown in the corner Quick Access carousel.
@@ -81,6 +90,7 @@ pub struct QuickAccessStore {
     suspended: AtomicBool,
     countdown: RwLock<Option<u32>>,
     ocr_toast: RwLock<Option<OcrToastPayload>>,
+    prev_clipboard: RwLock<Option<(Uuid, ClipboardSnapshot)>>,
 }
 
 impl QuickAccessStore {
@@ -101,6 +111,27 @@ impl QuickAccessStore {
         if let Ok(mut guard) = self.ocr_toast.write() {
             *guard = value;
         }
+    }
+
+    pub fn record_clipboard_backup(&self, id: Uuid, snap: ClipboardSnapshot) {
+        if let Ok(mut guard) = self.prev_clipboard.write() {
+            *guard = Some((id, snap));
+        }
+    }
+
+    pub fn take_clipboard_backup(&self, id: Uuid) -> Option<ClipboardSnapshot> {
+        let mut guard = self.prev_clipboard.write().ok()?;
+        if guard.as_ref().map(|(k, _)| *k) == Some(id) {
+            guard.take().map(|(_, snap)| snap)
+        } else {
+            None
+        }
+    }
+
+    pub fn remove_entry(&self, id: Uuid) -> Option<QuickAccessEntry> {
+        let mut guard = self.entries.write().ok()?;
+        let pos = guard.iter().position(|e| e.item.id == id)?;
+        Some(guard.remove(pos))
     }
 
     /// Clear all cached in-memory PNG bytes when Quick Access is dismissed (everything
@@ -688,6 +719,23 @@ fn sync_quick_access_window(app: &AppHandle) {
     );
 }
 
+/// Snapshot the current OS clipboard before a capture overwrites it (fast: prefers UTF-8 text,
+/// falls back to PNG capped at 16 MiB).
+pub fn snapshot_clipboard(state: &AppState) -> Option<ClipboardSnapshot> {
+    if let Ok(Some(text)) = state.services.clipboard.read_text()
+        && !text.is_empty()
+    {
+        return Some(ClipboardSnapshot::Text(text));
+    }
+    if let Ok(Some(png)) = state.services.clipboard.read_png()
+        && !png.is_empty()
+        && png.len() <= 16 * 1024 * 1024
+    {
+        return Some(ClipboardSnapshot::Png(png));
+    }
+    None
+}
+
 /// Push a new captured screenshot onto the Quick Access corner carousel.
 pub fn push_capture(
     app: &AppHandle,
@@ -696,6 +744,24 @@ pub fn push_capture(
     png_bytes: Vec<u8>,
     copied: bool,
     saved_path: Option<String>,
+) -> QuickAccessItem {
+    push_capture_with_meta(
+        app, width, height, png_bytes, copied, saved_path, None, None,
+    )
+}
+
+/// Push a new capture onto Quick Access while associating its `HistoryStore` ID and pre-capture
+/// clipboard backup so deleting the card can remove the history entry and restore the clipboard.
+#[allow(clippy::too_many_arguments)]
+pub fn push_capture_with_meta(
+    app: &AppHandle,
+    width: u32,
+    height: u32,
+    png_bytes: Vec<u8>,
+    copied: bool,
+    saved_path: Option<String>,
+    history_id: Option<Uuid>,
+    prev_clipboard: Option<ClipboardSnapshot>,
 ) -> QuickAccessItem {
     let id = Uuid::new_v4();
     let frame_key = format!("qa-{id}");
@@ -715,7 +781,11 @@ pub fn push_capture(
     let evicted = state.quick_access.push_front(QuickAccessEntry {
         item: item.clone(),
         png_bytes,
+        history_id,
     });
+    if let Some(snap) = prev_clipboard {
+        state.quick_access.record_clipboard_backup(id, snap);
+    }
     for old in evicted {
         state.frames.remove(&old.item.frame_key);
     }
@@ -876,6 +946,80 @@ pub fn dismiss_item(app: &AppHandle, _id: Uuid) -> Result<(), String> {
     }
     sync_quick_access_window(app);
     Ok(())
+}
+
+/// Delete a Quick Access capture (removing it from Quick Access and History) and restore the
+/// user's previous clipboard snapshot when this capture was the one that overwrote the clipboard.
+/// Returns `true` if a previous clipboard snapshot was restored.
+pub fn delete_item(app: &AppHandle, id: Uuid) -> Result<bool, String> {
+    let state = app.state::<AppState>();
+    let removed = state.quick_access.remove_entry(id);
+    let mut history_ids = vec![id];
+    if let Some(entry) = removed {
+        state.frames.remove(&entry.item.frame_key);
+        if let Some(hid) = entry.history_id
+            && !history_ids.contains(&hid)
+        {
+            history_ids.push(hid);
+        }
+    }
+
+    let _ = state.history.delete(&history_ids);
+    crate::gallery::emit_gallery_update(app);
+
+    let mut restored = false;
+    if let Some(prev) = state.quick_access.take_clipboard_backup(id) {
+        let res = match prev {
+            ClipboardSnapshot::Text(text) => state.services.clipboard.write_text(&text),
+            ClipboardSnapshot::Png(png) => state.services.clipboard.write_png(&png),
+        };
+        if res.is_ok() {
+            restored = true;
+            info!(%id, "restored previous clipboard snapshot after deleting Quick Access capture");
+        }
+    }
+
+    if collect_carousel_items(&state).is_empty() {
+        state.quick_access.hide_panel();
+    }
+    sync_quick_access_window(app);
+    Ok(restored)
+}
+
+/// Materialize a named PNG file on disk for native HTML5/OS drag-and-drop out of Quick Access.
+/// Reuses `saved_path` when the capture is already saved, otherwise writes into a private cache dir.
+pub fn prepare_drag_file(app: &AppHandle, id: Uuid) -> Result<String, String> {
+    let state = app.state::<AppState>();
+    if let Some(item) = resolve_item(&state, id)
+        && let Some(saved) = item.saved_path
+        && std::path::Path::new(&saved).exists()
+    {
+        return Ok(saved);
+    }
+
+    let png = resolve_png(&state, id)?;
+    let dir = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("kaptu-drag");
+    fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
+    }
+
+    let filename = format!("Kaptu_{}.png", &id.simple().to_string()[..12]);
+    let file_path = dir.join(filename);
+    if !file_path.exists() {
+        fs::write(&file_path, &png).map_err(|err| err.to_string())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&file_path, fs::Permissions::from_mode(0o600));
+        }
+    }
+    Ok(file_path.to_string_lossy().into_owned())
 }
 
 pub fn open_editor_for_item(app: &AppHandle, id: Uuid) -> Result<(), String> {

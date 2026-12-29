@@ -26,17 +26,21 @@ use crate::commands::{
     AppState, cancel_capture, cancel_delayed_capture, cancel_scrolling_capture, capture_with_delay,
     check_for_updates, close_gallery, confirm_capture, confirm_ocr_capture, copy_text,
     dismiss_ocr_toast, dispatch_action, editor_export_copy, editor_export_pin, editor_export_save,
-    finish_scrolling_capture, freeze_active_capture, gallery_copy, gallery_delete, gallery_list,
-    gallery_open_editor, gallery_open_media, gallery_open_pin, gallery_pack_zip, gallery_refresh,
-    gallery_save, gallery_stitch_collage, get_active_session, get_config, get_input_hud_config,
-    get_recording_progress, get_scroll_progress, get_shortcut_statuses, get_ui_platform_info,
-    install_app_update, open_external_url, open_gallery, overlay_ready, quick_access_copy,
-    quick_access_cursor_inside, quick_access_dismiss, quick_access_list, quick_access_open_editor,
-    quick_access_open_pin, quick_access_save, quick_access_transient_state, save_config,
-    set_global_shortcuts_paused, start_recording, start_scrolling_capture, stop_recording,
-    toggle_recording_hud, toggle_recording_pause,
+    editor_ocr_frame, finish_scrolling_capture, freeze_active_capture, gallery_copy,
+    gallery_delete, gallery_list, gallery_open_editor, gallery_open_media, gallery_open_pin,
+    gallery_pack_zip, gallery_refresh, gallery_save, gallery_stitch_collage, get_active_session,
+    get_config, get_input_hud_config, get_recording_progress, get_scroll_progress,
+    get_shortcut_statuses, get_ui_platform_info, install_app_update, open_external_url,
+    open_gallery, overlay_ready, quick_access_copy, quick_access_cursor_inside,
+    quick_access_delete, quick_access_dismiss, quick_access_list, quick_access_open_editor,
+    quick_access_open_pin, quick_access_prepare_drag, quick_access_save,
+    quick_access_transient_state, save_config, set_global_shortcuts_paused, start_recording,
+    start_scrolling_capture, stop_recording, toggle_recording_hud, toggle_recording_pause,
 };
-use crate::ipc_server::{spawn_ipc_listener, try_send_action_to_running_instance};
+use crate::ipc_server::{
+    IpcShotReply, query_status_from_running_instance, run_shot_on_running_instance,
+    spawn_ipc_listener, stop_recording_on_running_instance, try_send_action_to_running_instance,
+};
 use crate::platform::{
     build_platform_services, configure_frameless_closable_window, ensure_display_env,
 };
@@ -160,10 +164,79 @@ pub fn run() {
             }
             return;
         }
+        Ok(LaunchMode::Status) => {
+            println!("{}", query_status_from_running_instance());
+            return;
+        }
+        Ok(LaunchMode::Stop) => match stop_recording_on_running_instance() {
+            Ok(true) => return,
+            Ok(false) => {
+                eprintln!("no active screen recording");
+                std::process::exit(1);
+            }
+            Err(err) => {
+                eprintln!("error: {err}");
+                std::process::exit(2);
+            }
+        },
+        Ok(LaunchMode::Shot {
+            mode,
+            output,
+            timeout_secs,
+        }) => {
+            use std::io::{IsTerminal, Write};
+            let to_stdout = output.as_deref().is_none_or(|p| p == "-");
+            if to_stdout && std::io::stdout().is_terminal() {
+                eprintln!(
+                    "error: refusing to write binary PNG to a terminal — redirect stdout (`kaptu shot > shot.png`) or pass `-o PATH`"
+                );
+                std::process::exit(64);
+            }
+            match run_shot_on_running_instance(mode, timeout_secs) {
+                IpcShotReply::PngBytes(png) => {
+                    if to_stdout {
+                        if let Err(err) = std::io::stdout().write_all(&png) {
+                            eprintln!("error: failed to write PNG to stdout: {err}");
+                            std::process::exit(2);
+                        }
+                    } else if let Some(out_str) = output {
+                        let out_path = std::path::PathBuf::from(&out_str);
+                        if let Some(parent) = out_path.parent()
+                            && !parent.as_os_str().is_empty()
+                            && let Err(err) = std::fs::create_dir_all(parent)
+                        {
+                            eprintln!("error: failed creating output directory: {err}");
+                            std::process::exit(2);
+                        }
+                        let tmp = out_path
+                            .with_extension(format!("kaptu-tmp-{}", uuid::Uuid::new_v4().simple()));
+                        if let Err(err) = std::fs::write(&tmp, &png)
+                            .and_then(|_| std::fs::rename(&tmp, &out_path))
+                        {
+                            let _ = std::fs::remove_file(&tmp);
+                            eprintln!("error: failed saving PNG to {}: {err}", out_path.display());
+                            std::process::exit(2);
+                        }
+                    }
+                    return;
+                }
+                IpcShotReply::Cancelled => {
+                    std::process::exit(1);
+                }
+                IpcShotReply::DaemonUnavailable => {
+                    eprintln!("error: Kaptu daemon is not running — start it with `kaptu daemon`");
+                    std::process::exit(2);
+                }
+                IpcShotReply::Failed(msg) => {
+                    eprintln!("error: {msg}");
+                    std::process::exit(2);
+                }
+            }
+        }
         Ok(mode) => mode,
         Err(err) => {
             eprintln!("error: {err}");
-            std::process::exit(2);
+            std::process::exit(64);
         }
     };
 
@@ -172,9 +245,13 @@ pub fn run() {
     let forward_action = match mode {
         LaunchMode::Action(action) => Some(action),
         LaunchMode::Gui => Some(Action::OpenSettings),
-        LaunchMode::Daemon | LaunchMode::Help | LaunchMode::Version | LaunchMode::Update { .. } => {
-            None
-        }
+        LaunchMode::Daemon
+        | LaunchMode::Help
+        | LaunchMode::Version
+        | LaunchMode::Status
+        | LaunchMode::Stop
+        | LaunchMode::Shot { .. }
+        | LaunchMode::Update { .. } => None,
     };
 
     if let Some(action) = forward_action {
@@ -229,6 +306,7 @@ pub fn run_with_launch_mode(mode: LaunchMode) {
             frames,
             history,
             active_capture: RwLock::new(None),
+            pending_shot: RwLock::new(None),
             active_scroll: RwLock::new(None),
             active_recording: RwLock::new(None),
             input_hud_config: RwLock::new(None),
@@ -270,6 +348,7 @@ pub fn run_with_launch_mode(mode: LaunchMode) {
             // Settings, Gallery, Quick Access, Recording HUD & bars are created lazily on demand
             // and destroyed immediately when dismissed so resident daemon memory stays minimal.
             prewarm_overlay_window(&app_handle);
+            record_flow::clear_recording_state_file();
             spawn_ipc_listener(app_handle.clone());
             let _ = shortcuts::sync_from_config(&app_handle, &initial_shortcuts);
 
@@ -287,7 +366,12 @@ pub fn run_with_launch_mode(mode: LaunchMode) {
                         }
                     });
                 }
-                LaunchMode::Help | LaunchMode::Version | LaunchMode::Update { .. } => {}
+                LaunchMode::Help
+                | LaunchMode::Version
+                | LaunchMode::Status
+                | LaunchMode::Stop
+                | LaunchMode::Shot { .. }
+                | LaunchMode::Update { .. } => {}
             }
 
             Ok(())
@@ -315,6 +399,8 @@ pub fn run_with_launch_mode(mode: LaunchMode) {
             quick_access_copy,
             quick_access_save,
             quick_access_dismiss,
+            quick_access_delete,
+            quick_access_prepare_drag,
             quick_access_open_editor,
             quick_access_open_pin,
             check_for_updates,
@@ -335,6 +421,7 @@ pub fn run_with_launch_mode(mode: LaunchMode) {
             editor_export_copy,
             editor_export_save,
             editor_export_pin,
+            editor_ocr_frame,
             start_scrolling_capture,
             finish_scrolling_capture,
             cancel_scrolling_capture,

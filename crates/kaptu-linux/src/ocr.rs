@@ -71,7 +71,7 @@ impl OcrBackend for LinuxOcrBackend {
 
         let detected_langs = detect_installed_langs();
         let mut cmd = Command::new("tesseract");
-        cmd.args(["stdin", "stdout", "--psm", "3"]);
+        cmd.args(["stdin", "stdout", "--psm", "3", "tsv"]);
         if let Some(langs) = &detected_langs {
             cmd.args(["-l", langs]);
         }
@@ -109,11 +109,29 @@ impl OcrBackend for LinuxOcrBackend {
             }));
         }
 
-        let raw_text = String::from_utf8_lossy(&output.stdout);
+        let raw_tsv = String::from_utf8_lossy(&output.stdout);
+        let lines = kaptu_core::parse_tesseract_tsv(&raw_tsv);
+        let confidence = {
+            let mut sum = 0.0f32;
+            let mut n = 0usize;
+            for line in &lines {
+                if let Some(c) = line.confidence {
+                    sum += c;
+                    n += 1;
+                }
+            }
+            if n > 0 { Some(sum / n as f32) } else { None }
+        };
+        let text = if !lines.is_empty() {
+            kaptu_core::reflow_ocr_lines(&lines)
+        } else {
+            normalize_ocr_output(&raw_tsv)
+        };
         Ok(OcrResult {
-            text: normalize_ocr_output(&raw_text),
+            text,
             language: detected_langs,
-            confidence: None,
+            confidence,
+            lines,
         })
     }
 }

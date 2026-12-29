@@ -1,9 +1,11 @@
 {
   "title": "Kaptu",
   "tooltip": "Kaptu — Left-click: Capture · Right-click: Menu · Middle-click: Gallery",
+  "tooltip.recording": "Recording (%1) — Left-click to stop",
   "tooltip.missing": "Kaptu not installed — Click for install guide",
   "hint.leftClick": "Click icon to capture",
   "status.missing": "Not installed",
+  "action.stopRecording": "Stop Recording (%1)",
   "action.capture": "All-in-One Capture",
   "action.scroll": "Scrolling Capture",
   "action.record": "Screen Recording",

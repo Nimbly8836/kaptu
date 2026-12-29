@@ -69,6 +69,9 @@
   let mode = $state<OverlayMode>("all_in_one");
   let selection = $state<NormalizedRect | null>(null);
   let hoveredWindow = $state<WindowInfo | null>(null);
+  let hoveredStack = $state<WindowInfo[]>([]);
+  let hoveredStackIndex = $state(0);
+  let lastWindowWheelAt = 0;
   let hoverHandle = $state<SelectionHandle>("create");
   let activeHandle = $state<SelectionHandle | null>(null);
   let dragStartPoint = $state<LogicalPoint | null>(null);
@@ -283,11 +286,12 @@
       });
   }
 
-  function hitTestWindow(localPoint: LogicalPoint): WindowInfo | null {
-    if (!session) return null;
+  function hitTestWindowStack(localPoint: LogicalPoint): WindowInfo[] {
+    if (!session) return [];
     const { sx, sy } = cssToLogicalScale();
     const gx = session.display.logical_x + localPoint.x * sx;
     const gy = session.display.logical_y + localPoint.y * sy;
+    const matches: WindowInfo[] = [];
     for (const win of session.windows) {
       if (
         gx >= win.rect.x &&
@@ -295,10 +299,46 @@
         gy >= win.rect.y &&
         gy <= win.rect.y + win.rect.height
       ) {
-        return win;
+        matches.push(win);
       }
     }
-    return null;
+    return matches;
+  }
+
+  function hitTestWindow(localPoint: LogicalPoint): WindowInfo | null {
+    const stack = hitTestWindowStack(localPoint);
+    if (stack.length === 0) return null;
+    if (hoveredWindow && stack.some((w) => w.id === hoveredWindow?.id)) {
+      return hoveredWindow;
+    }
+    return stack[0] ?? null;
+  }
+
+  function applyHoveredWindowFromStack(stack: WindowInfo[], nextIndex: number) {
+    hoveredStack = stack;
+    if (stack.length === 0) {
+      hoveredStackIndex = 0;
+      hoveredWindow = null;
+      engine.setHoveredWindow(null, null);
+      return;
+    }
+    const clamped = Math.max(0, Math.min(stack.length - 1, nextIndex));
+    hoveredStackIndex = clamped;
+    const hit = stack[clamped];
+    hoveredWindow = hit;
+    engine.setHoveredWindow(toLocalRect(hit.rect), hit.title || hit.app_id);
+  }
+
+  function handleCanvasWheel(event: WheelEvent) {
+    if (selection || activeHandle || mode === "color") return;
+    if (hoveredStack.length <= 1) return;
+    event.preventDefault();
+    const now = performance.now();
+    if (now - lastWindowWheelAt < 90) return;
+    lastWindowWheelAt = now;
+    const delta = event.deltaY > 0 ? 1 : event.deltaY < 0 ? -1 : 0;
+    if (delta === 0) return;
+    applyHoveredWindowFromStack(hoveredStack, hoveredStackIndex + delta);
   }
 
   function restoreLastSelection() {
@@ -843,13 +883,12 @@
 
     hoverHandle = "create";
     if (mode === "window" || mode === "all_in_one" || mode === "record" || mode === "scrolling") {
-      const hit = hitTestWindow(point);
-      hoveredWindow = hit;
-      if (hit) {
-        engine.setHoveredWindow(toLocalRect(hit.rect), hit.title || hit.app_id);
-      } else {
-        engine.setHoveredWindow(null, null);
-      }
+      const stack = hitTestWindowStack(point);
+      const sameStack =
+        stack.length === hoveredStack.length &&
+        stack.every((w, i) => w.id === hoveredStack[i]?.id);
+      const nextIdx = sameStack ? hoveredStackIndex : 0;
+      applyHoveredWindowFromStack(stack, nextIdx);
     }
   }
 
@@ -956,6 +995,7 @@
     onpointerdown={handlePointerDown}
     onpointermove={handlePointerMove}
     onpointerup={handlePointerUp}
+    onwheel={handleCanvasWheel}
     oncontextmenu={handleContextMenu}
     class="h-full w-full"
   ></canvas>
@@ -1026,6 +1066,14 @@
       <span class="kaptu-mono-nums shrink-0 text-[11px] text-[var(--kaptu-text-secondary)]">
         {Math.round(hoveredWindow.rect.width)} × {Math.round(hoveredWindow.rect.height)}
       </span>
+      {#if hoveredStack.length > 1}
+        <span
+          class="kaptu-mono-nums shrink-0 rounded bg-[var(--kaptu-accent-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--kaptu-accent)]"
+          title="Scroll wheel to pick windows underneath"
+        >
+          {hoveredStackIndex + 1}/{hoveredStack.length} · Scroll
+        </span>
+      {/if}
     </div>
   {/if}
 

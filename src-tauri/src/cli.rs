@@ -1,4 +1,4 @@
-use kaptu_core::Action;
+use kaptu_core::{Action, CaptureMode};
 
 /// Update strategy for `kaptu update`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -14,7 +14,7 @@ pub enum UpdateSource {
 }
 
 /// Startup mode resolved from CLI arguments before initializing Tauri/GTK.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum LaunchMode {
     /// Interactive GUI launch (opens Settings window).
     Gui,
@@ -22,6 +22,16 @@ pub enum LaunchMode {
     Daemon,
     /// Dispatch a specific unified [`Action`] (forwards to running daemon if alive).
     Action(Action),
+    /// Blocking shell-pipeline screenshot (`kaptu shot [area|window|fullscreen] [-o PATH|-o -] [--timeout SEC]`).
+    Shot {
+        mode: CaptureMode,
+        output: Option<String>,
+        timeout_secs: Option<f64>,
+    },
+    /// Query resident daemon recording status as single-line JSON.
+    Status,
+    /// Stop an active screen recording on the running daemon.
+    Stop,
     /// Self-update Kaptu (prebuilt release, latest source, or AUR), sync plugin & restart daemon.
     Update { source: UpdateSource },
     /// Print version string and exit cleanly.
@@ -43,6 +53,9 @@ COMMANDS:
   fullscreen     Capture the active display immediately
   scroll         Start interactive scrolling long capture
   record         Start screen recording (MP4 / GIF + keystroke & click HUD)
+  stop           Stop an active screen recording
+  status         Print live recording status as compact JSON
+  shot           Blocking shell-pipeline PNG capture ([area|window|fullscreen] [-o PATH|-o -] [--timeout SEC])
   ocr            Capture region and extract text to clipboard
   repeat         Repeat the last capture region
   pin            Pin clipboard image on top of desktop
@@ -53,9 +66,9 @@ COMMANDS:
   -V, --version  Show Kaptu version
   -h, --help     Show this help message
 
-HYPRLAND EXAMPLE (~/.config/hypr/bindings.conf):
-  bind = SUPER SHIFT, 5, exec, kaptu capture
-  bind = SUPER SHIFT, 2, exec, kaptu ocr
+HYPRLAND EXAMPLE (~/.config/hypr/bindings.lua):
+  o.bind(\"ALT + SHIFT + S\", \"Kaptu Capture\", \"kaptu capture\")
+  o.bind(\"ALT + SHIFT + H\", \"Kaptu Gallery\", \"kaptu history\")
 ";
 
 /// Parse process CLI arguments into a [`LaunchMode`].
@@ -73,6 +86,54 @@ where
         "-h" | "--help" | "help" => Ok(LaunchMode::Help),
         "-V" | "--version" | "version" => Ok(LaunchMode::Version),
         "daemon" | "--daemon" => Ok(LaunchMode::Daemon),
+        "status" => Ok(LaunchMode::Status),
+        "stop" => Ok(LaunchMode::Stop),
+        "shot" => {
+            let mut mode = CaptureMode::Area;
+            let mut output: Option<String> = None;
+            let mut timeout_secs: Option<f64> = None;
+            let mut rest = iter.peekable();
+            while let Some(arg) = rest.next() {
+                match arg.as_ref() {
+                    "area" | "region" => mode = CaptureMode::Area,
+                    "window" => mode = CaptureMode::Window,
+                    "fullscreen" | "full" => mode = CaptureMode::Fullscreen,
+                    "-o" | "--output" => {
+                        let val = rest.next().ok_or_else(|| {
+                            "missing value after `-o` / `--output` (use a file path or `-` for stdout)"
+                                .to_string()
+                        })?;
+                        output = Some(val.as_ref().to_string());
+                    }
+                    "--timeout" => {
+                        let val = rest.next().ok_or_else(|| {
+                            "missing positive seconds after `--timeout`".to_string()
+                        })?;
+                        let secs: f64 = val
+                            .as_ref()
+                            .parse()
+                            .map_err(|_| format!("invalid `--timeout` value '{}'", val.as_ref()))?;
+                        if !secs.is_finite() || secs <= 0.0 {
+                            return Err(
+                                "`--timeout` must be a positive number of seconds".to_string()
+                            );
+                        }
+                        timeout_secs = Some(secs);
+                    }
+                    "-h" | "--help" => return Ok(LaunchMode::Help),
+                    other => {
+                        return Err(format!(
+                            "unknown argument '{other}' for `kaptu shot`. Usage: kaptu shot [area|window|fullscreen] [-o PATH|-o -] [--timeout SEC]"
+                        ));
+                    }
+                }
+            }
+            Ok(LaunchMode::Shot {
+                mode,
+                output,
+                timeout_secs,
+            })
+        }
         "update" | "upgrade" => {
             let mut source = UpdateSource::Auto;
             for flag in iter {
@@ -104,6 +165,25 @@ mod tests {
     fn parses_core_cli_modes() {
         assert_eq!(parse_args(["kaptu"]).unwrap(), LaunchMode::Gui);
         assert_eq!(parse_args(["kaptu", "daemon"]).unwrap(), LaunchMode::Daemon);
+        assert_eq!(parse_args(["kaptu", "status"]).unwrap(), LaunchMode::Status);
+        assert_eq!(parse_args(["kaptu", "stop"]).unwrap(), LaunchMode::Stop);
+        assert_eq!(
+            parse_args([
+                "kaptu",
+                "shot",
+                "window",
+                "-o",
+                "/tmp/a.png",
+                "--timeout",
+                "15"
+            ])
+            .unwrap(),
+            LaunchMode::Shot {
+                mode: CaptureMode::Window,
+                output: Some("/tmp/a.png".to_string()),
+                timeout_secs: Some(15.0),
+            }
+        );
         assert_eq!(
             parse_args(["kaptu", "capture"]).unwrap(),
             LaunchMode::Action(Action::CaptureAllInOne)
