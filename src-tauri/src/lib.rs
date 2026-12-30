@@ -31,9 +31,9 @@ use crate::commands::{
     gallery_pack_zip, gallery_refresh, gallery_save, gallery_stitch_collage, get_active_session,
     get_config, get_input_hud_config, get_recording_progress, get_scroll_progress,
     get_shortcut_statuses, get_ui_platform_info, install_app_update, open_external_url,
-    open_gallery, overlay_ready, quick_access_copy, quick_access_cursor_inside,
-    quick_access_delete, quick_access_dismiss, quick_access_list, quick_access_open_editor,
-    quick_access_open_pin, quick_access_prepare_drag, quick_access_save,
+    open_gallery, overlay_ready, probe_inline_video_support, quick_access_copy,
+    quick_access_cursor_inside, quick_access_delete, quick_access_dismiss, quick_access_list,
+    quick_access_open_editor, quick_access_open_pin, quick_access_prepare_drag, quick_access_save,
     quick_access_transient_state, save_config, set_global_shortcuts_paused, start_recording,
     start_scrolling_capture, stop_recording, toggle_recording_hud, toggle_recording_pause,
 };
@@ -400,6 +400,7 @@ pub fn run_with_launch_mode(mode: LaunchMode) {
         })
         .invoke_handler(tauri::generate_handler![
             get_ui_platform_info,
+            probe_inline_video_support,
             get_config,
             save_config,
             get_shortcut_statuses,

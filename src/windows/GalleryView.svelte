@@ -42,9 +42,10 @@
     galleryStitchCollage,
     getUiPlatformInfo,
     mediaUrl,
+    probeInlineVideoSupport,
     thumbUrl,
   } from "../lib/ipc";
-  import type { HistoryRecord } from "../lib/types";
+  import type { HistoryRecord, InlineVideoSupport } from "../lib/types";
   import { computeWheelZoom } from "../lib/zoom";
 
   const PAGE_SIZE = 9;
@@ -63,6 +64,7 @@
   let refreshing = $state(false);
   let busy = $state(false);
   let mediaBaseUrl = $state<string | null>(null);
+  let inlineVideoSupport = $state<InlineVideoSupport | null>(null);
   let videoPlayError = $state(false);
   let statusToast = $state<string | null>(null);
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
@@ -186,7 +188,11 @@
   async function handleRefresh() {
     refreshing = true;
     try {
-      const fresh = await galleryRefresh();
+      const [fresh, videoSupport] = await Promise.all([
+        galleryRefresh(),
+        probeInlineVideoSupport(),
+      ]);
+      inlineVideoSupport = videoSupport;
       clampState(fresh);
       showToast(`Refreshed · ${fresh.length} captures`);
     } finally {
@@ -453,8 +459,13 @@
     let unlisten: (() => void) | null = null;
 
     void (async () => {
-      const [initial, info] = await Promise.all([galleryList(), getUiPlatformInfo()]);
+      const [initial, info, videoSupport] = await Promise.all([
+        galleryList(),
+        getUiPlatformInfo(),
+        probeInlineVideoSupport(),
+      ]);
       mediaBaseUrl = info.media_base_url ?? null;
+      inlineVideoSupport = videoSupport;
       clampState(initial);
       if (isTauri()) {
         unlisten = await listen<HistoryRecord[]>("kaptu://gallery-updated", (event) => {
@@ -651,7 +662,13 @@
               class="kaptu-checker relative flex flex-1 items-center justify-center overflow-hidden rounded-[var(--kaptu-radius-md)] border border-[var(--kaptu-border-subtle)] p-4"
             >
               {#key previewRecord.id}
-                {#if !videoPlayError}
+                {#if inlineVideoSupport === null}
+                  <img
+                    src={frameUrl(previewRecord.frame_key)}
+                    alt="Video poster preview"
+                    class="max-h-full max-w-full rounded-[8px] shadow-2xl"
+                  />
+                {:else if inlineVideoSupport.supported && !videoPlayError}
                   <!-- svelte-ignore a11y_media_has_caption -->
                   <video
                     src={mediaUrl(previewRecord.frame_key, mediaBaseUrl)}
@@ -670,12 +687,15 @@
                       alt="Video poster preview"
                       class="max-h-[70%] max-w-full rounded-[8px] opacity-60 shadow-xl"
                     />
-                    <div class="kaptu-hud flex flex-col items-center gap-2 rounded-[12px] px-4 py-3 text-center">
+                    <div class="kaptu-hud flex max-w-[520px] flex-col items-center gap-2 rounded-[12px] px-4 py-3 text-center">
                       <span class="text-xs font-medium text-[var(--kaptu-text-primary)]">
-                        Embedded H.264 decoder unavailable in WebView
+                        {inlineVideoSupport.supported
+                          ? "Embedded video playback failed in WebView"
+                          : "Inline MP4 playback unavailable — missing GStreamer plugins"}
                       </span>
-                      <span class="kaptu-mono-nums text-[11px] text-[var(--kaptu-text-muted)]">
-                        Linux: install <code class="text-[var(--kaptu-text-secondary)]">gst-libav</code> for inline MP4 playback
+                      <span class="kaptu-mono-nums text-[11px] leading-relaxed text-[var(--kaptu-text-muted)]">
+                        {inlineVideoSupport.hint ??
+                          "Linux: install gst-plugins-good and gst-libav for inline MP4 playback"}
                       </span>
                       <button
                         type="button"

@@ -144,7 +144,7 @@ detect_local_repo() {
 }
 
 ensure_runtime_deps() {
-  local deps=(gtk3 gtk-layer-shell webkit2gtk-4.1 libayatana-appindicator gst-libav)
+  local deps=(gtk3 gtk-layer-shell webkit2gtk-4.1 libayatana-appindicator)
   local missing=()
   for pkg in "${deps[@]}"; do
     if ! pacman -Qi "$pkg" >/dev/null 2>&1; then
@@ -152,15 +152,32 @@ ensure_runtime_deps() {
     fi
   done
 
-  if [[ ${#missing[@]} -eq 0 ]]; then
-    return 0
+  if [[ ${#missing[@]} -gt 0 ]]; then
+    info "Installing runtime dependencies: ${missing[*]}"
+    if command -v omarchy >/dev/null 2>&1; then
+      omarchy pkg add "${missing[@]}"
+    else
+      sudo pacman -S --needed --noconfirm "${missing[@]}"
+    fi
   fi
 
-  info "Installing runtime dependencies: ${missing[*]}"
-  if command -v omarchy >/dev/null 2>&1; then
-    omarchy pkg add "${missing[@]}"
-  else
-    sudo pacman -S --needed --noconfirm "${missing[@]}"
+  # Best-effort install of GStreamer plugins needed for inline MP4 playback in 3x3 Gallery.
+  # Non-fatal so a slightly out-of-sync GStreamer repo version never blocks installing Kaptu itself.
+  local media_deps=(gst-plugins-good gst-libav)
+  local missing_media=()
+  for pkg in "${media_deps[@]}"; do
+    if ! pacman -Qi "$pkg" >/dev/null 2>&1; then
+      missing_media+=("$pkg")
+    fi
+  done
+
+  if [[ ${#missing_media[@]} -gt 0 ]]; then
+    info "Installing optional GStreamer media plugins for Gallery MP4 playback: ${missing_media[*]}"
+    if command -v omarchy >/dev/null 2>&1; then
+      omarchy pkg add "${missing_media[@]}" || warn "Could not auto-install ${missing_media[*]} (run 'omarchy update && sudo pacman -S ${missing_media[*]}' to enable inline Gallery MP4 playback)."
+    else
+      sudo pacman -S --needed --noconfirm "${missing_media[@]}" || warn "Could not auto-install ${missing_media[*]} (run 'sudo pacman -Syu ${missing_media[*]}' to enable inline Gallery MP4 playback)."
+    fi
   fi
 }
 

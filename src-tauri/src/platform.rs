@@ -39,6 +39,201 @@ pub enum ModifierStyle {
     Ctrl,
 }
 
+/// Runtime probe result determining whether the embedded WebView can safely mount
+/// an HTML `<video>` element for inline MP4 (H.264/AAC) playback.
+///
+/// On Linux (`webkit2gtk-4.1`), `WebCore::MediaPlayerPrivateGStreamer` calls `abort()`
+/// (`SIGABRT`) and terminates the entire `WebKitWebProcess` if GStreamer's `autoaudiosink`
+/// (`gst-plugins-good`) is missing — JS `<video onerror>` cannot intercept it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct InlineVideoSupport {
+    pub supported: bool,
+    pub missing_elements: Vec<String>,
+    pub hint: Option<String>,
+}
+
+#[cfg(any(target_os = "linux", test))]
+const H264_DECODER_ELEMENTS: &[&str] = &[
+    "avdec_h264",
+    "openh264dec",
+    "vah264dec",
+    "vaapih264dec",
+    "v4l2h264dec",
+    "nvh264dec",
+];
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_gst_inspect_elements(stdout: &str) -> std::collections::HashSet<String> {
+    let mut elements = std::collections::HashSet::new();
+    for line in stdout.lines() {
+        if line.starts_with("Total count:") || line.starts_with("Blacklisted files:") {
+            break;
+        }
+        let mut parts = line.splitn(3, ':');
+        let Some(plugin) = parts.next() else {
+            continue;
+        };
+        let Some(feature) = parts.next() else {
+            continue;
+        };
+        if parts.next().is_none() {
+            continue;
+        }
+        let plugin = plugin.trim();
+        let feature = feature.trim();
+        if !plugin.is_empty() && !feature.is_empty() && !feature.contains(' ') {
+            elements.insert(feature.to_string());
+        }
+    }
+    elements
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn evaluate_gstreamer_elements(
+    elements: &std::collections::HashSet<String>,
+    is_arch: bool,
+) -> InlineVideoSupport {
+    let has_audio_sink = elements.contains("autoaudiosink");
+    let has_mp4_demux = elements.contains("qtdemux");
+    let has_h264_dec = H264_DECODER_ELEMENTS
+        .iter()
+        .any(|el| elements.contains(*el));
+
+    let mut missing_elements = Vec::new();
+    if !has_audio_sink {
+        missing_elements.push("autoaudiosink".to_string());
+    }
+    if !has_mp4_demux {
+        missing_elements.push("qtdemux".to_string());
+    }
+    if !has_h264_dec {
+        missing_elements.push("h264dec".to_string());
+    }
+
+    if missing_elements.is_empty() {
+        return InlineVideoSupport {
+            supported: true,
+            missing_elements,
+            hint: None,
+        };
+    }
+
+    let mut missing_pkgs = Vec::new();
+    if !has_audio_sink || !has_mp4_demux {
+        missing_pkgs.push("gst-plugins-good");
+    }
+    if !has_h264_dec {
+        missing_pkgs.push("gst-libav");
+    }
+
+    let hint = if is_arch {
+        format!(
+            "Install {} for inline MP4 playback (sudo pacman -S {})",
+            missing_pkgs.join(" and "),
+            missing_pkgs.join(" ")
+        )
+    } else {
+        format!(
+            "Install GStreamer plugins ({}) for inline MP4 playback",
+            missing_pkgs.join(", ")
+        )
+    };
+
+    InlineVideoSupport {
+        supported: false,
+        missing_elements,
+        hint: Some(hint),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn probe_gstreamer_plugin_files() -> std::collections::HashSet<String> {
+    use std::path::PathBuf;
+
+    let mut dirs: Vec<PathBuf> = [
+        "/usr/lib/gstreamer-1.0",
+        "/usr/lib64/gstreamer-1.0",
+        "/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
+        "/usr/lib/aarch64-linux-gnu/gstreamer-1.0",
+    ]
+    .into_iter()
+    .map(PathBuf::from)
+    .collect();
+
+    for var in ["GST_PLUGIN_PATH", "GST_PLUGIN_SYSTEM_PATH"] {
+        if let Ok(val) = std::env::var(var) {
+            for entry in std::env::split_paths(&val) {
+                if !entry.as_os_str().is_empty() {
+                    dirs.push(entry);
+                }
+            }
+        }
+    }
+
+    const FILE_TO_ELEMENT: &[(&str, &str)] = &[
+        ("libgstautodetect.so", "autoaudiosink"),
+        ("libgstisomp4.so", "qtdemux"),
+        ("libgstlibav.so", "avdec_h264"),
+        ("libgstopenh264.so", "openh264dec"),
+        ("libgstva.so", "vah264dec"),
+        ("libgstvaapi.so", "vaapih264dec"),
+        ("libgstnvcodec.so", "nvh264dec"),
+        ("libgstvideo4linux2.so", "v4l2h264dec"),
+    ];
+
+    let mut elements = std::collections::HashSet::new();
+    for dir in dirs {
+        if !dir.is_dir() {
+            continue;
+        }
+        for (file, element) in FILE_TO_ELEMENT {
+            if dir.join(file).is_file() {
+                elements.insert((*element).to_string());
+            }
+        }
+    }
+    elements
+}
+
+/// Probe whether the current runtime can safely play MP4 videos inline inside `<video>`.
+pub fn probe_inline_video_support() -> InlineVideoSupport {
+    #[cfg(target_os = "linux")]
+    {
+        use std::process::{Command, Stdio};
+
+        let is_arch = std::path::Path::new("/etc/arch-release").exists();
+        let elements = match Command::new("gst-inspect-1.0")
+            .arg("--no-colors")
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+        {
+            Ok(out) if out.status.success() => {
+                parse_gst_inspect_elements(&String::from_utf8_lossy(&out.stdout))
+            }
+            _ => probe_gstreamer_plugin_files(),
+        };
+
+        let result = evaluate_gstreamer_elements(&elements, is_arch);
+        if !result.supported {
+            tracing::warn!(
+                missing = ?result.missing_elements,
+                "disabling inline WebKitGTK <video> playback to avoid GStreamer crash/failure"
+            );
+        }
+        result
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        InlineVideoSupport {
+            supported: true,
+            missing_elements: Vec::new(),
+            hint: None,
+        }
+    }
+}
+
 /// Position and size a full-screen overlay/gallery window on Windows.
 /// On Linux `gtk-layer-shell` 4-edge anchoring handles sizing; on macOS
 /// `MacOsOverlaySurface::show_overlay` sizes directly via `NSWindow::setFrame_display`
@@ -346,5 +541,74 @@ pub fn ensure_display_env() {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{evaluate_gstreamer_elements, parse_gst_inspect_elements};
+
+    #[test]
+    fn parses_gst_inspect_features_and_stops_before_blacklist() {
+        let sample = "\
+autodetect:  autoaudiosink: Auto audio sink
+isomp4:  qtdemux: QuickTime demuxer
+libav:  avdec_h264: libav H.264 / AVC / MPEG-4 AVC / MPEG-4 part 10 decoder
+typefindfunctions: application/mp4: mp4
+Blacklisted files:
+  libgstbroken.so
+ignored:  fakeelement: should not be parsed after blacklist
+Total count: 3 plugins, 3 features
+";
+        let elems = parse_gst_inspect_elements(sample);
+        assert!(elems.contains("autoaudiosink"));
+        assert!(elems.contains("qtdemux"));
+        assert!(elems.contains("avdec_h264"));
+        assert!(!elems.contains("fakeelement"));
+    }
+
+    #[test]
+    fn disables_inline_video_when_autoaudiosink_is_missing() {
+        // Exact Arch ARM crash scenario: base + pipewire present, gst-plugins-good & gst-libav absent.
+        let sample = "\
+playback:  playbin3: Player Bin 3
+pipewire:  pipewiresink: PipeWire sink
+";
+        let elems = parse_gst_inspect_elements(sample);
+        let res = evaluate_gstreamer_elements(&elems, true);
+        assert!(!res.supported);
+        assert_eq!(
+            res.missing_elements,
+            vec!["autoaudiosink", "qtdemux", "h264dec"]
+        );
+        let hint = res.hint.expect("should produce install hint");
+        assert!(hint.contains("gst-plugins-good"));
+        assert!(hint.contains("gst-libav"));
+        assert!(hint.contains("pacman -S"));
+    }
+
+    #[test]
+    fn disables_inline_video_when_only_gst_plugins_good_is_missing() {
+        let elems = parse_gst_inspect_elements("libav:  avdec_h264: H.264 decoder\n");
+        let res = evaluate_gstreamer_elements(&elems, true);
+        assert!(!res.supported);
+        assert_eq!(res.missing_elements, vec!["autoaudiosink", "qtdemux"]);
+        let hint = res.hint.unwrap();
+        assert!(hint.contains("gst-plugins-good"));
+        assert!(!hint.contains("gst-libav"));
+    }
+
+    #[test]
+    fn enables_inline_video_when_all_required_elements_exist() {
+        let sample = "\
+autodetect:  autoaudiosink: Auto audio sink
+isomp4:  qtdemux: QuickTime demuxer
+va:  vah264dec: VA-API H.264 Decoder
+";
+        let elems = parse_gst_inspect_elements(sample);
+        let res = evaluate_gstreamer_elements(&elems, false);
+        assert!(res.supported);
+        assert!(res.missing_elements.is_empty());
+        assert!(res.hint.is_none());
     }
 }

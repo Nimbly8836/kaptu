@@ -13,7 +13,8 @@ depends=(
   'libayatana-appindicator'
 )
 optdepends=(
-  'gst-libav: inline MP4 H.264/AAC video playback inside 3x3 Gallery'
+  'gst-plugins-good: inline MP4 demuxer and audio sink (autoaudiosink/qtdemux) for 3x3 Gallery playback'
+  'gst-libav: H.264/AAC decoding for inline MP4 video playback inside 3x3 Gallery'
   'gpu-screen-recorder: 60fps zero-copy GPU screen recording'
   'tesseract: offline OCR text extraction'
 )

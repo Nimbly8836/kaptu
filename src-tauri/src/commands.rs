@@ -19,7 +19,7 @@ use crate::capture_flow::{
 };
 use crate::editor::{self, EditorExportResult};
 use crate::gallery::{self, BatchSaveResult, PackZipResult};
-use crate::platform::{ModifierStyle, modifier_style};
+use crate::platform::{InlineVideoSupport, ModifierStyle, modifier_style};
 use crate::protocol::FrameStore;
 use crate::quick_access::{self, QuickAccessStore};
 use crate::record_flow::{self, ActiveRecording, InputHudConfigPayload};
@@ -70,6 +70,20 @@ pub fn get_ui_platform_info(state: State<'_, AppState>) -> UiPlatformInfo {
         app_version: env!("CARGO_PKG_VERSION").to_string(),
         media_base_url: state.media_base_url.clone(),
     }
+}
+
+#[tauri::command]
+pub async fn probe_inline_video_support() -> InlineVideoSupport {
+    tauri::async_runtime::spawn_blocking(crate::platform::probe_inline_video_support)
+        .await
+        .unwrap_or_else(|_| InlineVideoSupport {
+            supported: false,
+            missing_elements: vec!["probe".to_string()],
+            hint: Some(
+                "Install GStreamer plugins (gst-plugins-good, gst-libav) for inline MP4 playback"
+                    .to_string(),
+            ),
+        })
 }
 
 #[tauri::command]

@@ -108,6 +108,12 @@ export interface UiPlatformInfo {
   media_base_url?: string | null;
 }
 
+export interface InlineVideoSupport {
+  supported: boolean;
+  missing_elements: string[];
+  hint: string | null;
+}
+
 export interface ShortcutBindingStatus {
   key: string;
   shortcut: string;

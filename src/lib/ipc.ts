@@ -9,6 +9,7 @@ import type {
   EditorExportResult,
   ExportSpec,
   HistoryRecord,
+  InlineVideoSupport,
   KaptuConfig,
   KeystrokeDisplayMode,
   ModifierStyle,
@@ -108,6 +109,17 @@ export async function getUiPlatformInfo(): Promise<UiPlatformInfo> {
     };
   }
   return invoke<UiPlatformInfo>("get_ui_platform_info");
+}
+
+export async function probeInlineVideoSupport(): Promise<InlineVideoSupport> {
+  if (!isTauriRuntime()) {
+    return {
+      supported: true,
+      missing_elements: [],
+      hint: null,
+    };
+  }
+  return invoke<InlineVideoSupport>("probe_inline_video_support");
 }
 
 export async function getShortcutStatuses(): Promise<ShortcutBindingStatus[]> {
