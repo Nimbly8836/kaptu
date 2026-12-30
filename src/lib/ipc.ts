@@ -105,7 +105,7 @@ export async function getUiPlatformInfo(): Promise<UiPlatformInfo> {
       modifier_style: "ctrl",
       config_path: "~/.config/kaptu/config.toml",
       supports_global_shortcuts: false,
-      app_version: "0.2.6",
+      app_version: "0.2.7",
     };
   }
   return invoke<UiPlatformInfo>("get_ui_platform_info");
@@ -296,8 +296,8 @@ export async function quickAccessCursorInside(): Promise<boolean> {
 export async function checkForUpdates(): Promise<UpdateCheckResult> {
   if (!isTauriRuntime()) {
     return {
-      current_version: "0.2.6",
-      latest_version: "0.2.6",
+      current_version: "0.2.7",
+      latest_version: "0.2.7",
       update_available: false,
       release_url: "https://github.com/Nimbly8836/kaptu/releases/latest",
       release_notes: "",

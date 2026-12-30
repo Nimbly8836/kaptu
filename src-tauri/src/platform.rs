@@ -128,7 +128,7 @@ fn evaluate_gstreamer_elements(
 
     let hint = if is_arch {
         format!(
-            "Install {} for inline MP4 playback (sudo pacman -S {})",
+            "Install {} for inline MP4 playback (sudo pacman -Syu {})",
             missing_pkgs.join(" and "),
             missing_pkgs.join(" ")
         )
@@ -584,7 +584,7 @@ pipewire:  pipewiresink: PipeWire sink
         let hint = res.hint.expect("should produce install hint");
         assert!(hint.contains("gst-plugins-good"));
         assert!(hint.contains("gst-libav"));
-        assert!(hint.contains("pacman -S"));
+        assert!(hint.contains("pacman -Syu"));
     }
 
     #[test]

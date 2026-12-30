@@ -1,6 +1,6 @@
 # Maintainer: Kaptu Contributors
 pkgname=kaptu
-pkgver=0.2.6
+pkgver=0.2.7
 pkgrel=1
 pkgdesc="Lightweight cross-platform screenshot, vector annotation & beautifier utility"
 arch=('x86_64' 'aarch64')
@@ -15,8 +15,11 @@ depends=(
 optdepends=(
   'gst-plugins-good: inline MP4 demuxer and audio sink (autoaudiosink/qtdemux) for 3x3 Gallery playback'
   'gst-libav: H.264/AAC decoding for inline MP4 video playback inside 3x3 Gallery'
-  'gpu-screen-recorder: 60fps zero-copy GPU screen recording'
-  'tesseract: offline OCR text extraction'
+  'gpu-screen-recorder: 60fps zero-copy GPU screen recording (x86_64 / supported DRM)'
+  'wf-recorder: Wayland MP4 screen recording (recommended on ARM / Apple Silicon)'
+  'wl-screenrec: lightweight Wayland hardware MP4 screen recording'
+  'ffmpeg: screen recording fallback and system+microphone audio mixing'
+  'tesseract: offline OCR text extraction (pair with tesseract-data-eng / tesseract-data-chi_sim)'
 )
 makedepends=(
   'cargo'

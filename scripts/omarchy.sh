@@ -173,10 +173,9 @@ ensure_runtime_deps() {
 
   if [[ ${#missing_media[@]} -gt 0 ]]; then
     info "Installing optional GStreamer media plugins for Gallery MP4 playback: ${missing_media[*]}"
-    if command -v omarchy >/dev/null 2>&1; then
-      omarchy pkg add "${missing_media[@]}" || warn "Could not auto-install ${missing_media[*]} (run 'omarchy update && sudo pacman -S ${missing_media[*]}' to enable inline Gallery MP4 playback)."
-    else
-      sudo pacman -S --needed --noconfirm "${missing_media[@]}" || warn "Could not auto-install ${missing_media[*]} (run 'sudo pacman -Syu ${missing_media[*]}' to enable inline Gallery MP4 playback)."
+    if ! sudo pacman -S --needed --noconfirm "${missing_media[@]}"; then
+      warn "Could not auto-install ${missing_media[*]} (usually because system gstreamer packages need a full sync)."
+      warn "Run 'sudo pacman -Syu ${missing_media[*]}' to upgrade GStreamer together and enable inline Gallery MP4 playback."
     fi
   fi
 }
@@ -604,6 +603,8 @@ do_install_or_upgrade() {
   ok "Kaptu ${ACTION} complete!${active_pkg:+ (${active_pkg})}"
   echo "  • Run capture:   kaptu capture  (or left-click the camera icon in the top bar)"
   echo "  • Right-click:   Open full Kaptu menu (Capture / Scroll / Record / OCR / Gallery / Pin)"
+  echo "  • Gallery MP4:   sudo pacman -Syu gst-plugins-good gst-libav"
+  echo "  • MP4 Record:    omarchy pkg add gpu-screen-recorder wf-recorder ffmpeg"
   echo "  • Optional OCR:  omarchy pkg add tesseract tesseract-data-eng tesseract-data-chi_sim"
   echo "  • Upgrade:       kaptu update  (or: kaptu update --source / --prebuilt / --aur)"
   echo "  • Uninstall:     curl -fsSL https://raw.githubusercontent.com/Nimbly8836/kaptu/main/scripts/omarchy.sh | bash -s -- uninstall"
