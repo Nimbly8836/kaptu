@@ -763,15 +763,32 @@
     }
 
     let unlisten: (() => void) | null = null;
+    let unlistenHidden: (() => void) | null = null;
+    const releaseIdleOverlay = () => {
+      session = null;
+      selection = null;
+      hoveredWindow = null;
+      hoveredStack = [];
+      hoveredStackIndex = 0;
+      activeHandle = null;
+      busy = false;
+      engine.releaseBackingStore();
+    };
+
     void (async () => {
       const [info, existing] = await Promise.all([getUiPlatformInfo(), getActiveSession()]);
       modifierStyle = info.modifier_style;
       if (existing) {
         applySession(existing);
+      } else {
+        engine.releaseBackingStore();
       }
       if (isTauri()) {
         unlisten = await listen<CaptureSession>("kaptu://session-started", (event) => {
           applySession(event.payload);
+        });
+        unlistenHidden = await listen("kaptu://overlay-hidden", () => {
+          releaseIdleOverlay();
         });
       }
     })();
@@ -783,6 +800,7 @@
       canvasObserver.disconnect();
       hudObserver.disconnect();
       if (unlisten) unlisten();
+      if (unlistenHidden) unlistenHidden();
       if (toastTimer) clearTimeout(toastTimer);
       engine.detach();
     };

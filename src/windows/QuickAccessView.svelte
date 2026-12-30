@@ -31,6 +31,7 @@
     quickAccessPrepareDrag,
     quickAccessSave,
     quickAccessTransientState,
+    thumbUrl,
   } from "../lib/ipc";
   import type { KaptuConfig, OcrToastPayload, QuickAccessItem } from "../lib/types";
 
@@ -175,7 +176,7 @@
       const target = items[neighbor];
       if (!target) continue;
       const img = new Image();
-      img.src = frameUrl(target.frame_key);
+      img.src = thumbUrl(target.frame_key);
     }
   }
 
@@ -488,9 +489,10 @@
           class="absolute inset-0 flex h-full w-full cursor-grab items-center justify-center p-1 active:cursor-grabbing"
         >
           <img
-            src={frameUrl(currentItem.frame_key)}
+            src={thumbUrl(currentItem.frame_key)}
             alt="Captured screenshot"
             draggable="false"
+            decoding="async"
             class="pointer-events-none max-h-full max-w-full rounded-[7px] object-contain transition-transform duration-200 {hovered ? 'scale-[1.015]' : ''}"
           />
         </div>

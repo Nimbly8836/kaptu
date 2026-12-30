@@ -537,6 +537,19 @@ export function frameUrl(sessionId: string): string {
   return `kaptu://frame/${encoded}`;
 }
 
+/** Lightweight 480px preview thumbnail URL (`kaptu://thumb/{key}`) for Gallery grid cards & Quick Access. */
+export function thumbUrl(frameKey: string): string {
+  const encoded = encodeURIComponent(frameKey);
+  if (
+    typeof window !== "undefined" &&
+    window.location.protocol === "http:" &&
+    window.location.hostname.endsWith(".localhost")
+  ) {
+    return `http://kaptu.localhost/thumb/${encoded}`;
+  }
+  return `kaptu://thumb/${encoded}`;
+}
+
 /** Zero-Base64 video/GIF streaming URL with HTTP Range support (uses local loopback HTTP when available so WebKitGTK GStreamer plays natively). */
 export function mediaUrl(frameKey: string, mediaBaseUrl?: string | null): string {
   const encoded = encodeURIComponent(frameKey);

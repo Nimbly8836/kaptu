@@ -1709,6 +1709,7 @@ pub fn stop_recording(app: &AppHandle) -> Result<RecordingCompleteResult, String
 
     clear_recording_state_file();
     crate::quick_access::resume_after_activity(app);
+    crate::platform::trim_process_memory();
 
     Ok(RecordingCompleteResult {
         path: path_str,

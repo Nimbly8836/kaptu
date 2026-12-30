@@ -50,9 +50,22 @@ impl FrameStore {
         }
     }
 
+    pub fn insert_jpeg(&self, key: impl Into<String>, jpeg_bytes: Vec<u8>) {
+        if let Ok(mut guard) = self.frames.write() {
+            guard.insert(
+                key.into(),
+                StoredFrame {
+                    mime: "image/jpeg",
+                    bytes: jpeg_bytes,
+                },
+            );
+        }
+    }
+
     pub fn remove(&self, key: &str) {
         if let Ok(mut guard) = self.frames.write() {
             guard.remove(key);
+            guard.remove(&format!("thumb:{key}"));
         }
     }
 
@@ -189,6 +202,74 @@ pub fn handle_kaptu_uri(
         && let Some(resp) = serve_media_file(&media_path, mime, range_header.as_deref())
     {
         return resp;
+    }
+
+    // Lightweight preview thumbnails (`kaptu://thumb/{key}` -> max 480×540 JPEG) for
+    // 3×3 Gallery grid cards & Quick Access corner cards so WebViews never decode 33 MB 4K bitmaps.
+    let thumb_key = if host == "thumb" && !path.is_empty() {
+        Some(path)
+    } else if let Some(rest) = path.strip_prefix("thumb/")
+        && !rest.is_empty()
+    {
+        Some(rest)
+    } else {
+        None
+    };
+
+    if let Some(key) = thumb_key {
+        let cache_key = format!("thumb:{key}");
+        if let Some(cached) = store.get(&cache_key)
+            && let Ok(resp) = Response::builder()
+                .status(StatusCode::OK)
+                .header(CONTENT_TYPE, cached.mime)
+                .header("Access-Control-Allow-Origin", "*")
+                .header("Cache-Control", "no-store")
+                .body(cached.bytes)
+        {
+            return resp;
+        }
+
+        if let Some(hist) = history
+            && let Ok(Some((thumb_bytes, mime))) = hist.read_or_generate_thumb_by_frame_key(key)
+            && let Ok(resp) = Response::builder()
+                .status(StatusCode::OK)
+                .header(CONTENT_TYPE, mime)
+                .header("Access-Control-Allow-Origin", "*")
+                .header("Cache-Control", "no-store")
+                .body(thumb_bytes)
+        {
+            return resp;
+        }
+
+        if let Some(full) = store.get(key) {
+            if let Some((thumb_bytes, mime)) =
+                kaptu_core::history::encode_preview_thumbnail(&full.bytes, 480, 360)
+            {
+                if mime == "image/jpeg" {
+                    store.insert_jpeg(cache_key, thumb_bytes.clone());
+                } else {
+                    store.insert_png(cache_key, thumb_bytes.clone());
+                }
+                if let Ok(resp) = Response::builder()
+                    .status(StatusCode::OK)
+                    .header(CONTENT_TYPE, mime)
+                    .header("Access-Control-Allow-Origin", "*")
+                    .header("Cache-Control", "no-store")
+                    .body(thumb_bytes)
+                {
+                    return resp;
+                }
+            }
+            if let Ok(resp) = Response::builder()
+                .status(StatusCode::OK)
+                .header(CONTENT_TYPE, full.mime)
+                .header("Access-Control-Allow-Origin", "*")
+                .header("Cache-Control", "no-store")
+                .body(full.bytes)
+            {
+                return resp;
+            }
+        }
     }
 
     let frame_key = if host == "frame" && !path.is_empty() {

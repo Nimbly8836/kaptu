@@ -42,6 +42,7 @@
     galleryStitchCollage,
     getUiPlatformInfo,
     mediaUrl,
+    thumbUrl,
   } from "../lib/ipc";
   import type { HistoryRecord } from "../lib/types";
   import { computeWheelZoom } from "../lib/zoom";
@@ -856,9 +857,11 @@
                 class="kaptu-checker relative flex flex-1 items-center justify-center overflow-hidden p-1.5"
               >
                 <img
-                  src={frameUrl(rec.frame_key)}
+                  src={thumbUrl(rec.frame_key)}
                   alt={isRecording(rec) ? "Recorded video thumbnail" : "Captured screenshot"}
                   draggable="false"
+                  loading="lazy"
+                  decoding="async"
                   class="max-h-full max-w-full rounded-[5px] object-contain shadow-md transition-transform duration-200 group-hover:scale-[1.02]"
                 />
 

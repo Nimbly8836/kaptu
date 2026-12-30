@@ -137,6 +137,32 @@ export class CanvasEngine {
     this.invalidate();
   }
 
+  /** Shrink the pre-warmed overlay `<canvas>` backing store down to 1×1 and drop any decoded
+   *  4K frame bitmap when hidden so WebKitGTK frees ~33–66 MB of Skia/GPU surface RAM at idle. */
+  releaseBackingStore(): void {
+    if (this.rafId !== null) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+    this.dirty = false;
+    this.frameImage = null;
+    if (this.sourceCanvas) {
+      this.sourceCanvas.width = 1;
+      this.sourceCanvas.height = 1;
+      this.sourceCanvas = null;
+      this.sourceCtx = null;
+    }
+    this.selection.rect = null;
+    this.selection.hoveredRect = null;
+    this.selection.hoveredLabel = null;
+    this.selection.isInteracting = false;
+    this.selection.showLoupe = false;
+    if (this.canvas) {
+      this.canvas.width = 1;
+      this.canvas.height = 1;
+    }
+  }
+
   setSelection(rect: NormalizedRect | null): void {
     this.selection.rect = rect;
     this.invalidate();

@@ -1,13 +1,65 @@
 use std::fs;
+use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 
 use chrono::Utc;
+use image::codecs::jpeg::JpegEncoder;
+use image::imageops::FilterType;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::state::CaptureMode;
 use crate::{KaptuError, Result};
+
+const THUMB_MAX_WIDTH: u32 = 480;
+const THUMB_MAX_HEIGHT: u32 = 540;
+
+/// Downscale a large PNG screenshot into a compact JPEG thumbnail (max `max_w × max_h`) for
+/// 3×3 Gallery grid cards and Quick Access corner previews, avoiding decoding 33 MB 4K bitmaps
+/// inside WebViews. Returns original bytes when the source is already small.
+pub fn encode_preview_thumbnail(
+    png_bytes: &[u8],
+    max_w: u32,
+    max_h: u32,
+) -> Option<(Vec<u8>, &'static str)> {
+    let img = image::load_from_memory(png_bytes).ok()?;
+    let (w, h) = (img.width(), img.height());
+    if w == 0 || h == 0 {
+        return None;
+    }
+    if w <= max_w && h <= max_h && png_bytes.len() <= 160 * 1024 {
+        return Some((png_bytes.to_vec(), "image/png"));
+    }
+
+    // For ultra-tall scrolling captures (e.g. 1200×12000), crop the top preview band before
+    // resizing so thumbnail generation stays fast and legible.
+    let cropped = if h > w.saturating_mul(3) {
+        let band_h = w.saturating_mul(3).min(h);
+        img.crop_imm(0, 0, w, band_h)
+    } else {
+        img
+    };
+
+    let (cw, ch) = (cropped.width(), cropped.height());
+    let scale = (f64::from(max_w) / f64::from(cw))
+        .min(f64::from(max_h) / f64::from(ch))
+        .min(1.0);
+    let tw = ((f64::from(cw) * scale).round() as u32).max(1);
+    let th = ((f64::from(ch) * scale).round() as u32).max(1);
+
+    let resized = if tw < cw || th < ch {
+        cropped.resize_exact(tw, th, FilterType::Triangle)
+    } else {
+        cropped
+    };
+    let rgb = resized.to_rgb8();
+    let mut out = Cursor::new(Vec::with_capacity(24 * 1024));
+    let mut enc = JpegEncoder::new_with_quality(&mut out, 84);
+    enc.encode(rgb.as_raw(), tw, th, image::ExtendedColorType::Rgb8)
+        .ok()?;
+    Some((out.into_inner(), "image/jpeg"))
+}
 
 /// Media type stored inside the local Capture Gallery history.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -76,6 +128,54 @@ impl HistoryStore {
 
     fn image_path_for(&self, filename: &str) -> PathBuf {
         self.root_dir.join(filename)
+    }
+
+    fn thumb_path_for(&self, id: Uuid) -> PathBuf {
+        self.root_dir
+            .join("thumbs")
+            .join(format!("{}.jpg", id.simple()))
+    }
+
+    /// Return a lightweight disk-cached preview thumbnail (max 480×540 JPEG) for `frame_key`,
+    /// lazily generating it once on first request so Gallery & Quick Access never decode 4K PNGs.
+    pub fn read_or_generate_thumb_by_frame_key(
+        &self,
+        frame_key: &str,
+    ) -> Result<Option<(Vec<u8>, &'static str)>> {
+        let rec = self
+            .records
+            .read()
+            .ok()
+            .and_then(|guard| guard.iter().find(|r| r.frame_key == frame_key).cloned());
+        let Some(rec) = rec else {
+            return Ok(None);
+        };
+
+        let thumb_path = self.thumb_path_for(rec.id);
+        if thumb_path.exists()
+            && let Ok(bytes) = fs::read(&thumb_path)
+            && !bytes.is_empty()
+        {
+            return Ok(Some((bytes, "image/jpeg")));
+        }
+
+        let src_path = self.image_path_for(&rec.filename);
+        if !src_path.exists() {
+            return Ok(None);
+        }
+        let png_bytes = fs::read(&src_path)?;
+        if let Some((thumb_bytes, mime)) =
+            encode_preview_thumbnail(&png_bytes, THUMB_MAX_WIDTH, THUMB_MAX_HEIGHT)
+        {
+            if mime == "image/jpeg" {
+                if let Some(parent) = thumb_path.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+                let _ = fs::write(&thumb_path, &thumb_bytes);
+            }
+            return Ok(Some((thumb_bytes, mime)));
+        }
+        Ok(Some((png_bytes, "image/png")))
     }
 
     /// Reload history records from disk, pruning entries whose image files were deleted externally.
@@ -272,6 +372,7 @@ impl HistoryStore {
         while guard.len() > cap {
             if let Some(evicted) = guard.pop() {
                 let _ = fs::remove_file(self.image_path_for(&evicted.filename));
+                let _ = fs::remove_file(self.thumb_path_for(evicted.id));
             }
         }
         self.persist_index(&guard)?;
@@ -311,6 +412,7 @@ impl HistoryStore {
         guard.retain(|rec| {
             if ids.contains(&rec.id) {
                 let _ = fs::remove_file(self.image_path_for(&rec.filename));
+                let _ = fs::remove_file(self.thumb_path_for(rec.id));
                 removed.push(rec.clone());
                 false
             } else {
@@ -406,6 +508,36 @@ mod tests {
         fs::remove_file(&mp4_path).unwrap();
         reopened.refresh().unwrap();
         assert!(reopened.list().is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn history_store_generates_and_caches_small_jpeg_thumbnail() {
+        let dir = std::env::temp_dir().join(format!("kaptu-hist-thumb-{}", Uuid::new_v4()));
+        let store = HistoryStore::open_at(dir.clone()).unwrap();
+
+        // Build a synthetic 1200×800 PNG (exceeds 480px thumbnail width).
+        let rgba = [30u8, 60, 120, 255].repeat(1200 * 800);
+        let png = crate::render::encode_rgba_to_png(1200, 800, &rgba).unwrap();
+        let rec = store
+            .push_png(1200, 800, CaptureMode::Area, &png, true, None, 10)
+            .unwrap();
+
+        let (thumb_bytes, mime) = store
+            .read_or_generate_thumb_by_frame_key(&rec.frame_key)
+            .unwrap()
+            .expect("thumbnail generated");
+        assert_eq!(mime, "image/jpeg");
+        assert!(store.thumb_path_for(rec.id).exists());
+
+        let decoded = image::load_from_memory(&thumb_bytes).unwrap();
+        assert_eq!(decoded.width(), 480);
+        assert_eq!(decoded.height(), 320);
+
+        // Deleting the record also removes its cached thumbnail file.
+        store.delete(&[rec.id]).unwrap();
+        assert!(!store.thumb_path_for(rec.id).exists());
 
         let _ = fs::remove_dir_all(&dir);
     }

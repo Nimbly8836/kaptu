@@ -109,6 +109,7 @@ pub fn hide_overlay_window(app: &AppHandle) {
     let app_handle = app.clone();
     let _ = app.run_on_main_thread(move || {
         if let Some(window) = app_handle.get_webview_window("overlay") {
+            let _ = window.emit("kaptu://overlay-hidden", ());
             let state = app_handle.state::<AppState>();
             let handle = overlay_handle_for_window(&window);
             let _ = state.services.overlay.hide_overlay(&handle);
@@ -125,6 +126,7 @@ pub fn hide_overlay_window_sync(app: &AppHandle) {
     if app
         .run_on_main_thread(move || {
             if let Some(window) = app_handle.get_webview_window("overlay") {
+                let _ = window.emit("kaptu://overlay-hidden", ());
                 let state = app_handle.state::<AppState>();
                 let handle = overlay_handle_for_window(&window);
                 let _ = state.services.overlay.hide_overlay(&handle);
@@ -792,6 +794,8 @@ pub fn confirm_capture(
         "capture completed"
     );
 
+    crate::platform::trim_process_memory();
+
     Ok(CaptureCompleteResult {
         width: phys_rect.width,
         height: phys_rect.height,
@@ -1032,6 +1036,7 @@ pub fn cancel_capture(app: &AppHandle) -> Result<(), String> {
         let _ = pending.tx.send(Err(ShotError::Cancelled));
     }
     quick_access::resume_after_activity(app);
+    crate::platform::trim_process_memory();
     Ok(())
 }
 

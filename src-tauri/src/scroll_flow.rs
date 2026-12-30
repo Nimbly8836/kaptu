@@ -454,4 +454,5 @@ pub fn cancel_scrolling_capture(app: &AppHandle) {
     if was_active {
         quick_access::resume_after_activity(app);
     }
+    crate::platform::trim_process_memory();
 }

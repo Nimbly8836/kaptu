@@ -42,7 +42,8 @@ use crate::ipc_server::{
     spawn_ipc_listener, stop_recording_on_running_instance, try_send_action_to_running_instance,
 };
 use crate::platform::{
-    build_platform_services, configure_frameless_closable_window, ensure_display_env,
+    build_platform_services, configure_allocator_for_low_memory,
+    configure_frameless_closable_window, ensure_display_env, trim_process_memory,
 };
 use crate::protocol::{FrameStore, handle_kaptu_uri, spawn_media_http_server};
 use crate::quick_access::QuickAccessStore;
@@ -148,6 +149,8 @@ fn init_tracing() {
 }
 
 pub fn run() {
+    configure_allocator_for_low_memory();
+
     let mode = match cli::parse_args(std::env::args()) {
         Ok(LaunchMode::Help) => {
             println!("{}", cli::CLI_HELP);
@@ -332,6 +335,19 @@ pub fn run_with_launch_mode(mode: LaunchMode) {
                 if window.label() == "overlay" {
                     api.prevent_close();
                     let _ = capture_flow::cancel_capture(window.app_handle());
+                }
+            }
+            WindowEvent::Destroyed => {
+                let label = window.label();
+                if label.starts_with("pin-") {
+                    let state = window.app_handle().state::<AppState>();
+                    state.frames.remove(label);
+                }
+                if matches!(label, "main" | "gallery" | "quick-access")
+                    || label.starts_with("editor-")
+                    || label.starts_with("pin-")
+                {
+                    trim_process_memory();
                 }
             }
             WindowEvent::Resized(_) => {

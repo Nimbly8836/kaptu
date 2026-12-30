@@ -507,7 +507,7 @@ start_daemon() {
     return 0
   fi
   if command -v systemd-run >/dev/null 2>&1 && [[ -x /usr/bin/kaptu ]]; then
-    systemd-run --user --no-block --slice=app-graphical.slice --unit=kaptu-daemon.service /usr/bin/kaptu daemon >/dev/null 2>&1 || true
+    systemd-run --user --no-block --slice=app-graphical.slice --unit=kaptu-daemon.service --setenv=MALLOC_ARENA_MAX=2 /usr/bin/kaptu daemon >/dev/null 2>&1 || true
     ok "Started kaptu-daemon.service."
   elif command -v kaptu >/dev/null 2>&1; then
     nohup kaptu daemon >/dev/null 2>&1 &

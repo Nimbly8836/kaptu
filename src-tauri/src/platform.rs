@@ -2,6 +2,34 @@ use kaptu_core::{DisplayFrameMeta, OverlayHandle, PlatformServices, ScreenCorner
 use serde::Serialize;
 use tauri::WebviewWindow;
 
+/// Tune the OS C allocator right at process startup so large 4K screenshot buffers (≥ 256 KiB)
+/// are served via `mmap()` and returned immediately to the Linux kernel via `munmap()` when Rust
+/// drops `Vec<u8>`, while capping glibc per-thread malloc arenas to 2.
+pub fn configure_allocator_for_low_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    unsafe {
+        unsafe extern "C" {
+            fn mallopt(param: std::ffi::c_int, value: std::ffi::c_int) -> std::ffi::c_int;
+        }
+        const M_MMAP_THRESHOLD: std::ffi::c_int = -3;
+        const M_ARENA_MAX: std::ffi::c_int = -8;
+        let _ = mallopt(M_ARENA_MAX, 2);
+        let _ = mallopt(M_MMAP_THRESHOLD, 256 * 1024);
+    }
+}
+
+/// Ask glibc to release any remaining unused top-of-heap / fragmented arena pages back to Linux
+/// after large transient capture, scrolling, recording, or export buffers are dropped.
+pub fn trim_process_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    unsafe {
+        unsafe extern "C" {
+            fn malloc_trim(pad: usize) -> std::ffi::c_int;
+        }
+        let _ = malloc_trim(0);
+    }
+}
+
 /// Display hint for modifier keycaps in the UI (`⌘` on macOS vs `Ctrl` elsewhere).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]

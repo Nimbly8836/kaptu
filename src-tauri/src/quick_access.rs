@@ -76,7 +76,6 @@ pub enum ClipboardSnapshot {
 
 pub struct QuickAccessEntry {
     pub item: QuickAccessItem,
-    pub png_bytes: Vec<u8>,
     pub history_id: Option<Uuid>,
 }
 
@@ -168,12 +167,12 @@ impl QuickAccessStore {
         evicted
     }
 
-    pub fn get_png(&self, id: Uuid) -> Option<Vec<u8>> {
+    pub fn get_entry_history_id(&self, id: Uuid) -> Option<Uuid> {
         self.entries.read().ok().and_then(|guard| {
             guard
                 .iter()
                 .find(|entry| entry.item.id == id)
-                .map(|entry| entry.png_bytes.clone())
+                .and_then(|entry| entry.history_id)
         })
     }
 
@@ -237,6 +236,7 @@ pub fn collect_carousel_items(state: &AppState) -> Vec<QuickAccessItem> {
         }
         let is_dup = items.iter().any(|existing| {
             existing.id == rec.id
+                || existing.frame_key == rec.frame_key
                 || (existing.width == rec.width
                     && existing.height == rec.height
                     && (existing.created_at_unix_ms - rec.created_at_unix_ms).abs() <= 2_000)
@@ -764,7 +764,12 @@ pub fn push_capture_with_meta(
     prev_clipboard: Option<ClipboardSnapshot>,
 ) -> QuickAccessItem {
     let id = Uuid::new_v4();
-    let frame_key = format!("qa-{id}");
+    // When History is enabled, reuse its disk-backed `hist-{hid}` frame key so Quick Access
+    // keeps ZERO full-resolution 4K PNG copies in RAM! Only store in `FrameStore` when History is off.
+    let frame_key = match history_id {
+        Some(hid) => format!("hist-{}", hid.simple()),
+        None => format!("qa-{id}"),
+    };
     let item = QuickAccessItem {
         id,
         created_at_unix_ms: Utc::now().timestamp_millis(),
@@ -776,18 +781,21 @@ pub fn push_capture_with_meta(
     };
 
     let state = app.state::<AppState>();
-    state.frames.insert_png(frame_key, png_bytes.clone());
+    if history_id.is_none() {
+        state.frames.insert_png(frame_key, png_bytes);
+    }
 
     let evicted = state.quick_access.push_front(QuickAccessEntry {
         item: item.clone(),
-        png_bytes,
         history_id,
     });
     if let Some(snap) = prev_clipboard {
         state.quick_access.record_clipboard_backup(id, snap);
     }
     for old in evicted {
-        state.frames.remove(&old.item.frame_key);
+        if old.history_id.is_none() {
+            state.frames.remove(&old.item.frame_key);
+        }
     }
 
     sync_quick_access_window(app);
@@ -796,7 +804,14 @@ pub fn push_capture_with_meta(
 }
 
 fn resolve_png(state: &AppState, id: Uuid) -> Result<Vec<u8>, String> {
-    if let Some(png) = state.quick_access.get_png(id) {
+    if let Some(item) = state.quick_access.get_item(id)
+        && let Some(png) = state.frames.get_bytes(&item.frame_key)
+    {
+        return Ok(png);
+    }
+    if let Some(hid) = state.quick_access.get_entry_history_id(id)
+        && let Some(png) = state.history.read_png(hid).map_err(|err| err.to_string())?
+    {
         return Ok(png);
     }
     if let Some(png) = state.history.read_png(id).map_err(|err| err.to_string())? {
@@ -831,6 +846,7 @@ pub fn copy_item(app: &AppHandle, id: Uuid) -> Result<(), String> {
     state.quick_access.mark_copied(id);
     let _ = state.history.mark_copied(id);
     sync_quick_access_window(app);
+    crate::platform::trim_process_memory();
     Ok(())
 }
 
@@ -945,6 +961,7 @@ pub fn dismiss_item(app: &AppHandle, _id: Uuid) -> Result<(), String> {
         }
     }
     sync_quick_access_window(app);
+    crate::platform::trim_process_memory();
     Ok(())
 }
 
@@ -983,6 +1000,7 @@ pub fn delete_item(app: &AppHandle, id: Uuid) -> Result<bool, String> {
         state.quick_access.hide_panel();
     }
     sync_quick_access_window(app);
+    crate::platform::trim_process_memory();
     Ok(restored)
 }
 
