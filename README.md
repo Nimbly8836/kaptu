@@ -55,7 +55,7 @@ omarchy plugin add https://github.com/Nimbly8836/omarchy-kaptu --enable
 
 | 分类 | 软件包 | 用途与说明 |
 | --- | --- | --- |
-| **必装运行依赖**（`pacman -U` / 一键脚本自动安装） | `gtk3` `gtk-layer-shell` `webkit2gtk-4.1` `libayatana-appindicator` | 透明浮层窗口、Wayland `layer-shell` 置顶遮罩、WebView UI 与托盘图标 |
+| **必装运行依赖**（`pacman -U` / 一键脚本自动安装，仅 2 个） | `webkit2gtk-4.1` `gtk-layer-shell` | WebView UI 与 Wayland `layer-shell` 置顶选区浮层（`gtk3` 由其自动带入） |
 | **画廊内嵌 MP4 播放**（推荐） | `gst-plugins-good` `gst-libav` | `gst-plugins-good` 提供 `autoaudiosink` / `qtdemux`（MP4 解复用与音频输出），`gst-libav` 提供 H.264/AAC 解码。未安装时画廊会自动安全降级为封面预览 +「调用系统播放器打开」 |
 | **MP4 录屏与混音**（按需安装，不装也支持内置 GIF 录制） | `gpu-screen-recorder`（x86_64 优先，60fps 零拷贝硬件录制）<br>`wf-recorder`（ARM / Apple Silicon 推荐，同时作通用回退）<br>`wl-screenrec`（可选轻量硬件录制）<br>`ffmpeg`（可选：双声道系统音+麦克风混音及兜底编码） | Kaptu 会按设备能力自动探测并依次回退（`gpu-screen-recorder` → `wf-recorder` → `wl-screenrec` → `ffmpeg`） |
 | **离线 OCR 文字识别**（可选） | `tesseract` `tesseract-data-eng` `tesseract-data-chi_sim` | 框选直接识别中英文并复制，亦可在画廊/标注器使用 Live Text（也可在设置中改用自定义 HTTP OCR API） |

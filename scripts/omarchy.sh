@@ -144,7 +144,7 @@ detect_local_repo() {
 }
 
 ensure_runtime_deps() {
-  local deps=(gtk3 gtk-layer-shell webkit2gtk-4.1 libayatana-appindicator)
+  local deps=(gtk-layer-shell webkit2gtk-4.1)
   local missing=()
   for pkg in "${deps[@]}"; do
     if ! pacman -Qi "$pkg" >/dev/null 2>&1; then
@@ -161,22 +161,16 @@ ensure_runtime_deps() {
     fi
   fi
 
-  # Best-effort install of GStreamer plugins needed for inline MP4 playback in 3x3 Gallery.
-  # Non-fatal so a slightly out-of-sync GStreamer repo version never blocks installing Kaptu itself.
-  local media_deps=(gst-plugins-good gst-libav)
+  # Do NOT force-install GStreamer media plugins during Kaptu install/upgrade (prevents Arch
+  # partial-upgrade conflicts when local gstreamer packages lag behind mirrors). Just inform.
   local missing_media=()
-  for pkg in "${media_deps[@]}"; do
+  for pkg in gst-plugins-good gst-libav; do
     if ! pacman -Qi "$pkg" >/dev/null 2>&1; then
       missing_media+=("$pkg")
     fi
   done
-
   if [[ ${#missing_media[@]} -gt 0 ]]; then
-    info "Installing optional GStreamer media plugins for Gallery MP4 playback: ${missing_media[*]}"
-    if ! sudo pacman -S --needed --noconfirm "${missing_media[@]}"; then
-      warn "Could not auto-install ${missing_media[*]} (usually because system gstreamer packages need a full sync)."
-      warn "Run 'sudo pacman -Syu ${missing_media[*]}' to upgrade GStreamer together and enable inline Gallery MP4 playback."
-    fi
+    info "Optional: for inline MP4 playback inside 3x3 Gallery, run: sudo pacman -Syu ${missing_media[*]}"
   fi
 }
 

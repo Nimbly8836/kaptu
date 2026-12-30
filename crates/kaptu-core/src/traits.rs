@@ -59,6 +59,19 @@ pub trait OverlaySurface: Send + Sync {
     fn show_overlay(&self, handle: &OverlayHandle, display: &DisplayFrameMeta) -> Result<()>;
     fn hide_overlay(&self, handle: &OverlayHandle) -> Result<()>;
 
+    /// Display an instant (<5ms) native full-screen transition curtain (crosshair cursor +
+    /// smooth subtle scrim fade-in) while a cold/reaped overlay WebView finishes booting.
+    /// Default no-op on platforms without a native curtain.
+    fn show_launch_curtain(&self, _display: &DisplayFrameMeta) -> Result<()> {
+        Ok(())
+    }
+
+    /// Dismiss the native transition curtain immediately once the overlay WebView paints
+    /// its first frame or capture is cancelled.
+    fn hide_launch_curtain(&self) -> Result<()> {
+        Ok(())
+    }
+
     /// Configure a non-focus-stealing floating corner surface (e.g. Quick Access toast).
     fn configure_floating_panel(
         &self,

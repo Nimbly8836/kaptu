@@ -20,7 +20,7 @@ use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 
-use crate::capture_flow::{handle_action, prewarm_overlay_window};
+use crate::capture_flow::{OverlayReaper, ensure_overlay_window, handle_action};
 use crate::cli::LaunchMode;
 use crate::commands::{
     AppState, cancel_capture, cancel_delayed_capture, cancel_scrolling_capture, capture_with_delay,
@@ -306,6 +306,7 @@ pub fn run_with_launch_mode(mode: LaunchMode) {
     );
 
     let initial_shortcuts = config.shortcuts.clone();
+    let initial_overlay_idle_reap_secs = config.general.overlay_idle_reap_secs;
 
     let builder = shortcuts::attach_plugin(tauri::Builder::default())
         .manage(AppState {
@@ -322,6 +323,7 @@ pub fn run_with_launch_mode(mode: LaunchMode) {
             last_selection: RwLock::new(None),
             quick_access: QuickAccessStore::default(),
             countdown_cancel: Arc::new(AtomicBool::new(false)),
+            overlay_reaper: OverlayReaper::default(),
             shortcuts: shortcuts::GlobalShortcutManager::default(),
         })
         .register_uri_scheme_protocol("kaptu", move |_ctx, request| {
@@ -343,7 +345,7 @@ pub fn run_with_launch_mode(mode: LaunchMode) {
                     let state = window.app_handle().state::<AppState>();
                     state.frames.remove(label);
                 }
-                if matches!(label, "main" | "gallery" | "quick-access")
+                if matches!(label, "main" | "gallery" | "quick-access" | "overlay")
                     || label.starts_with("editor-")
                     || label.starts_with("pin-")
                 {
@@ -366,10 +368,21 @@ pub fn run_with_launch_mode(mode: LaunchMode) {
         .setup(move |app| {
             let app_handle = app.handle().clone();
 
-            // Pre-warm ONLY the capture overlay window (1 WebKitWebProcess at rest).
-            // Settings, Gallery, Quick Access, Recording HUD & bars are created lazily on demand
-            // and destroyed immediately when dismissed so resident daemon memory stays minimal.
-            prewarm_overlay_window(&app_handle);
+            // Start the idle overlay reaper. When `overlay_idle_reap_secs > 0` (default 300s),
+            // do NOT spawn `overlay` WebView at daemon boot — resident idle RAM stays ~25–45 MiB
+            // with zero WebKitWebProcess until first capture (which shows a 0ms native curtain).
+            app_handle
+                .state::<AppState>()
+                .overlay_reaper
+                .start(app_handle.clone());
+            if initial_overlay_idle_reap_secs == 0 {
+                let warm_app = app_handle.clone();
+                std::thread::spawn(move || {
+                    if let Err(err) = ensure_overlay_window(&warm_app, None) {
+                        warn!(error = %err, "initial overlay pre-warm failed");
+                    }
+                });
+            }
             record_flow::clear_recording_state_file();
             spawn_ipc_listener(app_handle.clone());
             let _ = shortcuts::sync_from_config(&app_handle, &initial_shortcuts);
@@ -457,7 +470,21 @@ pub fn run_with_launch_mode(mode: LaunchMode) {
             toggle_recording_hud,
         ]);
 
-    if let Err(err) = builder.run(tauri::generate_context!()) {
-        error!(error = %err, "error while running Kaptu");
+    match builder.build(tauri::generate_context!()) {
+        Ok(app) => {
+            // Keep the resident background daemon alive even when all WebViews (including an
+            // idle-reaped `overlay`) are closed (`code.is_none()`), while still honoring explicit
+            // `app.exit(...)` and OS signals.
+            app.run(|_app_handle, event| {
+                if let tauri::RunEvent::ExitRequested { api, code, .. } = event
+                    && code.is_none()
+                {
+                    api.prevent_exit();
+                }
+            });
+        }
+        Err(err) => {
+            error!(error = %err, "error while building Kaptu");
+        }
     }
 }

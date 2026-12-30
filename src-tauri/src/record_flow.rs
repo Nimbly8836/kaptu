@@ -516,6 +516,7 @@ pub fn start_recording(app: &AppHandle, spec: RecordingSpec) -> Result<Recording
     }
     crate::quick_access::suspend_for_activity(app);
     crate::capture_flow::hide_overlay_window_sync(app);
+    crate::capture_flow::schedule_overlay_idle_reap(app);
     std::thread::sleep(Duration::from_millis(120));
 
     let state = app.state::<AppState>();

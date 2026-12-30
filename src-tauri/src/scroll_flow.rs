@@ -193,6 +193,7 @@ pub fn start_scrolling_capture(
         }
     }
     hide_overlay_window_sync(app);
+    crate::capture_flow::schedule_overlay_idle_reap(app);
     std::thread::sleep(Duration::from_millis(140));
 
     let state = app.state::<AppState>();

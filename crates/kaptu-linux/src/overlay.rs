@@ -20,6 +20,9 @@ mod ffi {
 
     pub type GBoolean = c_int;
 
+    pub const GTK_WINDOW_TOPLEVEL: c_int = 0;
+    pub const CAIRO_OPERATOR_SOURCE: c_int = 1;
+
     pub const GTK_LAYER_SHELL_LAYER_TOP: c_int = 2;
     pub const GTK_LAYER_SHELL_LAYER_OVERLAY: c_int = 3;
 
@@ -61,7 +64,32 @@ mod ffi {
         pub fn gtk_widget_set_size_request(widget: *mut c_void, width: c_int, height: c_int);
         pub fn gtk_window_set_default_size(window: *mut c_void, width: c_int, height: c_int);
         pub fn gtk_window_resize(window: *mut c_void, width: c_int, height: c_int);
+        pub fn gtk_window_new(window_type: c_int) -> *mut c_void;
+        pub fn gtk_window_set_decorated(window: *mut c_void, setting: GBoolean);
+        pub fn gtk_widget_set_app_paintable(widget: *mut c_void, app_paintable: GBoolean);
+        pub fn gtk_widget_get_screen(widget: *mut c_void) -> *mut c_void;
+        pub fn gtk_widget_set_visual(widget: *mut c_void, visual: *mut c_void);
+        pub fn gtk_widget_queue_draw(widget: *mut c_void);
         pub fn gtk_widget_input_shape_combine_region(widget: *mut c_void, region: *mut c_void);
+
+        pub fn gdk_screen_get_rgba_visual(screen: *mut c_void) -> *mut c_void;
+        pub fn gdk_cursor_new_from_name(display: *mut c_void, name: *const c_char) -> *mut c_void;
+        pub fn gdk_window_set_cursor(window: *mut c_void, cursor: *mut c_void);
+        pub fn g_object_unref(object: *mut c_void);
+        pub fn g_signal_connect_data(
+            instance: *mut c_void,
+            detailed_signal: *const c_char,
+            c_handler: *const c_void,
+            data: *mut c_void,
+            destroy_data: *const c_void,
+            connect_flags: c_int,
+        ) -> usize;
+        pub fn g_timeout_add(
+            interval_ms: u32,
+            function: unsafe extern "C" fn(*mut c_void) -> GBoolean,
+            data: *mut c_void,
+        ) -> u32;
+        pub fn g_source_remove(tag: u32) -> GBoolean;
 
         pub fn gdk_window_input_shape_combine_region(
             window: *mut c_void,
@@ -69,6 +97,9 @@ mod ffi {
             offset_x: c_int,
             offset_y: c_int,
         );
+        pub fn cairo_set_operator(cr: *mut c_void, op: c_int);
+        pub fn cairo_set_source_rgba(cr: *mut c_void, red: f64, green: f64, blue: f64, alpha: f64);
+        pub fn cairo_paint(cr: *mut c_void);
         pub fn cairo_region_create() -> *mut c_void;
         pub fn cairo_region_destroy(region: *mut c_void);
 
@@ -77,6 +108,89 @@ mod ffi {
         pub fn gdk_display_get_monitor(display: *mut c_void, monitor_num: c_int) -> *mut c_void;
         pub fn gdk_monitor_get_geometry(monitor: *mut c_void, geometry: *mut GdkRectangle);
     }
+}
+
+#[cfg(any(target_os = "linux", test))]
+const CURTAIN_FADE_MS: f64 = 160.0;
+#[cfg(any(target_os = "linux", test))]
+const CURTAIN_TARGET_ALPHA: f64 = 0.44;
+#[cfg(target_os = "linux")]
+const CURTAIN_WATCHDOG_MS: u128 = 2500;
+
+/// Compute the smooth cubic ease-out scrim alpha (`0.0 -> 0.44` over 160ms) so the
+/// native GTK3 launch curtain seamlessly matches `CanvasEngine.renderScrim` (`rgba(8, 10, 16, 0.44)`).
+#[cfg(any(target_os = "linux", test))]
+fn curtain_alpha_for_elapsed_ms(elapsed_ms: f64) -> f64 {
+    let t = (elapsed_ms / CURTAIN_FADE_MS).clamp(0.0, 1.0);
+    let eased = 1.0 - (1.0 - t).powi(3);
+    CURTAIN_TARGET_ALPHA * eased
+}
+
+#[cfg(target_os = "linux")]
+struct NativeCurtainState {
+    window: usize,
+    visible: bool,
+    started_at: std::time::Instant,
+    timer_id: u32,
+}
+
+#[cfg(target_os = "linux")]
+fn native_curtain_state() -> &'static Mutex<NativeCurtainState> {
+    static STATE: OnceLock<Mutex<NativeCurtainState>> = OnceLock::new();
+    STATE.get_or_init(|| {
+        Mutex::new(NativeCurtainState {
+            window: 0,
+            visible: false,
+            started_at: std::time::Instant::now(),
+            timer_id: 0,
+        })
+    })
+}
+
+#[cfg(target_os = "linux")]
+unsafe extern "C" fn curtain_draw_cb(
+    _widget: *mut std::ffi::c_void,
+    cr: *mut std::ffi::c_void,
+    _data: *mut std::ffi::c_void,
+) -> ffi::GBoolean {
+    let alpha = native_curtain_state()
+        .lock()
+        .ok()
+        .filter(|s| s.visible)
+        .map(|s| curtain_alpha_for_elapsed_ms(s.started_at.elapsed().as_secs_f64() * 1000.0))
+        .unwrap_or(0.0);
+    unsafe {
+        ffi::cairo_set_operator(cr, ffi::CAIRO_OPERATOR_SOURCE);
+        ffi::cairo_set_source_rgba(cr, 8.0 / 255.0, 10.0 / 255.0, 16.0 / 255.0, alpha);
+        ffi::cairo_paint(cr);
+    }
+    1
+}
+
+#[cfg(target_os = "linux")]
+unsafe extern "C" fn curtain_tick_cb(_data: *mut std::ffi::c_void) -> ffi::GBoolean {
+    let Ok(mut state) = native_curtain_state().lock() else {
+        return 0;
+    };
+    if !state.visible || state.window == 0 {
+        state.timer_id = 0;
+        return 0;
+    }
+    let win = state.window as *mut std::ffi::c_void;
+    if state.started_at.elapsed().as_millis() >= CURTAIN_WATCHDOG_MS {
+        state.visible = false;
+        state.timer_id = 0;
+        drop(state);
+        unsafe {
+            ffi::gtk_widget_hide(win);
+        }
+        return 0;
+    }
+    drop(state);
+    unsafe {
+        ffi::gtk_widget_queue_draw(win);
+    }
+    1
 }
 
 #[cfg(target_os = "linux")]
@@ -400,6 +514,109 @@ impl OverlaySurface for LayerShellOverlaySurface {
         Ok(())
     }
 
+    fn show_launch_curtain(&self, display: &DisplayFrameMeta) -> Result<()> {
+        if unsafe { ffi::gtk_layer_is_supported() } == 0 {
+            return Ok(());
+        }
+
+        let Ok(mut state) = native_curtain_state().lock() else {
+            return Ok(());
+        };
+
+        // SAFETY: Must be invoked on the GTK main thread.
+        unsafe {
+            let win = if state.window == 0 {
+                let w = ffi::gtk_window_new(ffi::GTK_WINDOW_TOPLEVEL);
+                if w.is_null() {
+                    return Ok(());
+                }
+                ffi::gtk_window_set_decorated(w, 0);
+                ffi::gtk_widget_set_app_paintable(w, 1);
+                let screen = ffi::gtk_widget_get_screen(w);
+                if !screen.is_null() {
+                    let visual = ffi::gdk_screen_get_rgba_visual(screen);
+                    if !visual.is_null() {
+                        ffi::gtk_widget_set_visual(w, visual);
+                    }
+                }
+                ffi::gtk_layer_init_for_window(w);
+                ffi::gtk_layer_set_namespace(w, c"kaptu-curtain".as_ptr());
+                ffi::gtk_layer_set_layer(w, ffi::GTK_LAYER_SHELL_LAYER_OVERLAY);
+                ffi::gtk_layer_set_exclusive_zone(w, -1);
+                ffi::gtk_layer_set_anchor(w, ffi::GTK_LAYER_SHELL_EDGE_LEFT, 1);
+                ffi::gtk_layer_set_anchor(w, ffi::GTK_LAYER_SHELL_EDGE_RIGHT, 1);
+                ffi::gtk_layer_set_anchor(w, ffi::GTK_LAYER_SHELL_EDGE_TOP, 1);
+                ffi::gtk_layer_set_anchor(w, ffi::GTK_LAYER_SHELL_EDGE_BOTTOM, 1);
+                ffi::gtk_layer_set_keyboard_mode(w, ffi::GTK_LAYER_SHELL_KEYBOARD_MODE_NONE);
+                ffi::g_signal_connect_data(
+                    w,
+                    c"draw".as_ptr(),
+                    curtain_draw_cb as *const std::ffi::c_void,
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                    0,
+                );
+                state.window = w as usize;
+                w
+            } else {
+                state.window as *mut std::ffi::c_void
+            };
+
+            if state.timer_id != 0 {
+                let _ = ffi::g_source_remove(state.timer_id);
+                state.timer_id = 0;
+            }
+
+            let monitor = Self::find_gdk_monitor(display);
+            ffi::gtk_layer_set_monitor(win, monitor);
+            state.started_at = std::time::Instant::now();
+            state.visible = true;
+            state.timer_id = ffi::g_timeout_add(16, curtain_tick_cb, std::ptr::null_mut());
+            drop(state);
+
+            ffi::gtk_widget_show_all(win);
+            let gdk_win = ffi::gtk_widget_get_window(win);
+            let gdk_display = ffi::gdk_display_get_default();
+            if !gdk_win.is_null() && !gdk_display.is_null() {
+                let cursor = ffi::gdk_cursor_new_from_name(gdk_display, c"crosshair".as_ptr());
+                if !cursor.is_null() {
+                    ffi::gdk_window_set_cursor(gdk_win, cursor);
+                    ffi::g_object_unref(cursor);
+                }
+            }
+            ffi::gtk_widget_queue_draw(win);
+        }
+
+        let display_id = display.id.as_str();
+        tracing::debug!(%display_id, "showed 0ms native GTK launch curtain");
+        Ok(())
+    }
+
+    fn hide_launch_curtain(&self) -> Result<()> {
+        let Ok(mut state) = native_curtain_state().lock() else {
+            return Ok(());
+        };
+        let timer = std::mem::take(&mut state.timer_id);
+        let win = if state.visible && state.window != 0 {
+            state.visible = false;
+            Some(state.window as *mut std::ffi::c_void)
+        } else {
+            None
+        };
+        drop(state);
+
+        // SAFETY: Must be invoked on the GTK main thread.
+        unsafe {
+            if timer != 0 {
+                let _ = ffi::g_source_remove(timer);
+            }
+            if let Some(w) = win {
+                ffi::gtk_widget_hide(w);
+            }
+        }
+        Ok(())
+    }
+
     fn configure_floating_panel(
         &self,
         handle: &OverlayHandle,
@@ -689,5 +906,24 @@ impl OverlaySurface for LayerShellOverlaySurface {
         Err(KaptuError::NotImplemented(
             "LayerShellOverlaySurface is Linux-only",
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CURTAIN_FADE_MS, CURTAIN_TARGET_ALPHA, curtain_alpha_for_elapsed_ms};
+
+    #[test]
+    fn curtain_alpha_eases_out_from_zero_to_scrim_target() {
+        assert_eq!(curtain_alpha_for_elapsed_ms(0.0), 0.0);
+        let mid = curtain_alpha_for_elapsed_ms(CURTAIN_FADE_MS * 0.5);
+        assert!(mid > CURTAIN_TARGET_ALPHA * 0.7 && mid < CURTAIN_TARGET_ALPHA);
+        assert!(
+            (curtain_alpha_for_elapsed_ms(CURTAIN_FADE_MS) - CURTAIN_TARGET_ALPHA).abs() < 1e-9
+        );
+        assert!(
+            (curtain_alpha_for_elapsed_ms(CURTAIN_FADE_MS * 4.0) - CURTAIN_TARGET_ALPHA).abs()
+                < 1e-9
+        );
     }
 }

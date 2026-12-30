@@ -7,10 +7,8 @@ arch=('x86_64' 'aarch64')
 url="https://github.com/Nimbly8836/kaptu"
 license=('MIT' 'Apache-2.0')
 depends=(
-  'gtk3'
   'gtk-layer-shell'
   'webkit2gtk-4.1'
-  'libayatana-appindicator'
 )
 optdepends=(
   'gst-plugins-good: inline MP4 demuxer and audio sink (autoaudiosink/qtdemux) for 3x3 Gallery playback'

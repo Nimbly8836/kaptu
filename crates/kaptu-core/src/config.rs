@@ -51,6 +51,9 @@ pub struct GeneralConfig {
     pub recording_keystroke_mode: KeystrokeDisplayMode,
     /// Show a soft cursor spotlight halo & active drag ring during screen recording.
     pub recording_cursor_halo: bool,
+    /// Seconds of inactivity after which the hidden capture overlay WebView is destroyed
+    /// to reclaim WebKitWebProcess memory (`0` keeps it permanently pre-warmed).
+    pub overlay_idle_reap_secs: u32,
 }
 
 impl Default for GeneralConfig {
@@ -73,6 +76,7 @@ impl Default for GeneralConfig {
             capture_delay_secs: 0,
             recording_keystroke_mode: KeystrokeDisplayMode::AllKeys,
             recording_cursor_halo: false,
+            overlay_idle_reap_secs: 300,
         }
     }
 }

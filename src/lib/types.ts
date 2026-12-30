@@ -421,6 +421,7 @@ export interface GeneralConfig {
   capture_delay_secs: number;
   recording_keystroke_mode: KeystrokeDisplayMode;
   recording_cursor_halo: boolean;
+  overlay_idle_reap_secs: number;
 }
 
 export interface AnnotationDefaults {

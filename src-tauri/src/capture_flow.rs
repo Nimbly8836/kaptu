@@ -1,7 +1,8 @@
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use kaptu_core::render::{encode_rgba_to_bmp, encode_rgba_to_png};
 use kaptu_core::{
@@ -9,7 +10,7 @@ use kaptu_core::{
     NormalizedRect, QuickAccessItem, WindowInfo,
 };
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 use tracing::{info, warn};
 use uuid::Uuid;
 
@@ -86,31 +87,211 @@ fn pick_target_display(
         .cloned()
 }
 
-/// Configure the pre-warmed overlay window once during application startup.
-pub fn prewarm_overlay_window(app: &AppHandle) {
-    let Some(window) = app.get_webview_window("overlay") else {
-        warn!("overlay window not found in Tauri config");
-        return;
-    };
-    let state = app.state::<AppState>();
-    let handle = overlay_handle_for_window(&window);
-    if let Err(err) = state.services.overlay.configure_overlay(&handle) {
-        warn!(error = %err, "overlay surface pre-warm returned warning");
+/// Single-thread idle reaper that destroys the hidden `overlay` WebView after
+/// `config.general.overlay_idle_reap_secs` of inactivity so `WebKitWebProcess` exits
+/// cleanly and returns ~130–150 MiB to the OS while keeping burst captures < 30ms warm.
+#[derive(Default)]
+pub struct OverlayReaper {
+    state: Arc<(Mutex<Option<Instant>>, Condvar)>,
+    started: AtomicBool,
+}
+
+impl OverlayReaper {
+    /// Start the single background watcher thread once during Tauri setup.
+    pub fn start(&self, app: AppHandle) {
+        if self.started.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let shared = self.state.clone();
+        let _ = std::thread::Builder::new()
+            .name("kaptu-overlay-reaper".to_string())
+            .spawn(move || {
+                let (lock, cvar) = &*shared;
+                loop {
+                    let mut guard = match lock.lock() {
+                        Ok(g) => g,
+                        Err(poisoned) => poisoned.into_inner(),
+                    };
+                    let Some(deadline) = *guard else {
+                        drop(cvar.wait(guard));
+                        continue;
+                    };
+                    let now = Instant::now();
+                    if now < deadline {
+                        drop(cvar.wait_timeout(guard, deadline - now));
+                        continue;
+                    }
+                    *guard = None;
+                    drop(guard);
+                    reap_idle_overlay_if_unused(&app);
+                }
+            });
     }
 
-    let app_for_esc = app.clone();
-    install_overlay_escape_handler(&window, move || {
-        let _ = cancel_capture(&app_for_esc);
+    /// Cancel any pending idle reap (called whenever a capture starts or policy is Always Warm).
+    pub fn mark_busy(&self) {
+        let (lock, cvar) = &*self.state;
+        if let Ok(mut guard) = lock.lock() {
+            *guard = None;
+            cvar.notify_all();
+        }
+    }
+
+    /// Schedule reaping the hidden `overlay` window after `delay`.
+    pub fn schedule_after(&self, delay: Duration) {
+        let (lock, cvar) = &*self.state;
+        if let Ok(mut guard) = lock.lock() {
+            *guard = Some(Instant::now() + delay);
+            cvar.notify_all();
+        }
+    }
+}
+
+fn reap_idle_overlay_if_unused(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let reap_secs = state
+        .config
+        .read()
+        .map(|cfg| cfg.general.overlay_idle_reap_secs)
+        .unwrap_or(300);
+    if reap_secs == 0 {
+        return;
+    }
+    let busy = state.active_capture.read().is_ok_and(|g| g.is_some())
+        || state.active_scroll.read().is_ok_and(|g| g.is_some())
+        || state.active_recording.read().is_ok_and(|g| g.is_some());
+    if busy || app.get_webview_window("overlay").is_none() {
+        return;
+    }
+
+    let app_handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let state = app_handle.state::<AppState>();
+        if state.active_capture.read().is_ok_and(|g| g.is_some()) {
+            return;
+        }
+        let _ = state.services.overlay.hide_launch_curtain();
+        if let Some(window) = app_handle.get_webview_window("overlay") {
+            let handle = overlay_handle_for_window(&window);
+            let _ = state.services.overlay.hide_overlay(&handle);
+            let _ = window.destroy();
+            crate::platform::trim_process_memory();
+            info!("reaped idle capture overlay WebView to reclaim memory");
+        }
     });
+}
+
+/// Schedule idle overlay destruction according to `config.general.overlay_idle_reap_secs`.
+pub fn schedule_overlay_idle_reap(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let reap_secs = state
+        .config
+        .read()
+        .map(|cfg| cfg.general.overlay_idle_reap_secs)
+        .unwrap_or(300);
+    if reap_secs == 0 {
+        state.overlay_reaper.mark_busy();
+    } else {
+        state
+            .overlay_reaper
+            .schedule_after(Duration::from_secs(u64::from(reap_secs)));
+    }
+}
+
+/// Re-apply overlay pre-warm / idle-reap policy immediately after `config.toml` changes.
+pub fn sync_overlay_idle_policy(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let reap_secs = state
+        .config
+        .read()
+        .map(|cfg| cfg.general.overlay_idle_reap_secs)
+        .unwrap_or(300);
+    if reap_secs == 0 {
+        state.overlay_reaper.mark_busy();
+        if app.get_webview_window("overlay").is_none() {
+            let app_handle = app.clone();
+            std::thread::spawn(move || {
+                let _ = ensure_overlay_window(&app_handle, None);
+            });
+        }
+    } else if state.active_capture.read().is_ok_and(|g| g.is_none())
+        && app.get_webview_window("overlay").is_some()
+    {
+        state
+            .overlay_reaper
+            .schedule_after(Duration::from_secs(u64::from(reap_secs)));
+    }
+}
+
+/// Lazily build and configure the capture `overlay` WebView window when not already alive.
+///
+/// Must be called from a worker thread (never the main UI thread) so Windows WebView2
+/// `CreateCoreWebView2Controller` never deadlocks. Returns `Ok(true)` if freshly created.
+pub fn ensure_overlay_window(
+    app: &AppHandle,
+    display: Option<&DisplayFrameMeta>,
+) -> Result<bool, String> {
+    if app.get_webview_window("overlay").is_some() {
+        return Ok(false);
+    }
+
+    let (win_w, win_h) = display
+        .map(|d| (d.logical_width.max(320.0), d.logical_height.max(240.0)))
+        .unwrap_or((800.0, 600.0));
+
+    WebviewWindowBuilder::new(
+        app,
+        "overlay",
+        WebviewUrl::App("index.html?view=overlay".into()),
+    )
+    .title("Kaptu Overlay")
+    .inner_size(win_w, win_h)
+    .always_on_top(true)
+    .decorations(false)
+    .transparent(true)
+    .shadow(false)
+    .resizable(false)
+    .skip_taskbar(true)
+    .accept_first_mouse(true)
+    .visible(false)
+    .build()
+    .map_err(|err| err.to_string())?;
+
+    let (tx, rx) = std::sync::mpsc::sync_channel::<()>(1);
+    let app_handle = app.clone();
+    app.run_on_main_thread(move || {
+        if let Some(window) = app_handle.get_webview_window("overlay") {
+            let state = app_handle.state::<AppState>();
+            let handle = overlay_handle_for_window(&window);
+            if let Err(err) = state.services.overlay.configure_overlay(&handle) {
+                warn!(error = %err, "overlay surface configuration returned warning");
+            }
+            let app_for_esc = app_handle.clone();
+            install_overlay_escape_handler(&window, move || {
+                let _ = cancel_capture(&app_for_esc);
+            });
+        }
+        let _ = tx.send(());
+    })
+    .map_err(|err| err.to_string())?;
+    let _ = rx.recv_timeout(Duration::from_millis(400));
+
+    info!(
+        width = win_w,
+        height = win_h,
+        "lazily created capture overlay window"
+    );
+    Ok(true)
 }
 
 /// Hide the overlay window and release exclusive keyboard focus on the main thread.
 pub fn hide_overlay_window(app: &AppHandle) {
     let app_handle = app.clone();
     let _ = app.run_on_main_thread(move || {
+        let state = app_handle.state::<AppState>();
+        let _ = state.services.overlay.hide_launch_curtain();
         if let Some(window) = app_handle.get_webview_window("overlay") {
             let _ = window.emit("kaptu://overlay-hidden", ());
-            let state = app_handle.state::<AppState>();
             let handle = overlay_handle_for_window(&window);
             let _ = state.services.overlay.hide_overlay(&handle);
             let _ = window.hide();
@@ -125,9 +306,10 @@ pub fn hide_overlay_window_sync(app: &AppHandle) {
     let app_handle = app.clone();
     if app
         .run_on_main_thread(move || {
+            let state = app_handle.state::<AppState>();
+            let _ = state.services.overlay.hide_launch_curtain();
             if let Some(window) = app_handle.get_webview_window("overlay") {
                 let _ = window.emit("kaptu://overlay-hidden", ());
-                let state = app_handle.state::<AppState>();
                 let handle = overlay_handle_for_window(&window);
                 let _ = state.services.overlay.hide_overlay(&handle);
                 let _ = window.hide();
@@ -140,8 +322,8 @@ pub fn hide_overlay_window_sync(app: &AppHandle) {
     }
 }
 
-/// Reveal the overlay once the frontend has painted the frozen frame onto Canvas 2D
-/// (eliminating the brief transparent/scrim flicker on trigger).
+/// Reveal the overlay once the frontend has painted its first frame onto Canvas 2D
+/// (eliminating white flash and seamlessly replacing the 0ms native launch curtain).
 pub fn reveal_overlay_for_session(app: &AppHandle, session_id: Uuid) {
     let state = app.state::<AppState>();
     let display_meta = {
@@ -162,8 +344,8 @@ pub fn reveal_overlay_for_session(app: &AppHandle, session_id: Uuid) {
 
     let app_handle = app.clone();
     let _ = app.run_on_main_thread(move || {
+        let state = app_handle.state::<AppState>();
         if let Some(window) = app_handle.get_webview_window("overlay") {
-            let state = app_handle.state::<AppState>();
             let handle = overlay_handle_for_window(&window);
             if let Err(err) = state.services.overlay.show_overlay(&handle, &display_meta) {
                 warn!(error = %err, "show_overlay failed");
@@ -182,6 +364,7 @@ pub fn reveal_overlay_for_session(app: &AppHandle, session_id: Uuid) {
                 let _ = window.show();
                 let _ = window.set_focus();
             }
+            let _ = state.services.overlay.hide_launch_curtain();
             info!(
                 %session_id,
                 display = %display_meta.id,
@@ -189,6 +372,8 @@ pub fn reveal_overlay_for_session(app: &AppHandle, session_id: Uuid) {
                 logical_h = display_meta.logical_height,
                 "revealed capture overlay window"
             );
+        } else {
+            let _ = state.services.overlay.hide_launch_curtain();
         }
     });
 }
@@ -201,10 +386,13 @@ pub fn reveal_overlay_for_session(app: &AppHandle, session_id: Uuid) {
 /// - `true`: freezes the display into `FrameStore` (`kaptu://frame/{id}`) first, notifies the
 ///   hidden overlay to paint synchronously, then reveals with zero flicker.
 pub fn start_capture(app: &AppHandle, mode: CaptureMode) -> Result<CaptureSession, String> {
+    // Cancel any pending idle overlay destruction immediately.
+    let state = app.state::<AppState>();
+    state.overlay_reaper.mark_busy();
+
     // Hide the corner Quick Access preview cleanly while capturing so it never clutters the screen.
     quick_access::suspend_for_activity(app);
 
-    let state = app.state::<AppState>();
     let freeze_screen = state
         .config
         .read()
@@ -228,6 +416,22 @@ pub fn start_capture(app: &AppHandle, mode: CaptureMode) -> Result<CaptureSessio
     let target = pick_target_display(&displays, &all_windows, cursor)
         .ok_or_else(|| "no active display found for capture".to_string())?;
 
+    // If the overlay WebView was lazily deferred or idle-reaped, immediately show a 0ms native
+    // transition curtain (crosshair + smooth 160ms scrim fade-in) while WebKit boots in parallel
+    // (only when `!freeze_screen`, so frozen-screen grabs never capture the curtain tint!).
+    let overlay_is_cold = app.get_webview_window("overlay").is_none();
+    if overlay_is_cold && !freeze_screen {
+        let curtain_app = app.clone();
+        let curtain_display = target.clone();
+        let _ = app.run_on_main_thread(move || {
+            let _ = curtain_app
+                .state::<AppState>()
+                .services
+                .overlay
+                .show_launch_curtain(&curtain_display);
+        });
+    }
+
     let session_id = Uuid::new_v4();
 
     let (display_meta, captured_frame, full_bmp) = if freeze_screen {
@@ -243,6 +447,18 @@ pub fn start_capture(app: &AppHandle, mode: CaptureMode) -> Result<CaptureSessio
         )
         .map_err(|err| err.to_string())?;
         let meta = frame.meta.clone();
+        // Now that live pixels are safely captured, show the 0ms curtain while cold WebView boots.
+        if overlay_is_cold {
+            let curtain_app = app.clone();
+            let curtain_display = meta.clone();
+            let _ = app.run_on_main_thread(move || {
+                let _ = curtain_app
+                    .state::<AppState>()
+                    .services
+                    .overlay
+                    .show_launch_curtain(&curtain_display);
+            });
+        }
         (meta, Some(frame), Some(bmp))
     } else {
         (target, None, None)
@@ -287,6 +503,14 @@ pub fn start_capture(app: &AppHandle, mode: CaptureMode) -> Result<CaptureSessio
         });
     }
 
+    let created_cold = match ensure_overlay_window(app, Some(&session.display)) {
+        Ok(created) => created,
+        Err(err) => {
+            hide_overlay_window(app);
+            return Err(err);
+        }
+    };
+
     let app_handle = app.clone();
     let session_for_event = session.clone();
     app.run_on_main_thread(move || {
@@ -297,8 +521,9 @@ pub fn start_capture(app: &AppHandle, mode: CaptureMode) -> Result<CaptureSessio
     .map_err(|err| err.to_string())?;
 
     let fallback_app = app.clone();
+    let fallback_delay_ms = if created_cold { 1200 } else { 350 };
     std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(350));
+        std::thread::sleep(Duration::from_millis(fallback_delay_ms));
         reveal_overlay_for_session(&fallback_app, session_id);
     });
 
@@ -307,6 +532,7 @@ pub fn start_capture(app: &AppHandle, mode: CaptureMode) -> Result<CaptureSessio
         display = %session.display.id,
         windows = session.windows.len(),
         frozen = session.frozen,
+        cold_start = created_cold,
         ?mode,
         "prepared capture overlay session"
     );
@@ -654,6 +880,7 @@ pub fn confirm_capture(
     } else {
         hide_overlay_window(app);
     }
+    schedule_overlay_idle_reap(app);
 
     if let Ok(mut last) = state.last_selection.write() {
         *last = Some(selection);
@@ -827,6 +1054,7 @@ pub fn confirm_ocr_capture(
     } else {
         hide_overlay_window(app);
     }
+    schedule_overlay_idle_reap(app);
 
     if let Ok(mut last) = state.last_selection.write() {
         *last = Some(selection);
@@ -1035,6 +1263,7 @@ pub fn cancel_capture(app: &AppHandle) -> Result<(), String> {
     {
         let _ = pending.tx.send(Err(ShotError::Cancelled));
     }
+    schedule_overlay_idle_reap(app);
     quick_access::resume_after_activity(app);
     crate::platform::trim_process_memory();
     Ok(())

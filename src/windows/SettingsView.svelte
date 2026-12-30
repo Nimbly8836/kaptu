@@ -60,6 +60,13 @@
     { value: 20, label: "20s" },
   ] as const;
 
+  const IDLE_REAP_OPTS = [
+    { value: 0, label: "Always Warm" },
+    { value: 60, label: "1m" },
+    { value: 300, label: "5m" },
+    { value: 900, label: "15m" },
+  ] as const;
+
   const SHORTCUT_SLOTS: { key: ShortcutField; label: string; desc: string }[] = [
     { key: "capture_all_in_one", label: "All-in-One Capture", desc: "Area · Window · Screen · Scroll · Record" },
     { key: "open_history", label: "3×3 Capture Gallery", desc: "Toggle recent screenshots & collage/ZIP tools" },
@@ -731,6 +738,33 @@ o.launch_on_start("kaptu daemon")`;
               />
               <span>Cursor spotlight halo &amp; motion trail</span>
             </label>
+          </div>
+
+          <!-- Idle Overlay Auto-Reap (Low-Memory Daemon Mode) -->
+          <div class="flex items-center justify-between gap-3 border-t border-[var(--kaptu-border-subtle)] pt-3">
+            <div class="flex flex-col gap-0.5">
+              <span class="text-[11px] text-[var(--kaptu-text-muted)]">Overlay Idle Memory Release</span>
+              <span class="text-[11px] text-[var(--kaptu-text-secondary)]">
+                Reclaim WebKit memory when idle; cold trigger plays a 0ms native fade-in curtain.
+              </span>
+            </div>
+            <div class="flex shrink-0 gap-1">
+              {#each IDLE_REAP_OPTS as opt (opt.value)}
+                <button
+                  type="button"
+                  onclick={() => {
+                    if (!config) return;
+                    config.general.overlay_idle_reap_secs = opt.value;
+                    void handleSave();
+                  }}
+                  class="kaptu-mono-nums rounded-[var(--kaptu-radius-sm)] border px-2 py-1 text-[11px] transition-colors {config.general.overlay_idle_reap_secs === opt.value
+                    ? 'border-[var(--kaptu-border-accent)] bg-[var(--kaptu-accent-soft)] font-medium text-[var(--kaptu-accent)]'
+                    : 'border-[var(--kaptu-border-subtle)] bg-black/25 text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)]'}"
+                >
+                  {opt.label}
+                </button>
+              {/each}
+            </div>
           </div>
 
           <!-- OCR Engine Preferences (Built-in OS OCR vs Custom HTTP OCR API) -->

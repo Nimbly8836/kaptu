@@ -11,11 +11,11 @@ use tauri::{AppHandle, Emitter, State};
 use uuid::Uuid;
 
 use crate::capture_flow::{
-    ActiveCapture, CaptureCompleteResult, OcrCompleteResult, PendingShot,
+    ActiveCapture, CaptureCompleteResult, OcrCompleteResult, OverlayReaper, PendingShot,
     cancel_capture as flow_cancel_capture, cancel_delayed_capture as flow_cancel_delayed_capture,
     confirm_capture as flow_confirm_capture, confirm_ocr_capture as flow_confirm_ocr_capture,
     freeze_active_capture as flow_freeze_active_capture, handle_action, reveal_overlay_for_session,
-    schedule_delayed_capture,
+    schedule_delayed_capture, sync_overlay_idle_policy,
 };
 use crate::editor::{self, EditorExportResult};
 use crate::gallery::{self, BatchSaveResult, PackZipResult};
@@ -42,6 +42,7 @@ pub struct AppState {
     pub last_selection: RwLock<Option<NormalizedRect>>,
     pub quick_access: QuickAccessStore,
     pub countdown_cancel: Arc<AtomicBool>,
+    pub overlay_reaper: OverlayReaper,
     pub shortcuts: GlobalShortcutManager,
 }
 
@@ -123,6 +124,7 @@ pub fn save_config(
     }
     let _ = app.emit("kaptu://config-updated", &updated_cfg);
     quick_access::refresh_quick_access_placement(&app);
+    sync_overlay_idle_policy(&app);
     let _ = shortcuts::sync_from_config(&app, &shortcuts_cfg);
     Ok(())
 }
