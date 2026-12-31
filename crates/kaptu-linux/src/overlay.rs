@@ -226,6 +226,12 @@ impl LayerShellOverlaySurface {
         Some(resp)
     }
 
+    fn register_hyprland_class_frameless() {
+        let _ = Self::try_hyprland_ipc(
+            "eval hl.window_rule({ name = \"kaptu-no-bar\", match = { class = \"^kaptu$\" }, no_blur = true, no_shadow = true, [\"hyprbars:no_bar\"] = true })",
+        );
+    }
+
     /// Register an idempotent named Hyprland floating+centered window rule over IPC so windows
     /// like `Kaptu Gallery` float centered over tiled workspaces WITHOUT disturbing the tiling
     /// layout while remaining full Hyprland clients (supporting native `Super+F` fullscreen,
@@ -236,11 +242,12 @@ impl LayerShellOverlaySurface {
     fn register_hyprland_floating_centered(title: &str, width: i32, height: i32) -> bool {
         // Hyprland 0.57+ Lua runtime eval (`hl.window_rule` with stable `name` for idempotent upsert)
         let lua_cmd = format!(
-            "eval hl.window_rule({{ name = \"kaptu-gallery\", match = {{ title = \"^{title}$\" }}, float = true, center = true, size = {{ {width}, {height} }}, border_size = 0, [\"hyprbars:no_bar\"] = true }})"
+            "eval hl.window_rule({{ name = \"kaptu-gallery\", match = {{ title = \"^{title}$\" }}, float = true, center = true, size = {{ {width}, {height} }}, border_size = 0, no_blur = true, no_shadow = true, [\"hyprbars:no_bar\"] = true }})"
         );
         if Self::try_hyprland_ipc(&lua_cmd)
             .is_some_and(|resp| resp.trim().eq_ignore_ascii_case("ok"))
         {
+            Self::register_hyprland_class_frameless();
             // Keep Omarchy's floating-workspace tracker aware of self-sized Kaptu windows.
             let _ = Self::try_hyprland_ipc(
                 "eval if o and o.floating_apps and o.floating_apps.title then local exists=false; for _,v in ipairs(o.floating_apps.title) do if v==\"^Kaptu Gallery$\" then exists=true break end end; if not exists then table.insert(o.floating_apps.title, \"^Kaptu Gallery$\"); if o.floating_apps_changed then o.floating_apps_changed() end end end",
@@ -267,6 +274,8 @@ impl LayerShellOverlaySurface {
             "keyword windowrulev2 size {width} {height},title:^{title}$"
         ));
         let _ = Self::try_hyprland_ipc(&format!("keyword windowrulev2 noborder,title:^{title}$"));
+        let _ = Self::try_hyprland_ipc(&format!("keyword windowrulev2 noblur,title:^{title}$"));
+        let _ = Self::try_hyprland_ipc(&format!("keyword windowrulev2 noshadow,title:^{title}$"));
         let _ = Self::try_hyprland_ipc(&format!(
             "keyword windowrulev2 plugin:hyprbars:nobar,title:^{title}$"
         ));
@@ -307,18 +316,16 @@ impl LayerShellOverlaySurface {
 
         // Hyprland 0.57+ Lua runtime eval (`hl.window_rule` with stable `name` for idempotent upsert)
         let lua_cmd = format!(
-            "eval hl.window_rule({{ name = \"kaptu-pin\", match = {{ title = \"^{title}$\" }}, float = true, pin = true{size_clause}, border_size = 0, [\"hyprbars:no_bar\"] = true }})"
+            "eval hl.window_rule({{ name = \"kaptu-pin\", match = {{ title = \"^{title}$\" }}, float = true, pin = true{size_clause}, border_size = 0, no_blur = true, no_shadow = true, [\"hyprbars:no_bar\"] = true }})"
         );
         if Self::try_hyprland_ipc(&lua_cmd)
             .is_some_and(|resp| resp.trim().eq_ignore_ascii_case("ok"))
         {
             // Also register initial_title match & self-framed opt-out for all Kaptu windows.
             let _ = Self::try_hyprland_ipc(&format!(
-                "eval hl.window_rule({{ name = \"kaptu-pin-init\", match = {{ initial_title = \"^{title}$\" }}, float = true, pin = true{size_clause}, border_size = 0, [\"hyprbars:no_bar\"] = true }})"
+                "eval hl.window_rule({{ name = \"kaptu-pin-init\", match = {{ initial_title = \"^{title}$\" }}, float = true, pin = true{size_clause}, border_size = 0, no_blur = true, no_shadow = true, [\"hyprbars:no_bar\"] = true }})"
             ));
-            let _ = Self::try_hyprland_ipc(
-                "eval hl.window_rule({ name = \"kaptu-no-bar\", match = { class = \"^kaptu$\" }, [\"hyprbars:no_bar\"] = true })",
-            );
+            Self::register_hyprland_class_frameless();
             let _ = Self::try_hyprland_ipc(&format!(
                 "eval if o and o.floating_apps and o.floating_apps.title then local exists=false; for _,v in ipairs(o.floating_apps.title) do if v==\"^{title}$\" then exists=true break end end; if not exists then table.insert(o.floating_apps.title, \"^{title}$\") ; if o.floating_apps_changed then o.floating_apps_changed() end end end"
             ));
@@ -340,6 +347,8 @@ impl LayerShellOverlaySurface {
         let r1 = Self::try_hyprland_ipc(&format!("keyword windowrulev2 float,title:^{title}$"));
         let r2 = Self::try_hyprland_ipc(&format!("keyword windowrulev2 pin,title:^{title}$"));
         let _ = Self::try_hyprland_ipc(&format!("keyword windowrulev2 noborder,title:^{title}$"));
+        let _ = Self::try_hyprland_ipc(&format!("keyword windowrulev2 noblur,title:^{title}$"));
+        let _ = Self::try_hyprland_ipc(&format!("keyword windowrulev2 noshadow,title:^{title}$"));
         let _ = Self::try_hyprland_ipc(&format!(
             "keyword windowrulev2 plugin:hyprbars:nobar,title:^{title}$"
         ));
@@ -862,6 +871,7 @@ impl OverlaySurface for LayerShellOverlaySurface {
     }
 
     fn configure_frameless_closable(&self, handle: &OverlayHandle) -> Result<()> {
+        Self::register_hyprland_class_frameless();
         if handle.window_label.starts_with("pin-") {
             let _ = Self::register_hyprland_floating_pin("Kaptu Pin", None, None);
         }
