@@ -53,11 +53,11 @@
   });
 </script>
 
-<main class="flex h-full w-full items-center justify-center p-1">
+<main class="flex h-full w-full items-center justify-center p-[1px]">
   {#if progress}
     <div
       role="status"
-      class="kaptu-hud flex h-11 w-full items-center justify-between gap-2 rounded-full px-2.5 shadow-2xl"
+      class="kaptu-hud-flat flex h-11 w-full items-center justify-between gap-2 rounded-full px-2.5"
     >
       <!-- Freely Draggable Handle + Live Stitched Size & Frame Count -->
       <div

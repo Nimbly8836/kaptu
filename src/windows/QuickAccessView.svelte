@@ -394,7 +394,7 @@
   onmousemove={() => setHovered(true)}
   onpointerleave={() => setHovered(false)}
   onmouseleave={() => setHovered(false)}
-  class="flex h-full w-full flex-col justify-center gap-1.5 p-1"
+  class="flex h-full w-full flex-col justify-center gap-1.5 p-[1px]"
 >
   <!-- Selection-Following Self-Timer Countdown Pill (hides preview card while counting down) -->
   {#if countdown !== null}
@@ -402,7 +402,7 @@
       role="status"
       in:fly={{ y: 8, duration: 140 }}
       out:fade={{ duration: 100 }}
-      class="kaptu-hud flex h-11 w-full shrink-0 items-center justify-between rounded-full px-3.5 shadow-2xl"
+      class="kaptu-hud-flat flex h-11 w-full shrink-0 items-center justify-between rounded-full px-3.5"
     >
       <div class="flex items-center gap-2">
         <Timer size={14} class="text-[var(--kaptu-accent)]" />
@@ -424,7 +424,7 @@
       role="status"
       in:fly={{ y: 8, duration: 140 }}
       out:fade={{ duration: 110 }}
-      class="kaptu-hud flex h-full w-full items-center gap-2.5 rounded-[13px] border px-3 py-2 shadow-2xl {ocrToast.ok
+      class="kaptu-hud-flat flex h-full w-full items-center gap-2.5 rounded-[13px] border px-3 py-2 {ocrToast.ok
         ? 'border-[var(--kaptu-border-accent)]'
         : 'border-rose-400/35'}"
     >
@@ -463,7 +463,7 @@
       onwheel={handleWheel}
       in:fly={{ y: 14, duration: 170, easing: cubicOut }}
       out:fade={{ duration: 120 }}
-      class="group relative flex h-full min-h-0 w-full flex-1 items-center justify-center overflow-hidden rounded-[11px] border border-[var(--kaptu-border-strong)] bg-[#101218] shadow-[0_10px_26px_rgba(0,0,0,0.48)]"
+      class="group relative flex h-full min-h-0 w-full flex-1 items-center justify-center overflow-hidden rounded-[11px] border border-[var(--kaptu-border-strong)] bg-[#101218] shadow-[0_0_0_1px_rgba(0,0,0,0.24),inset_0_1px_0_rgba(255,255,255,0.09)]"
     >
       <!-- Animated Vertical Photo Carousel (Click -> Gallery, Drag -> Drop PNG file anywhere!) -->
       {#key currentItem.id}
