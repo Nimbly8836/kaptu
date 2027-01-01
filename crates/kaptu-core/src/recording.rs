@@ -6,6 +6,7 @@ use image::imageops::FilterType;
 use image::{RgbaImage, imageops};
 use serde::{Deserialize, Serialize};
 
+use crate::config::KeystrokeDisplayMode;
 use crate::geometry::NormalizedRect;
 use crate::{KaptuError, Result};
 
@@ -31,6 +32,8 @@ pub struct RecordingSpec {
     pub record_microphone: bool,
     #[serde(default)]
     pub record_system_audio: bool,
+    #[serde(default)]
+    pub keystroke_mode: Option<KeystrokeDisplayMode>,
 }
 
 /// Live status payload streamed to the floating draggable recording bar.
@@ -44,6 +47,8 @@ pub struct RecordingProgress {
     pub format: RecordingFormat,
     pub show_keystrokes: bool,
     pub show_mouse_clicks: bool,
+    #[serde(default)]
+    pub keystroke_mode: KeystrokeDisplayMode,
     pub encoder: String,
     pub hint: Option<String>,
 }

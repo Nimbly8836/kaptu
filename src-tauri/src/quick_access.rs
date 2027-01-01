@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use chrono::Utc;
-use kaptu_core::{DisplayFrameMeta, NormalizedRect, QuickAccessItem};
+use kaptu_core::{DisplayFrameMeta, HistoryMediaType, NormalizedRect, QuickAccessItem};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, LogicalSize, Manager, Size, WebviewUrl, WebviewWindowBuilder};
 #[cfg(not(target_os = "linux"))]
@@ -252,6 +252,9 @@ pub fn collect_carousel_items(state: &AppState) -> Vec<QuickAccessItem> {
             copied: rec.copied,
             saved_path: rec.saved_path,
             frame_key: rec.frame_key,
+            media_type: rec.media_type,
+            duration_ms: rec.duration_ms,
+            media_path: rec.media_path,
         });
     }
 
@@ -302,6 +305,7 @@ fn with_quick_access_window<F>(
         }
         let app_main = app_handle.clone();
         let _ = app_handle.run_on_main_thread(move || {
+            crate::platform::configure_low_memory_webview_cache();
             let Some(window) = app_main.get_webview_window("quick-access") else {
                 return;
             };
@@ -778,6 +782,9 @@ pub fn push_capture_with_meta(
         copied,
         saved_path,
         frame_key: frame_key.clone(),
+        media_type: HistoryMediaType::Image,
+        duration_ms: None,
+        media_path: None,
     };
 
     let state = app.state::<AppState>();
@@ -801,6 +808,90 @@ pub fn push_capture_with_meta(
     sync_quick_access_window(app);
     info!(%id, width, height, "updated Quick Access corner carousel");
     item
+}
+
+/// Push a finished screen recording (MP4 / GIF) onto the Quick Access corner carousel
+/// so recordings enjoy the exact same floating corner preview & drag-out workflow as screenshots.
+#[allow(clippy::too_many_arguments)]
+pub fn push_recording_with_meta(
+    app: &AppHandle,
+    width: u32,
+    height: u32,
+    media_type: HistoryMediaType,
+    duration_ms: u64,
+    media_path: String,
+    poster_png: Vec<u8>,
+    copied: bool,
+    history_id: Option<Uuid>,
+) -> QuickAccessItem {
+    let id = Uuid::new_v4();
+    let frame_key = match history_id {
+        Some(hid) => format!("hist-{}", hid.simple()),
+        None => format!("qa-{id}"),
+    };
+    let item = QuickAccessItem {
+        id,
+        created_at_unix_ms: Utc::now().timestamp_millis(),
+        width,
+        height,
+        copied,
+        saved_path: Some(media_path.clone()),
+        frame_key: frame_key.clone(),
+        media_type,
+        duration_ms: Some(duration_ms),
+        media_path: Some(media_path),
+    };
+
+    let state = app.state::<AppState>();
+    if history_id.is_none() && !poster_png.is_empty() {
+        state.frames.insert_png(frame_key, poster_png);
+    }
+
+    let evicted = state.quick_access.push_front(QuickAccessEntry {
+        item: item.clone(),
+        history_id,
+    });
+    for old in evicted {
+        if old.history_id.is_none() {
+            state.frames.remove(&old.item.frame_key);
+        }
+    }
+
+    sync_quick_access_window(app);
+    info!(%id, width, height, ?media_type, duration_ms, "pushed recording to Quick Access corner carousel");
+    item
+}
+
+/// Show (or reposition live) the Quick Access corner card so users adjusting Corner / Edge Margin
+/// in Settings can watch the card glide to the exact desired screen offset in real time.
+pub fn preview_placement(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    if app.get_webview_window("quick-access").is_some() {
+        refresh_quick_access_placement(app);
+        return;
+    }
+    let has_items = !state.quick_access.list_items().is_empty();
+    if !has_items && let Some(rec) = state.history.list().into_iter().next() {
+        let item = QuickAccessItem {
+            id: rec.id,
+            created_at_unix_ms: rec.created_at_unix_ms,
+            width: rec.width,
+            height: rec.height,
+            copied: rec.copied,
+            saved_path: rec.saved_path,
+            frame_key: rec.frame_key,
+            media_type: rec.media_type,
+            duration_ms: rec.duration_ms,
+            media_path: rec.media_path,
+        };
+        let _ = state.quick_access.push_front(QuickAccessEntry {
+            item,
+            history_id: Some(rec.id),
+        });
+    }
+    if state.quick_access.has_visible_cards() {
+        sync_quick_access_window(app);
+    }
 }
 
 fn resolve_png(state: &AppState, id: Uuid) -> Result<Vec<u8>, String> {
@@ -832,11 +923,28 @@ fn resolve_item(state: &AppState, id: Uuid) -> Option<QuickAccessItem> {
         copied: rec.copied,
         saved_path: rec.saved_path,
         frame_key: rec.frame_key,
+        media_type: rec.media_type,
+        duration_ms: rec.duration_ms,
+        media_path: rec.media_path,
     })
 }
 
 pub fn copy_item(app: &AppHandle, id: Uuid) -> Result<(), String> {
     let state = app.state::<AppState>();
+    if let Some(item) = resolve_item(&state, id)
+        && item.media_type != HistoryMediaType::Image
+        && let Some(path) = item.media_path.or(item.saved_path)
+    {
+        state
+            .services
+            .clipboard
+            .write_text(&path)
+            .map_err(|err| err.to_string())?;
+        state.quick_access.mark_copied(id);
+        let _ = state.history.mark_copied(id);
+        sync_quick_access_window(app);
+        return Ok(());
+    }
     let png = resolve_png(&state, id)?;
     state
         .services
@@ -852,6 +960,13 @@ pub fn copy_item(app: &AppHandle, id: Uuid) -> Result<(), String> {
 
 pub fn save_item(app: &AppHandle, id: Uuid) -> Result<String, String> {
     let state = app.state::<AppState>();
+    if let Some(item) = resolve_item(&state, id)
+        && item.media_type != HistoryMediaType::Image
+        && let Some(path) = item.media_path.or(item.saved_path)
+        && std::path::Path::new(&path).exists()
+    {
+        return Ok(path);
+    }
     let png = resolve_png(&state, id)?;
     let config = state
         .config
@@ -1008,11 +1123,17 @@ pub fn delete_item(app: &AppHandle, id: Uuid) -> Result<bool, String> {
 /// Reuses `saved_path` when the capture is already saved, otherwise writes into a private cache dir.
 pub fn prepare_drag_file(app: &AppHandle, id: Uuid) -> Result<String, String> {
     let state = app.state::<AppState>();
-    if let Some(item) = resolve_item(&state, id)
-        && let Some(saved) = item.saved_path
-        && std::path::Path::new(&saved).exists()
-    {
-        return Ok(saved);
+    if let Some(item) = resolve_item(&state, id) {
+        if let Some(media) = item.media_path
+            && std::path::Path::new(&media).exists()
+        {
+            return Ok(media);
+        }
+        if let Some(saved) = item.saved_path
+            && std::path::Path::new(&saved).exists()
+        {
+            return Ok(saved);
+        }
     }
 
     let png = resolve_png(&state, id)?;
@@ -1083,4 +1204,17 @@ pub fn open_pin_for_item(app: &AppHandle, id: Uuid) -> Result<(), String> {
 
     crate::platform::create_and_show_pin_window(app, &label, &item.frame_key, win_w, win_h)?;
     Ok(())
+}
+
+pub fn open_media_for_item(app: &AppHandle, id: Uuid) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let item = resolve_item(&state, id).ok_or_else(|| "recording not found".to_string())?;
+    let path = item
+        .media_path
+        .or(item.saved_path)
+        .ok_or_else(|| "recording file path unavailable".to_string())?;
+    if !std::path::Path::new(&path).exists() {
+        return Err(format!("recording file no longer exists: {path}"));
+    }
+    crate::updater::open_external_url(&path)
 }

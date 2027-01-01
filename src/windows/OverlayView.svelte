@@ -50,6 +50,7 @@
   import type {
     CaptureMode,
     CaptureSession,
+    KeystrokeDisplayMode,
     LogicalPoint,
     ModifierStyle,
     NormalizedRect,
@@ -83,6 +84,7 @@
   let recordFormat = $state<RecordingFormat>("mp4");
   let recordShowKeys = $state(true);
   let recordShowClicks = $state(true);
+  let recordKeystrokeMode = $state<KeystrokeDisplayMode>("shortcuts_only");
   let recordMic = $state(false);
   let recordSystemAudio = $state(false);
   let toastText = $state<string | null>(null);
@@ -218,6 +220,7 @@
       if (delaySecs === 0 && cfg.general.capture_delay_secs > 0) {
         delaySecs = cfg.general.capture_delay_secs;
       }
+      recordKeystrokeMode = cfg.general.recording_keystroke_mode ?? "shortcuts_only";
     });
 
     // Live transparent overlay mode (CleanShot X default): paint transparent scrim
@@ -465,6 +468,7 @@
         show_mouse_clicks: recordShowClicks,
         record_microphone: recordMic,
         record_system_audio: recordSystemAudio,
+        keystroke_mode: recordKeystrokeMode,
       });
       selection = null;
       activeHandle = null;
@@ -552,6 +556,59 @@
     engine.setShowLoupe(mode === "color");
   }
 
+  function activateAreaMode() {
+    mode = "area";
+    hoveredWindow = null;
+    engine.setHoveredWindow(null, null);
+    engine.setShowLoupe(false);
+  }
+
+  function activateWindowMode() {
+    // Keep `record` / `scrolling` mode active so users can pick Record first then pick a Window!
+    if (mode !== "record" && mode !== "scrolling") {
+      mode = "window";
+    }
+    selection = null;
+    engine.setSelection(null);
+    engine.setShowLoupe(false);
+    if (mode === "record") {
+      showToast("Click any window to record");
+    } else if (mode === "scrolling") {
+      showToast("Click any window to scroll-capture");
+    } else {
+      showToast("Window mode — click window");
+    }
+  }
+
+  function activateScrollingMode() {
+    if (selection && selection.width >= 16 && selection.height >= 32) {
+      void beginScrollingOnSelection(selection);
+    } else {
+      mode = "scrolling";
+      hoveredWindow = null;
+      engine.setHoveredWindow(null, null);
+      engine.setShowLoupe(false);
+      showToast("Scrolling Capture — drag scrollable area, then Enter");
+    }
+  }
+
+  function activateRecordMode() {
+    // Preserve an already-selected region or currently hovered window so the user
+    // never has to re-select the target window after switching to Record.
+    if (!hasSelection && hoveredWindow) {
+      const local = toLocalRect(hoveredWindow.rect);
+      selection = local;
+      engine.setSelection(local);
+    }
+    mode = "record";
+    hoveredWindow = null;
+    engine.setHoveredWindow(null, null);
+    engine.setShowLoupe(false);
+    if (!selection || selection.width < 2 || selection.height < 2) {
+      showToast("Record — drag an area, press F (Full), or W (Window)");
+    }
+  }
+
   function selectFullDisplayRect() {
     const bounds = viewportBounds();
     const full: NormalizedRect = { x: 0, y: 0, width: bounds.width, height: bounds.height };
@@ -563,7 +620,7 @@
     engine.setShowLoupe(false);
     selection = full;
     engine.setSelection(full);
-    showToast(`Selected full display (${Math.round(full.width)} × ${Math.round(full.height)})`);
+    showToast("Selected full display");
   }
 
   function handleKeyUp(event: KeyboardEvent) {
@@ -644,6 +701,12 @@
       return;
     }
 
+    if (!mod && key === "d" && activeRect) {
+      event.preventDefault();
+      void finalizeSelection(activeRect, { copy: false, save: true });
+      return;
+    }
+
     if (!mod && key === "e" && activeRect) {
       event.preventDefault();
       void finalizeSelection(activeRect, { openEditor: true });
@@ -662,6 +725,94 @@
       return;
     }
 
+    // First-letter shortcuts for all capture HUD tools (zero conflicts)
+    if (!mod && key === "a") {
+      event.preventDefault();
+      activateAreaMode();
+      return;
+    }
+
+    if (!mod && key === "f") {
+      event.preventDefault();
+      selectFullDisplayRect();
+      return;
+    }
+
+    if (!mod && key === "w") {
+      event.preventDefault();
+      activateWindowMode();
+      return;
+    }
+
+    if (!mod && key === "s") {
+      event.preventDefault();
+      activateScrollingMode();
+      return;
+    }
+
+    if (!mod && key === "r") {
+      event.preventDefault();
+      activateRecordMode();
+      return;
+    }
+
+    if (!mod && key === "l" && session?.last_selection) {
+      event.preventDefault();
+      restoreLastSelection();
+      return;
+    }
+
+    if (!mod && key === "z") {
+      event.preventDefault();
+      void triggerFreezeNow();
+      return;
+    }
+
+    // Quick icon-bar shortcuts while configuring Screen Recording
+    if (!mod && mode === "record") {
+      if (key === "g") {
+        event.preventDefault();
+        recordFormat = recordFormat === "mp4" ? "gif" : "mp4";
+        showToast(`Format: ${recordFormat.toUpperCase()}`);
+        return;
+      }
+      if (key === "m") {
+        event.preventDefault();
+        recordMic = !recordMic;
+        showToast(recordMic ? "Microphone on" : "Microphone off");
+        return;
+      }
+      if (key === "u") {
+        event.preventDefault();
+        recordSystemAudio = !recordSystemAudio;
+        showToast(recordSystemAudio ? "System audio on" : "System audio off");
+        return;
+      }
+      if (key === "k") {
+        event.preventDefault();
+        if (event.shiftKey) {
+          recordKeystrokeMode =
+            recordKeystrokeMode === "shortcuts_only" ? "all_keys" : "shortcuts_only";
+          recordShowKeys = true;
+          showToast(
+            recordKeystrokeMode === "shortcuts_only"
+              ? "Keys HUD: Modifiers & shortcuts only"
+              : "Keys HUD: All keys",
+          );
+        } else {
+          recordShowKeys = !recordShowKeys;
+          showToast(recordShowKeys ? "Keystrokes HUD on" : "Keystrokes HUD off");
+        }
+        return;
+      }
+      if (key === "b") {
+        event.preventDefault();
+        recordShowClicks = !recordShowClicks;
+        showToast(recordShowClicks ? "Click ripples on" : "Click ripples off");
+        return;
+      }
+    }
+
     if (event.key === " ") {
       event.preventDefault();
       mode = mode === "window" ? "area" : "window";
@@ -671,12 +822,6 @@
         engine.setHoveredWindow(null, null);
       }
       showToast(mode === "window" ? "Window mode — click window (Shift+Click to adjust)" : "Area mode");
-      return;
-    }
-
-    if (!mod && key === "r" && session?.last_selection) {
-      event.preventDefault();
-      restoreLastSelection();
       return;
     }
 
@@ -690,12 +835,6 @@
       } else {
         void enterColorPickerMode();
       }
-      return;
-    }
-
-    if (!mod && key === "f") {
-      event.preventDefault();
-      void triggerFreezeNow();
       return;
     }
 
@@ -1030,21 +1169,22 @@
       {:else if mode === "record"}
         <span class="flex items-center gap-1.5 font-medium text-rose-400">
           <span class="h-2 w-2 rounded-full bg-rose-500"></span>
-          Record Screen
+          Record
         </span>
-        <span>Drag area or click window</span>
-        <span class="flex items-center gap-1"><span class="kaptu-kbd">{modKeycap}A</span> Full</span>
+        <span>Drag area · <span class="kaptu-kbd">F</span> Full · <span class="kaptu-kbd">W</span> Window</span>
         <span class="flex items-center gap-1"><span class="kaptu-kbd">Esc</span> Cancel</span>
       {:else if mode === "scrolling"}
         <span class="font-medium text-[var(--kaptu-accent)]">Scrolling Capture</span>
-        <span>Drag scrollable area or click window</span>
+        <span>Drag scrollable area · <span class="kaptu-kbd">W</span> Window</span>
         <span class="flex items-center gap-1"><span class="kaptu-kbd">Esc</span> Cancel</span>
       {:else}
-        <span>Drag area or click window</span>
-        <span class="flex items-center gap-1"><span class="kaptu-kbd">Space</span> Mode</span>
-        <span class="flex items-center gap-1"><span class="kaptu-kbd">{modKeycap}A</span> Full</span>
+        <span>Drag area</span>
+        <span class="flex items-center gap-1"><span class="kaptu-kbd">F</span> Full</span>
+        <span class="flex items-center gap-1"><span class="kaptu-kbd">W</span> Window</span>
+        <span class="flex items-center gap-1"><span class="kaptu-kbd">S</span> Scroll</span>
+        <span class="flex items-center gap-1"><span class="kaptu-kbd">R</span> Record</span>
         <span class="flex items-center gap-1"><span class="kaptu-kbd">C</span> Color</span>
-        <span class="flex items-center gap-1"><span class="kaptu-kbd">Esc</span> Cancel</span>
+        <span class="flex items-center gap-1"><span class="kaptu-kbd">Esc</span></span>
       {/if}
     </div>
   {/if}
@@ -1081,9 +1221,6 @@
       <span class="truncate font-medium text-[var(--kaptu-text-primary)]">
         {hoveredWindow.app_id || "Window"}
       </span>
-      <span class="kaptu-mono-nums shrink-0 text-[11px] text-[var(--kaptu-text-secondary)]">
-        {Math.round(hoveredWindow.rect.width)} × {Math.round(hoveredWindow.rect.height)}
-      </span>
       {#if hoveredStack.length > 1}
         <span
           class="kaptu-mono-nums shrink-0 rounded bg-[var(--kaptu-accent-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--kaptu-accent)]"
@@ -1095,111 +1232,120 @@
     </div>
   {/if}
 
-  <!-- CleanShot X-style Centered Recording Setup Card (inside the selected recording region) -->
+  <!-- Compact Icon-First Centered Recording Quick Setup Pill (inside selected region) -->
   {#if mode === "record" && hasSelection && selection && !activeHandle}
-    {@const cx = Math.max(150, Math.min(viewportBounds().width - 150, selection.x + selection.width * 0.5))}
-    {@const cy = Math.max(115, Math.min(viewportBounds().height - 150, selection.y + selection.height * 0.5))}
+    {@const cx = Math.max(175, Math.min(viewportBounds().width - 175, selection.x + selection.width * 0.5))}
+    {@const cy = Math.max(64, Math.min(viewportBounds().height - 96, selection.y + selection.height * 0.5))}
     <div
       role="dialog"
-      aria-label="Recording options"
+      aria-label="Recording quick options"
       tabindex="-1"
       onpointerdown={(e) => e.stopPropagation()}
       onpointerenter={() => engine.setShowLoupe(false)}
       style="left: {Math.round(cx)}px; top: {Math.round(cy)}px;"
-      class="kaptu-hud fixed z-20 flex w-[276px] -translate-x-1/2 -translate-y-1/2 flex-col gap-3 rounded-[15px] p-3.5 shadow-2xl"
+      class="kaptu-hud fixed z-20 flex -translate-x-1/2 -translate-y-1/2 items-center gap-1 rounded-[14px] px-2 py-1.5 shadow-2xl"
     >
-      <!-- Header + MP4 / GIF Format Switch -->
-      <div class="flex items-center justify-between">
-        <div class="flex items-center gap-2">
-          <span class="h-2 w-2 rounded-full bg-rose-500 shadow-[0_0_8px_rgba(244,63,94,0.8)]"></span>
-          <span class="text-xs font-semibold text-[var(--kaptu-text-primary)]">Record Screen</span>
-        </div>
-        <div class="flex items-center gap-0.5 rounded-[7px] border border-white/10 bg-black/40 p-0.5">
-          <button
-            type="button"
-            onclick={() => (recordFormat = "mp4")}
-            class="kaptu-mono-nums rounded-[5px] px-2 py-0.5 text-[10.5px] font-semibold transition-colors {recordFormat === 'mp4'
-              ? 'bg-white/15 text-[var(--kaptu-text-primary)]'
-              : 'text-[var(--kaptu-text-muted)] hover:text-[var(--kaptu-text-secondary)]'}"
-          >
-            MP4
-          </button>
-          <button
-            type="button"
-            onclick={() => (recordFormat = "gif")}
-            class="kaptu-mono-nums rounded-[5px] px-2 py-0.5 text-[10.5px] font-semibold transition-colors {recordFormat === 'gif'
-              ? 'bg-white/15 text-[var(--kaptu-text-primary)]'
-              : 'text-[var(--kaptu-text-muted)] hover:text-[var(--kaptu-text-secondary)]'}"
-          >
-            GIF
-          </button>
-        </div>
-      </div>
+      <!-- Format Toggle (MP4 / GIF) -->
+      <button
+        type="button"
+        onclick={() => (recordFormat = recordFormat === "mp4" ? "gif" : "mp4")}
+        title="Switch format: MP4 / GIF (G)"
+        class="kaptu-mono-nums flex h-8 items-center gap-1 rounded-[8px] bg-white/[0.08] px-2 text-[11px] font-semibold text-[var(--kaptu-text-primary)] transition-colors hover:bg-white/[0.14]"
+      >
+        <span>{recordFormat.toUpperCase()}</span>
+      </button>
 
-      <!-- 2×2 Toggle Grid: Audio (Mic / System) & Input HUD (Keystrokes / Mouse Clicks) -->
-      <div class="grid grid-cols-2 gap-1.5">
-        <button
-          type="button"
-          onclick={() => (recordMic = !recordMic)}
-          class="flex items-center gap-2 rounded-[9px] border px-2.5 py-2 text-left text-[11px] font-medium transition-colors {recordMic
-            ? 'border-[var(--kaptu-border-accent)] bg-[var(--kaptu-accent-soft)] text-[var(--kaptu-accent)]'
-            : 'border-white/10 bg-white/[0.03] text-[var(--kaptu-text-secondary)] hover:bg-white/[0.07]'}"
-        >
-          {#if recordMic}
-            <Mic size={14} />
-          {:else}
-            <MicOff size={14} />
-          {/if}
-          <span>Microphone</span>
-        </button>
+      <span class="mx-0.5 h-5 w-px bg-white/[0.08]"></span>
 
-        <button
-          type="button"
-          onclick={() => (recordSystemAudio = !recordSystemAudio)}
-          class="flex items-center gap-2 rounded-[9px] border px-2.5 py-2 text-left text-[11px] font-medium transition-colors {recordSystemAudio
-            ? 'border-[var(--kaptu-border-accent)] bg-[var(--kaptu-accent-soft)] text-[var(--kaptu-accent)]'
-            : 'border-white/10 bg-white/[0.03] text-[var(--kaptu-text-secondary)] hover:bg-white/[0.07]'}"
-        >
-          {#if recordSystemAudio}
-            <Volume2 size={14} />
-          {:else}
-            <VolumeX size={14} />
-          {/if}
-          <span>System Audio</span>
-        </button>
+      <!-- Icon-First Toggles: Mic, System Audio, Keystrokes (+ Modifier/All quick pill), Mouse Clicks -->
+      <button
+        type="button"
+        onclick={() => (recordMic = !recordMic)}
+        title={recordMic ? "Microphone: On (M)" : "Microphone: Off (M)"}
+        aria-label="Toggle microphone"
+        class="relative flex h-8 w-8 items-center justify-center rounded-[8px] transition-colors {recordMic
+          ? 'bg-[var(--kaptu-accent-soft)] text-[var(--kaptu-accent)]'
+          : 'text-[var(--kaptu-text-muted)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]'}"
+      >
+        {#if recordMic}
+          <Mic size={15} />
+        {:else}
+          <MicOff size={15} />
+        {/if}
+        <span class="kaptu-mono-nums pointer-events-none absolute top-0.5 right-1 text-[8px] leading-none opacity-45">M</span>
+      </button>
 
+      <button
+        type="button"
+        onclick={() => (recordSystemAudio = !recordSystemAudio)}
+        title={recordSystemAudio ? "System Audio: On (U)" : "System Audio: Off (U)"}
+        aria-label="Toggle system audio"
+        class="relative flex h-8 w-8 items-center justify-center rounded-[8px] transition-colors {recordSystemAudio
+          ? 'bg-[var(--kaptu-accent-soft)] text-[var(--kaptu-accent)]'
+          : 'text-[var(--kaptu-text-muted)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]'}"
+      >
+        {#if recordSystemAudio}
+          <Volume2 size={15} />
+        {:else}
+          <VolumeX size={15} />
+        {/if}
+        <span class="kaptu-mono-nums pointer-events-none absolute top-0.5 right-1 text-[8px] leading-none opacity-45">U</span>
+      </button>
+
+      <div class="flex items-center rounded-[8px] {recordShowKeys ? 'bg-[var(--kaptu-accent-soft)]' : ''}">
         <button
           type="button"
           onclick={() => (recordShowKeys = !recordShowKeys)}
-          class="flex items-center gap-2 rounded-[9px] border px-2.5 py-2 text-left text-[11px] font-medium transition-colors {recordShowKeys
-            ? 'border-[var(--kaptu-border-accent)] bg-[var(--kaptu-accent-soft)] text-[var(--kaptu-accent)]'
-            : 'border-white/10 bg-white/[0.03] text-[var(--kaptu-text-secondary)] hover:bg-white/[0.07]'}"
+          title={recordShowKeys ? "Keystrokes HUD: On (K)" : "Keystrokes HUD: Off (K)"}
+          aria-label="Toggle keystrokes HUD"
+          class="relative flex h-8 w-8 items-center justify-center rounded-[8px] transition-colors {recordShowKeys
+            ? 'text-[var(--kaptu-accent)]'
+            : 'text-[var(--kaptu-text-muted)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]'}"
         >
-          <Keyboard size={14} />
-          <span>Keystrokes</span>
+          <Keyboard size={15} />
+          <span class="kaptu-mono-nums pointer-events-none absolute top-0.5 right-1 text-[8px] leading-none opacity-45">K</span>
         </button>
-
-        <button
-          type="button"
-          onclick={() => (recordShowClicks = !recordShowClicks)}
-          class="flex items-center gap-2 rounded-[9px] border px-2.5 py-2 text-left text-[11px] font-medium transition-colors {recordShowClicks
-            ? 'border-[var(--kaptu-border-accent)] bg-[var(--kaptu-accent-soft)] text-[var(--kaptu-accent)]'
-            : 'border-white/10 bg-white/[0.03] text-[var(--kaptu-text-secondary)] hover:bg-white/[0.07]'}"
-        >
-          <MousePointerClick size={14} />
-          <span>Mouse Clicks</span>
-        </button>
+        {#if recordShowKeys}
+          <button
+            type="button"
+            onclick={() =>
+              (recordKeystrokeMode =
+                recordKeystrokeMode === "shortcuts_only" ? "all_keys" : "shortcuts_only")}
+            title={recordKeystrokeMode === "shortcuts_only"
+              ? "Showing modifier shortcuts only — click for All Keys (Shift+K)"
+              : "Showing all keys — click for Modifiers Only (Shift+K)"}
+            class="kaptu-mono-nums mr-1 rounded-[5px] bg-black/35 px-1.5 py-0.5 text-[10px] font-semibold text-[var(--kaptu-accent)] transition-colors hover:bg-black/55"
+          >
+            {recordKeystrokeMode === "shortcuts_only" ? (modifierStyle === "meta" ? "⌘" : "⌃") : "Aa"}
+          </button>
+        {/if}
       </div>
 
-      <!-- Primary Start Recording Action -->
+      <button
+        type="button"
+        onclick={() => (recordShowClicks = !recordShowClicks)}
+        title={recordShowClicks ? "Mouse Clicks: On (B)" : "Mouse Clicks: Off (B)"}
+        aria-label="Toggle mouse clicks HUD"
+        class="relative flex h-8 w-8 items-center justify-center rounded-[8px] transition-colors {recordShowClicks
+          ? 'bg-[var(--kaptu-accent-soft)] text-[var(--kaptu-accent)]'
+          : 'text-[var(--kaptu-text-muted)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]'}"
+      >
+        <MousePointerClick size={15} />
+        <span class="kaptu-mono-nums pointer-events-none absolute top-0.5 right-1 text-[8px] leading-none opacity-45">B</span>
+      </button>
+
+      <span class="mx-0.5 h-5 w-px bg-white/[0.08]"></span>
+
+      <!-- Primary Start Recording Button -->
       <button
         type="button"
         disabled={busy}
         onclick={() => selection && beginRecordingOnSelection(selection)}
-        class="flex h-9 w-full items-center justify-center gap-2 rounded-[9px] bg-rose-500 text-xs font-semibold text-white shadow-[0_6px_18px_rgba(244,63,94,0.35)] transition-all hover:bg-rose-400 active:scale-[0.98] disabled:opacity-50"
+        title="Start recording (Enter)"
+        class="flex h-8 items-center gap-1.5 rounded-[8px] bg-rose-500 px-3 text-xs font-semibold text-white shadow-[0_4px_14px_rgba(244,63,94,0.35)] transition-all hover:bg-rose-400 active:scale-[0.97] disabled:opacity-50"
       >
-        <span class="h-2.5 w-2.5 rounded-full bg-white"></span>
-        <span>Record {recordFormat.toUpperCase()}</span>
+        <span class="h-2 w-2 rounded-full bg-white"></span>
+        <span>Rec</span>
       </button>
     </div>
   {/if}
@@ -1215,106 +1361,69 @@
     style={hudStyle}
     class="fixed flex items-stretch gap-2 transition-opacity duration-100 {activeHandle ? 'invisible pointer-events-none opacity-0' : 'opacity-100'}"
   >
-    <!-- Left Island: Vertical Icon + Label Mode Strip -->
+    <!-- Left Island: Vertical Icon + Label Mode Strip with First-Letter Key Hints -->
     <div class="kaptu-hud flex items-center gap-0.5 rounded-[13px] px-1.5 py-1">
       <button
         type="button"
-        onclick={() => {
-          mode = "area";
-          hoveredWindow = null;
-          engine.setHoveredWindow(null, null);
-          engine.setShowLoupe(false);
-        }}
-        class="flex min-w-[46px] flex-col items-center justify-center gap-0.5 rounded-[9px] px-2 py-1.5 transition-colors {mode === 'area' || mode === 'all_in_one'
+        onclick={activateAreaMode}
+        title="Area capture (A)"
+        class="group relative flex min-w-[46px] flex-col items-center justify-center gap-0.5 rounded-[9px] px-2 py-1.5 transition-colors {mode === 'area' || mode === 'all_in_one'
           ? 'bg-white/[0.11] text-[var(--kaptu-text-primary)]'
           : 'text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]'}"
       >
+        <span class="kaptu-mono-nums pointer-events-none absolute top-0.5 right-1 text-[8.5px] leading-none opacity-40 transition-opacity group-hover:opacity-90">A</span>
         <Scan size={15} />
         <span class="text-[10px] leading-none font-medium">Area</span>
       </button>
 
       <button
         type="button"
-        onclick={() => {
-          selectFullDisplayRect();
-        }}
-        class="flex min-w-[54px] flex-col items-center justify-center gap-0.5 rounded-[9px] px-2 py-1.5 transition-colors {mode === 'fullscreen'
+        onclick={selectFullDisplayRect}
+        title={`Fullscreen capture (F / ${modKeycap}A)`}
+        class="group relative flex min-w-[54px] flex-col items-center justify-center gap-0.5 rounded-[9px] px-2 py-1.5 transition-colors {mode === 'fullscreen'
           ? 'bg-white/[0.11] text-[var(--kaptu-text-primary)]'
           : 'text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]'}"
       >
+        <span class="kaptu-mono-nums pointer-events-none absolute top-0.5 right-1 text-[8.5px] leading-none opacity-40 transition-opacity group-hover:opacity-90">F</span>
         <Monitor size={15} />
         <span class="text-[10px] leading-none font-medium">Fullscreen</span>
       </button>
 
       <button
         type="button"
-        onclick={() => {
-          // Keep `record` / `scrolling` mode active so users can pick Record first then pick a Window!
-          if (mode !== "record" && mode !== "scrolling") {
-            mode = "window";
-          }
-          selection = null;
-          engine.setSelection(null);
-          engine.setShowLoupe(false);
-          if (mode === "record") {
-            showToast("Click any window to select it for recording");
-          } else if (mode === "scrolling") {
-            showToast("Click any window to select it for scrolling capture");
-          }
-        }}
-        class="flex min-w-[48px] flex-col items-center justify-center gap-0.5 rounded-[9px] px-2 py-1.5 transition-colors {mode === 'window'
+        onclick={activateWindowMode}
+        title="Window capture (W / Space)"
+        class="group relative flex min-w-[48px] flex-col items-center justify-center gap-0.5 rounded-[9px] px-2 py-1.5 transition-colors {mode === 'window'
           ? 'bg-white/[0.11] text-[var(--kaptu-text-primary)]'
           : 'text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]'}"
       >
+        <span class="kaptu-mono-nums pointer-events-none absolute top-0.5 right-1 text-[8.5px] leading-none opacity-40 transition-opacity group-hover:opacity-90">W</span>
         <AppWindow size={15} />
         <span class="text-[10px] leading-none font-medium">Window</span>
       </button>
 
       <button
         type="button"
-        onclick={() => {
-          if (selection && selection.width >= 16 && selection.height >= 32) {
-            void beginScrollingOnSelection(selection);
-          } else {
-            mode = "scrolling";
-            hoveredWindow = null;
-            engine.setHoveredWindow(null, null);
-            engine.setShowLoupe(false);
-            showToast("Scrolling Capture — drag scrollable area, then click ✓ or Enter");
-          }
-        }}
-        title="Scrolling Capture — stitch long webpages & documents"
-        class="flex min-w-[50px] flex-col items-center justify-center gap-0.5 rounded-[9px] px-2 py-1.5 transition-colors {mode === 'scrolling'
+        onclick={activateScrollingMode}
+        title="Scrolling Capture (S)"
+        class="group relative flex min-w-[50px] flex-col items-center justify-center gap-0.5 rounded-[9px] px-2 py-1.5 transition-colors {mode === 'scrolling'
           ? 'bg-[var(--kaptu-accent-soft)] text-[var(--kaptu-accent)]'
           : 'text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]'}"
       >
+        <span class="kaptu-mono-nums pointer-events-none absolute top-0.5 right-1 text-[8.5px] leading-none opacity-40 transition-opacity group-hover:opacity-90">S</span>
         <ArrowDownToLine size={15} />
         <span class="text-[10px] leading-none font-medium">Scrolling</span>
       </button>
 
       <button
         type="button"
-        onclick={() => {
-          // Preserve an already-selected region or currently hovered window so the user
-          // never has to re-select the target window after clicking Record.
-          if (!hasSelection && hoveredWindow) {
-            const local = toLocalRect(hoveredWindow.rect);
-            selection = local;
-            engine.setSelection(local);
-          }
-          mode = "record";
-          hoveredWindow = null;
-          engine.setHoveredWindow(null, null);
-          engine.setShowLoupe(false);
-          if (!selection || selection.width < 2 || selection.height < 2) {
-            showToast("Record — click a window, press Fullscreen, or drag an area");
-          }
-        }}
-        title="Screen Recording (MP4 / GIF + Keystrokes & Clicks)"
-        class="flex min-w-[46px] flex-col items-center justify-center gap-0.5 rounded-[9px] px-2 py-1.5 transition-colors {mode === 'record'
+        onclick={activateRecordMode}
+        title="Screen Recording (R)"
+        class="group relative flex min-w-[46px] flex-col items-center justify-center gap-0.5 rounded-[9px] px-2 py-1.5 transition-colors {mode === 'record'
           ? 'bg-rose-500/20 text-rose-400'
           : 'text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]'}"
       >
+        <span class="kaptu-mono-nums pointer-events-none absolute top-0.5 right-1 text-[8.5px] leading-none opacity-40 transition-opacity group-hover:opacity-90">R</span>
         <Video size={15} />
         <span class="text-[10px] leading-none font-medium">Record</span>
       </button>
@@ -1322,11 +1431,12 @@
       <button
         type="button"
         onclick={cycleDelayTimer}
-        title="Cycle self-timer (0s / 3s / 5s)"
-        class="flex min-w-[46px] flex-col items-center justify-center gap-0.5 rounded-[9px] px-2 py-1.5 transition-colors {delaySecs > 0
+        title="Cycle self-timer 0s/3s/5s (T)"
+        class="group relative flex min-w-[46px] flex-col items-center justify-center gap-0.5 rounded-[9px] px-2 py-1.5 transition-colors {delaySecs > 0
           ? 'bg-[var(--kaptu-accent-soft)] text-[var(--kaptu-accent)]'
           : 'text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]'}"
       >
+        <span class="kaptu-mono-nums pointer-events-none absolute top-0.5 right-1 text-[8.5px] leading-none opacity-40 transition-opacity group-hover:opacity-90">T</span>
         <Timer size={15} />
         <span class="kaptu-mono-nums text-[10px] leading-none font-medium">
           {delaySecs > 0 ? `${delaySecs}s` : "Timer"}
@@ -1338,10 +1448,11 @@
           type="button"
           onclick={() => void enterColorPickerMode()}
           title="Screen Color Picker (C)"
-          class="flex min-w-[44px] flex-col items-center justify-center gap-0.5 rounded-[9px] px-2 py-1.5 transition-colors {mode === 'color'
+          class="group relative flex min-w-[44px] flex-col items-center justify-center gap-0.5 rounded-[9px] px-2 py-1.5 transition-colors {mode === 'color'
             ? 'bg-[var(--kaptu-accent-soft)] text-[var(--kaptu-accent)]'
             : 'text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]'}"
         >
+          <span class="kaptu-mono-nums pointer-events-none absolute top-0.5 right-1 text-[8.5px] leading-none opacity-40 transition-opacity group-hover:opacity-90">C</span>
           <Pipette size={15} />
           <span class="text-[10px] leading-none font-medium">Color</span>
         </button>
@@ -1350,11 +1461,12 @@
           type="button"
           disabled={Boolean(session?.frozen) || busy}
           onclick={() => void triggerFreezeNow()}
-          title="Freeze screen frame (F)"
-          class="flex min-w-[44px] flex-col items-center justify-center gap-0.5 rounded-[9px] px-2 py-1.5 transition-colors {session?.frozen
+          title="Freeze screen frame (Z)"
+          class="group relative flex min-w-[44px] flex-col items-center justify-center gap-0.5 rounded-[9px] px-2 py-1.5 transition-colors {session?.frozen
             ? 'bg-[var(--kaptu-accent-soft)] text-[var(--kaptu-accent)]'
             : 'text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]'}"
         >
+          <span class="kaptu-mono-nums pointer-events-none absolute top-0.5 right-1 text-[8.5px] leading-none opacity-40 transition-opacity group-hover:opacity-90">Z</span>
           <Snowflake size={15} />
           <span class="text-[10px] leading-none font-medium">Freeze</span>
         </button>
@@ -1364,9 +1476,10 @@
         <button
           type="button"
           onclick={restoreLastSelection}
-          title="Repeat last area (R)"
-          class="flex min-w-[44px] flex-col items-center justify-center gap-0.5 rounded-[9px] px-2 py-1.5 text-[var(--kaptu-text-secondary)] transition-colors hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]"
+          title="Repeat last area (L)"
+          class="group relative flex min-w-[44px] flex-col items-center justify-center gap-0.5 rounded-[9px] px-2 py-1.5 text-[var(--kaptu-text-secondary)] transition-colors hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]"
         >
+          <span class="kaptu-mono-nums pointer-events-none absolute top-0.5 right-1 text-[8.5px] leading-none opacity-40 transition-opacity group-hover:opacity-90">L</span>
           <RotateCcw size={15} />
           <span class="text-[10px] leading-none font-medium">Last</span>
         </button>
@@ -1448,11 +1561,12 @@
             type="button"
             disabled={busy}
             onclick={() => selection && finalizeSelection(selection, { copy: false, save: true })}
-            title={`Save PNG (${modKeycap}S)`}
+            title={`Save PNG (D / ${modKeycap}S)`}
             aria-label="Save PNG"
-            class="flex h-7 w-7 items-center justify-center rounded-[7px] text-[var(--kaptu-text-secondary)] transition-colors hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]"
+            class="group relative flex h-7 w-7 items-center justify-center rounded-[7px] text-[var(--kaptu-text-secondary)] transition-colors hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]"
           >
             <Download size={14} />
+            <span class="kaptu-mono-nums pointer-events-none absolute top-0.5 right-0.5 text-[7.5px] leading-none opacity-40 transition-opacity group-hover:opacity-90">D</span>
           </button>
 
           <button
@@ -1461,9 +1575,10 @@
             onclick={() => selection && finalizeSelection(selection, { openEditor: true })}
             title="Annotate & Beautify (E)"
             aria-label="Annotate"
-            class="flex h-7 w-7 items-center justify-center rounded-[7px] text-[var(--kaptu-text-secondary)] transition-colors hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]"
+            class="group relative flex h-7 w-7 items-center justify-center rounded-[7px] text-[var(--kaptu-text-secondary)] transition-colors hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]"
           >
             <Pencil size={14} />
+            <span class="kaptu-mono-nums pointer-events-none absolute top-0.5 right-0.5 text-[7.5px] leading-none opacity-40 transition-opacity group-hover:opacity-90">E</span>
           </button>
 
           <button
@@ -1472,9 +1587,10 @@
             onclick={() => selection && finalizeSelection(selection, { openPin: true })}
             title="Pin to screen (P)"
             aria-label="Pin"
-            class="flex h-7 w-7 items-center justify-center rounded-[7px] text-[var(--kaptu-text-secondary)] transition-colors hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]"
+            class="group relative flex h-7 w-7 items-center justify-center rounded-[7px] text-[var(--kaptu-text-secondary)] transition-colors hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]"
           >
             <Pin size={14} />
+            <span class="kaptu-mono-nums pointer-events-none absolute top-0.5 right-0.5 text-[7.5px] leading-none opacity-40 transition-opacity group-hover:opacity-90">P</span>
           </button>
 
           <button
@@ -1483,9 +1599,10 @@
             onclick={() => selection && extractTextFromSelection(selection)}
             title="Extract Text / OCR (O)"
             aria-label="Extract text (OCR)"
-            class="flex h-7 w-7 items-center justify-center rounded-[7px] text-[var(--kaptu-text-secondary)] transition-colors hover:bg-[var(--kaptu-accent-soft)] hover:text-[var(--kaptu-accent)] active:scale-95"
+            class="group relative flex h-7 w-7 items-center justify-center rounded-[7px] text-[var(--kaptu-text-secondary)] transition-colors hover:bg-[var(--kaptu-accent-soft)] hover:text-[var(--kaptu-accent)] active:scale-95"
           >
             <ScanText size={14} />
+            <span class="kaptu-mono-nums pointer-events-none absolute top-0.5 right-0.5 text-[7.5px] leading-none opacity-40 transition-opacity group-hover:opacity-90">O</span>
           </button>
         {/if}
       {:else if delaySecs > 0}

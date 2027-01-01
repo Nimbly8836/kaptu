@@ -7,9 +7,11 @@
     Check,
     Copy,
     Download,
+    ExternalLink,
     Grid3x3,
     Pencil,
     Pin,
+    Play,
     ScanText,
     Timer,
     Trash2,
@@ -27,6 +29,7 @@
     quickAccessDismiss,
     quickAccessList,
     quickAccessOpenEditor,
+    quickAccessOpenMedia,
     quickAccessOpenPin,
     quickAccessPrepareDrag,
     quickAccessSave,
@@ -131,16 +134,39 @@
     return encodeURI(prefixed);
   }
 
+  function isRecordingItem(item: QuickAccessItem | null): boolean {
+    return item?.media_type === "video" || item?.media_type === "gif";
+  }
+
+  function formatDuration(ms?: number | null): string {
+    const totalSec = Math.max(0, Math.round((ms ?? 0) / 1000));
+    const m = Math.floor(totalSec / 60);
+    const s = totalSec % 60;
+    return `${m}:${String(s).padStart(2, "0")}`;
+  }
+
   function handleDragStart(event: DragEvent) {
     if (!currentItem || !event.dataTransfer) return;
     draggingOut = true;
-    const path = dragFilePath || currentItem.saved_path || "";
+    const path = dragFilePath || currentItem.media_path || currentItem.saved_path || "";
     event.dataTransfer.effectAllowed = "copy";
     if (path) {
       const uri = toFileUri(path);
-      const filename = path.split(/[\\/]/).pop() || "Kaptu.png";
+      const fallbackName =
+        currentItem.media_type === "video"
+          ? "Kaptu.mp4"
+          : currentItem.media_type === "gif"
+            ? "Kaptu.gif"
+            : "Kaptu.png";
+      const mime =
+        currentItem.media_type === "video"
+          ? "video/mp4"
+          : currentItem.media_type === "gif"
+            ? "image/gif"
+            : "image/png";
+      const filename = path.split(/[\\/]/).pop() || fallbackName;
       event.dataTransfer.setData("text/uri-list", `${uri}\r\n`);
-      event.dataTransfer.setData("DownloadURL", `image/png:${filename}:${uri}`);
+      event.dataTransfer.setData("DownloadURL", `${mime}:${filename}:${uri}`);
       event.dataTransfer.setData("text/plain", path);
     } else {
       event.dataTransfer.setData("text/uri-list", frameUrl(currentItem.frame_key));
@@ -283,6 +309,10 @@
 
   async function handlePin(id: string) {
     await quickAccessOpenPin(id);
+  }
+
+  async function handleOpenMedia(id: string) {
+    await quickAccessOpenMedia(id);
   }
 
   async function handleDismiss(id: string) {
@@ -484,17 +514,30 @@
           }}
           in:photoSlide={{ dir: switchDirection, outgoing: false, duration: 195 }}
           out:photoSlide={{ dir: switchDirection, outgoing: true, duration: 150 }}
-          title="Drag out as PNG file · Click to open 3×3 Gallery · Scroll to switch"
-          aria-label="Drag PNG out or click to open 3×3 Capture Gallery"
+          title={isRecordingItem(currentItem)
+            ? "Drag recording file out · Click to open 3×3 Gallery · Scroll to switch"
+            : "Drag out as PNG file · Click to open 3×3 Gallery · Scroll to switch"}
+          aria-label="Drag file out or click to open 3×3 Capture Gallery"
           class="absolute inset-0 flex h-full w-full cursor-grab items-center justify-center p-1 active:cursor-grabbing"
         >
           <img
             src={thumbUrl(currentItem.frame_key)}
-            alt="Captured screenshot"
+            alt={isRecordingItem(currentItem) ? "Recorded video thumbnail" : "Captured screenshot"}
             draggable="false"
             decoding="async"
             class="pointer-events-none max-h-full max-w-full rounded-[7px] object-contain transition-transform duration-200 {hovered ? 'scale-[1.015]' : ''}"
           />
+          {#if isRecordingItem(currentItem)}
+            <div class="pointer-events-none absolute inset-0 flex items-center justify-center">
+              <span class="flex h-8 w-8 items-center justify-center rounded-full border border-white/25 bg-black/55 text-white shadow-md">
+                <Play size={13} class="translate-x-[1px] fill-current" />
+              </span>
+            </div>
+            <span class="kaptu-mono-nums pointer-events-none absolute bottom-1.5 left-1.5 flex items-center gap-1 rounded bg-black/70 px-1.5 py-0.5 text-[9px] leading-none font-semibold text-white/90 transition-opacity duration-150 {hovered ? 'opacity-0' : 'opacity-100'}">
+              <span>{currentItem.media_type === "gif" ? "GIF" : "MP4"}</span>
+              <span>{formatDuration(currentItem.duration_ms)}</span>
+            </span>
+          {/if}
         </div>
       {/key}
 
@@ -530,13 +573,24 @@
           <div
             class="{hovered ? 'pointer-events-auto' : 'pointer-events-none'} flex items-center gap-0.5 rounded-[8px] border border-white/15 bg-[rgba(14,16,22,0.86)] p-0.5 shadow-lg"
           >
-            {#if !autoCopy}
+            {#if isRecordingItem(currentItem)}
+              <button
+                type="button"
+                onpointerdown={(e) => onPrimaryDown(e, () => void handleOpenMedia(currentItem.id))}
+                onclick={(e) => onKeyboardClick(e, () => void handleOpenMedia(currentItem.id))}
+                title="Open in System Player"
+                aria-label="Open recording in system player"
+                class="flex h-6 w-6 items-center justify-center rounded-[6px] text-[var(--kaptu-text-primary)] transition-all hover:bg-white/12 active:scale-95"
+              >
+                <ExternalLink size={13} />
+              </button>
+
               <button
                 type="button"
                 onpointerdown={(e) => onPrimaryDown(e, () => void handleCopy(currentItem.id))}
                 onclick={(e) => onKeyboardClick(e, () => void handleCopy(currentItem.id))}
-                title="Copy PNG"
-                aria-label="Copy PNG"
+                title="Copy file path"
+                aria-label="Copy file path"
                 class="flex h-6 w-6 items-center justify-center rounded-[6px] transition-all hover:bg-white/12 active:scale-95 {copiedId === currentItem.id
                   ? 'text-[var(--kaptu-success)]'
                   : 'text-[var(--kaptu-text-primary)]'}"
@@ -547,48 +601,67 @@
                   <Copy size={13} />
                 {/if}
               </button>
-            {/if}
+            {:else}
+              {#if !autoCopy}
+                <button
+                  type="button"
+                  onpointerdown={(e) => onPrimaryDown(e, () => void handleCopy(currentItem.id))}
+                  onclick={(e) => onKeyboardClick(e, () => void handleCopy(currentItem.id))}
+                  title="Copy PNG"
+                  aria-label="Copy PNG"
+                  class="flex h-6 w-6 items-center justify-center rounded-[6px] transition-all hover:bg-white/12 active:scale-95 {copiedId === currentItem.id
+                    ? 'text-[var(--kaptu-success)]'
+                    : 'text-[var(--kaptu-text-primary)]'}"
+                >
+                  {#if copiedId === currentItem.id}
+                    <Check size={13} />
+                  {:else}
+                    <Copy size={13} />
+                  {/if}
+                </button>
+              {/if}
 
-            {#if !autoSave}
+              {#if !autoSave}
+                <button
+                  type="button"
+                  onpointerdown={(e) => onPrimaryDown(e, () => void handleSave(currentItem.id))}
+                  onclick={(e) => onKeyboardClick(e, () => void handleSave(currentItem.id))}
+                  title="Save PNG"
+                  aria-label="Save PNG"
+                  class="flex h-6 w-6 items-center justify-center rounded-[6px] transition-all hover:bg-white/12 active:scale-95 {savedId === currentItem.id
+                    ? 'text-[var(--kaptu-success)]'
+                    : 'text-[var(--kaptu-text-primary)]'}"
+                >
+                  {#if savedId === currentItem.id}
+                    <Check size={13} />
+                  {:else}
+                    <Download size={13} />
+                  {/if}
+                </button>
+              {/if}
+
               <button
                 type="button"
-                onpointerdown={(e) => onPrimaryDown(e, () => void handleSave(currentItem.id))}
-                onclick={(e) => onKeyboardClick(e, () => void handleSave(currentItem.id))}
-                title="Save PNG"
-                aria-label="Save PNG"
-                class="flex h-6 w-6 items-center justify-center rounded-[6px] transition-all hover:bg-white/12 active:scale-95 {savedId === currentItem.id
-                  ? 'text-[var(--kaptu-success)]'
-                  : 'text-[var(--kaptu-text-primary)]'}"
+                onpointerdown={(e) => onPrimaryDown(e, () => void handleAnnotate(currentItem.id))}
+                onclick={(e) => onKeyboardClick(e, () => void handleAnnotate(currentItem.id))}
+                title="Annotate & Beautify"
+                aria-label="Annotate and Beautify"
+                class="flex h-6 w-6 items-center justify-center rounded-[6px] text-[var(--kaptu-text-primary)] transition-all hover:bg-white/12 active:scale-95"
               >
-                {#if savedId === currentItem.id}
-                  <Check size={13} />
-                {:else}
-                  <Download size={13} />
-                {/if}
+                <Pencil size={13} />
+              </button>
+
+              <button
+                type="button"
+                onpointerdown={(e) => onPrimaryDown(e, () => void handlePin(currentItem.id))}
+                onclick={(e) => onKeyboardClick(e, () => void handlePin(currentItem.id))}
+                title="Pin to Screen"
+                aria-label="Pin to Screen"
+                class="flex h-6 w-6 items-center justify-center rounded-[6px] text-[var(--kaptu-text-primary)] transition-all hover:bg-white/12 active:scale-95"
+              >
+                <Pin size={13} />
               </button>
             {/if}
-
-            <button
-              type="button"
-              onpointerdown={(e) => onPrimaryDown(e, () => void handleAnnotate(currentItem.id))}
-              onclick={(e) => onKeyboardClick(e, () => void handleAnnotate(currentItem.id))}
-              title="Annotate & Beautify"
-              aria-label="Annotate and Beautify"
-              class="flex h-6 w-6 items-center justify-center rounded-[6px] text-[var(--kaptu-text-primary)] transition-all hover:bg-white/12 active:scale-95"
-            >
-              <Pencil size={13} />
-            </button>
-
-            <button
-              type="button"
-              onpointerdown={(e) => onPrimaryDown(e, () => void handlePin(currentItem.id))}
-              onclick={(e) => onKeyboardClick(e, () => void handlePin(currentItem.id))}
-              title="Pin to Screen"
-              aria-label="Pin to Screen"
-              class="flex h-6 w-6 items-center justify-center rounded-[6px] text-[var(--kaptu-text-primary)] transition-all hover:bg-white/12 active:scale-95"
-            >
-              <Pin size={13} />
-            </button>
 
             <button
               type="button"

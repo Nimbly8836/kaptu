@@ -46,7 +46,7 @@ const FALLBACK_CONFIG: KaptuConfig = {
     quick_access_always_on_top: true,
     quick_access_auto_dismiss_secs: 0,
     capture_delay_secs: 0,
-    recording_keystroke_mode: "all_keys",
+    recording_keystroke_mode: "shortcuts_only",
     recording_cursor_halo: false,
     overlay_idle_reap_secs: 300,
   },
@@ -367,6 +367,16 @@ export async function quickAccessOpenPin(id: string): Promise<void> {
   await invoke("quick_access_open_pin", { id });
 }
 
+export async function quickAccessOpenMedia(id: string): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("quick_access_open_media", { id });
+}
+
+export async function quickAccessPreviewPlacement(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("quick_access_preview_placement");
+}
+
 export async function openGallery(): Promise<HistoryRecord[]> {
   if (!isTauriRuntime()) return [];
   return invoke<HistoryRecord[]>("open_gallery");
@@ -529,11 +539,13 @@ export async function getInputHudConfig(): Promise<InputHudConfig | null> {
 export async function toggleRecordingHud(options: {
   showKeystrokes?: boolean;
   showMouseClicks?: boolean;
+  keystrokeMode?: KeystrokeDisplayMode;
 }): Promise<void> {
   if (!isTauriRuntime()) return;
   await invoke("toggle_recording_hud", {
     showKeystrokes: options.showKeystrokes ?? null,
     showMouseClicks: options.showMouseClicks ?? null,
+    keystrokeMode: options.keystrokeMode ?? null,
   });
 }
 

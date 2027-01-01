@@ -260,6 +260,7 @@ pub fn ensure_overlay_window(
     let (tx, rx) = std::sync::mpsc::sync_channel::<()>(1);
     let app_handle = app.clone();
     app.run_on_main_thread(move || {
+        crate::platform::configure_low_memory_webview_cache();
         if let Some(window) = app_handle.get_webview_window("overlay") {
             let state = app_handle.state::<AppState>();
             let handle = overlay_handle_for_window(&window);
@@ -808,7 +809,7 @@ fn capture_region_now(
     }
 
     if config.history.enabled {
-        if let Err(err) = state.history.push_png(
+        match state.history.push_png(
             phys_rect.width,
             phys_rect.height,
             CaptureMode::Area,
@@ -817,9 +818,19 @@ fn capture_region_now(
             saved_path.clone(),
             config.history.max_entries,
         ) {
-            warn!(error = %err, "failed to persist delayed capture into history");
-        } else {
-            gallery::emit_gallery_update(app);
+            Ok(rec) => {
+                let hist = state.history.clone();
+                let rec_id = rec.id;
+                let (pw, ph) = (phys_rect.width, phys_rect.height);
+                std::thread::spawn(move || {
+                    hist.write_thumbnail_from_rgba(rec_id, pw, ph, cropped_rgba);
+                    crate::platform::trim_process_memory();
+                });
+                gallery::emit_gallery_update(app);
+            }
+            Err(err) => {
+                warn!(error = %err, "failed to persist delayed capture into history");
+            }
         }
     }
 
@@ -982,6 +993,13 @@ pub fn confirm_capture(
         ) {
             Ok(rec) => {
                 history_id = Some(rec.id);
+                let hist = state.history.clone();
+                let rec_id = rec.id;
+                let (pw, ph) = (phys_rect.width, phys_rect.height);
+                std::thread::spawn(move || {
+                    hist.write_thumbnail_from_rgba(rec_id, pw, ph, cropped_rgba);
+                    crate::platform::trim_process_memory();
+                });
                 gallery::emit_gallery_update(app);
             }
             Err(err) => {

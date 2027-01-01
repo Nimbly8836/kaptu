@@ -343,6 +343,22 @@ pub async fn quick_access_open_pin(app: AppHandle, id: Uuid) -> Result<(), Strin
 }
 
 #[tauri::command]
+pub async fn quick_access_open_media(app: AppHandle, id: Uuid) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || quick_access::open_media_for_item(&app, id))
+        .await
+        .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+pub async fn quick_access_preview_placement(app: AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        quick_access::preview_placement(&app);
+    })
+    .await
+    .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
 pub async fn open_gallery(app: AppHandle) -> Result<Vec<HistoryRecord>, String> {
     tauri::async_runtime::spawn_blocking(move || gallery::open_gallery(&app))
         .await
@@ -534,6 +550,7 @@ pub fn toggle_recording_hud(
     app: AppHandle,
     show_keystrokes: Option<bool>,
     show_mouse_clicks: Option<bool>,
+    keystroke_mode: Option<kaptu_core::KeystrokeDisplayMode>,
 ) {
-    record_flow::toggle_recording_hud(&app, show_keystrokes, show_mouse_clicks);
+    record_flow::toggle_recording_hud(&app, show_keystrokes, show_mouse_clicks, keystroke_mode);
 }

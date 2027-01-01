@@ -90,6 +90,7 @@ pub fn open_gallery(app: &AppHandle) -> Result<Vec<HistoryRecord>, String> {
     let app_handle = app.clone();
     let records_for_event = records.clone();
     app.run_on_main_thread(move || {
+        crate::platform::configure_low_memory_webview_cache();
         let Some(window) = app_handle.get_webview_window("gallery") else {
             return;
         };

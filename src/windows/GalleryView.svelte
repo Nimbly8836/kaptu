@@ -578,10 +578,10 @@
             <button
               type="button"
               onclick={() => openPreview(null)}
-              class="flex items-center gap-1.5 rounded-[var(--kaptu-radius-sm)] px-2.5 py-1 text-xs text-[var(--kaptu-text-secondary)] transition-colors hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]"
+              class="flex items-center gap-1.5 rounded-[var(--kaptu-radius-sm)] px-2 py-1 text-xs text-[var(--kaptu-text-secondary)] transition-colors hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]"
             >
               <ChevronLeft size={14} />
-              <span>Back to 3×3 Grid</span>
+              <span>Back</span>
               <span class="kaptu-kbd">V</span>
             </button>
 
@@ -650,9 +650,7 @@
               </div>
             {/if}
 
-            <div class="kaptu-mono-nums flex items-center gap-2 text-xs text-[var(--kaptu-text-secondary)]">
-              <span>{previewRecord.width} × {previewRecord.height}</span>
-              <span class="text-[var(--kaptu-text-muted)]">·</span>
+            <div class="kaptu-mono-nums flex items-center gap-2 text-[11px] text-[var(--kaptu-text-muted)]">
               <span>{formatRelativeTime(previewRecord.created_at_unix_ms)}</span>
             </div>
           </div>

@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::geometry::{DisplayFrameMeta, NormalizedRect, WindowInfo};
+use crate::history::HistoryMediaType;
 use crate::input::InputMonitor;
 use crate::traits::{CaptureBackend, ClipboardBackend, OcrBackend, OverlaySurface, WindowLocator};
 
@@ -57,6 +58,12 @@ pub struct QuickAccessItem {
     pub saved_path: Option<String>,
     /// Key inside `FrameStore`, served via `kaptu://frame/{frame_key}`.
     pub frame_key: String,
+    #[serde(default)]
+    pub media_type: HistoryMediaType,
+    #[serde(default)]
+    pub duration_ms: Option<u64>,
+    #[serde(default)]
+    pub media_path: Option<String>,
 }
 
 /// Container assembling the OS-specific trait implementations for runtime injection.

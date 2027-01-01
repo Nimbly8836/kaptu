@@ -33,7 +33,8 @@ use crate::commands::{
     get_shortcut_statuses, get_ui_platform_info, install_app_update, open_external_url,
     open_gallery, overlay_ready, probe_inline_video_support, quick_access_copy,
     quick_access_cursor_inside, quick_access_delete, quick_access_dismiss, quick_access_list,
-    quick_access_open_editor, quick_access_open_pin, quick_access_prepare_drag, quick_access_save,
+    quick_access_open_editor, quick_access_open_media, quick_access_open_pin,
+    quick_access_prepare_drag, quick_access_preview_placement, quick_access_save,
     quick_access_transient_state, save_config, set_global_shortcuts_paused, start_recording,
     start_scrolling_capture, stop_recording, toggle_recording_hud, toggle_recording_pause,
 };
@@ -43,7 +44,8 @@ use crate::ipc_server::{
 };
 use crate::platform::{
     build_platform_services, configure_allocator_for_low_memory,
-    configure_frameless_closable_window, ensure_display_env, trim_process_memory,
+    configure_frameless_closable_window, ensure_display_env, flush_webview_cache,
+    trim_process_memory,
 };
 use crate::protocol::{FrameStore, handle_kaptu_uri, spawn_media_http_server};
 use crate::quick_access::QuickAccessStore;
@@ -349,6 +351,8 @@ pub fn run_with_launch_mode(mode: LaunchMode) {
                     || label.starts_with("editor-")
                     || label.starts_with("pin-")
                 {
+                    let app_for_flush = window.app_handle().clone();
+                    let _ = app_for_flush.run_on_main_thread(flush_webview_cache);
                     trim_process_memory();
                 }
             }
@@ -438,7 +442,9 @@ pub fn run_with_launch_mode(mode: LaunchMode) {
             quick_access_delete,
             quick_access_prepare_drag,
             quick_access_open_editor,
+            quick_access_open_media,
             quick_access_open_pin,
+            quick_access_preview_placement,
             check_for_updates,
             install_app_update,
             open_external_url,

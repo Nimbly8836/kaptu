@@ -30,6 +30,65 @@ pub fn trim_process_memory() {
     }
 }
 
+#[cfg(target_os = "linux")]
+static WEBKIT_CACHE_CONFIGURED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Configure WebKitGTK's default `WebContext` to `WEBKIT_CACHE_MODEL_DOCUMENT_VIEWER` (0)
+/// ONCE after the first WebView has been created.
+///
+/// MUST only be called after a WebView already exists (never during zero-WebKit daemon boot),
+/// disabling WebKit's in-memory page/resource cache so `WebKitNetworkProcess` stops hoarding
+/// decoded 4K `kaptu://` screenshots across long sessions.
+pub fn configure_low_memory_webview_cache() {
+    #[cfg(target_os = "linux")]
+    {
+        use std::sync::atomic::Ordering;
+        if WEBKIT_CACHE_CONFIGURED.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        unsafe extern "C" {
+            fn webkit_web_context_get_default() -> *mut std::ffi::c_void;
+            fn webkit_web_context_set_cache_model(
+                context: *mut std::ffi::c_void,
+                cache_model: std::ffi::c_int,
+            );
+        }
+        const WEBKIT_CACHE_MODEL_DOCUMENT_VIEWER: std::ffi::c_int = 0;
+        // SAFETY: Invoked on the GTK main thread after WebKitGTK is initialized.
+        unsafe {
+            let ctx = webkit_web_context_get_default();
+            if !ctx.is_null() {
+                webkit_web_context_set_cache_model(ctx, WEBKIT_CACHE_MODEL_DOCUMENT_VIEWER);
+                tracing::debug!("configured WebKitGTK cache model to DOCUMENT_VIEWER (zero-cache)");
+            }
+        }
+    }
+}
+
+/// Flush WebKitGTK's transient resource cache after heavy windows (Gallery, Editor, Overlay)
+/// close — safe no-op if WebKit has not been initialized yet (preserving zero-WebKit idle RAM).
+pub fn flush_webview_cache() {
+    #[cfg(target_os = "linux")]
+    {
+        use std::sync::atomic::Ordering;
+        if !WEBKIT_CACHE_CONFIGURED.load(Ordering::Relaxed) {
+            return;
+        }
+        unsafe extern "C" {
+            fn webkit_web_context_get_default() -> *mut std::ffi::c_void;
+            fn webkit_web_context_clear_cache(context: *mut std::ffi::c_void);
+        }
+        // SAFETY: Invoked on the GTK main thread only after WebKitGTK was already initialized.
+        unsafe {
+            let ctx = webkit_web_context_get_default();
+            if !ctx.is_null() {
+                webkit_web_context_clear_cache(ctx);
+            }
+        }
+    }
+}
+
 /// Display hint for modifier keycaps in the UI (`⌘` on macOS vs `Ctrl` elsewhere).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]

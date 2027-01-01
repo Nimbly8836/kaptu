@@ -22,9 +22,9 @@ pub enum ScreenCorner {
 #[serde(rename_all = "snake_case")]
 pub enum KeystrokeDisplayMode {
     /// Display every key press (typing + shortcuts).
-    #[default]
     AllKeys,
     /// Display only shortcut combinations (with Ctrl / Alt / Shift / Super) and special command keys.
+    #[default]
     ShortcutsOnly,
 }
 
@@ -74,7 +74,7 @@ impl Default for GeneralConfig {
             quick_access_always_on_top: true,
             quick_access_auto_dismiss_secs: 0,
             capture_delay_secs: 0,
-            recording_keystroke_mode: KeystrokeDisplayMode::AllKeys,
+            recording_keystroke_mode: KeystrokeDisplayMode::ShortcutsOnly,
             recording_cursor_halo: false,
             overlay_idle_reap_secs: 300,
         }

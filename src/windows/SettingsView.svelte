@@ -13,7 +13,6 @@
     Pin,
     RefreshCw,
     RotateCcw,
-    Save,
     ScanText,
     SlidersHorizontal,
     Terminal,
@@ -30,6 +29,7 @@
     getUiPlatformInfo,
     installAppUpdate,
     openExternalUrl,
+    quickAccessPreviewPlacement,
     saveConfig,
     setGlobalShortcutsPaused,
   } from "../lib/ipc";
@@ -133,8 +133,9 @@ o.launch_on_start("kaptu daemon")`;
   let appVersion = $state("0.2.5");
   let config = $state<KaptuConfig | null>(null);
   let configPath = $state("~/.config/kaptu/config.toml");
-  let statusMessage = $state("Ready");
+  let statusMessage = $state("Auto-saved");
   let saving = $state(false);
+  let autoSaveTimer: ReturnType<typeof setTimeout> | null = null;
   let copiedKey = $state<string | null>(null);
   let shortcutStatuses = $state<Record<string, ShortcutBindingStatus>>({});
   let recordingKey = $state<ShortcutField | null>(null);
@@ -190,10 +191,19 @@ o.launch_on_start("kaptu daemon")`;
   });
 
   onDestroy(() => {
+    if (autoSaveTimer) clearTimeout(autoSaveTimer);
     if (recordingKey !== null) {
       void setGlobalShortcutsPaused(false);
     }
   });
+
+  function scheduleAutoSave(delayMs = 350) {
+    if (autoSaveTimer) clearTimeout(autoSaveTimer);
+    autoSaveTimer = setTimeout(() => {
+      autoSaveTimer = null;
+      void handleSave();
+    }, delayMs);
+  }
 
   async function copySnippet(key: string, text: string) {
     try {
@@ -210,11 +220,15 @@ o.launch_on_start("kaptu daemon")`;
 
   async function handleSave() {
     if (!config) return;
+    if (autoSaveTimer) {
+      clearTimeout(autoSaveTimer);
+      autoSaveTimer = null;
+    }
     saving = true;
     try {
       await saveConfig(config);
       await refreshShortcutStatuses();
-      statusMessage = `Saved ${configPath}`;
+      statusMessage = "Auto-saved";
     } catch (err) {
       statusMessage = `Save failed: ${String(err)}`;
     } finally {
@@ -557,12 +571,18 @@ o.launch_on_start("kaptu daemon")`;
         </div>
       </section>
 
-      <!-- Declarative config.toml Controls -->
+      <!-- Declarative config.toml Controls (auto-saves immediately on every change) -->
       {#if config}
         <section class="flex flex-col gap-4 rounded-[var(--kaptu-radius-md)] border border-[var(--kaptu-border-subtle)] bg-[var(--kaptu-surface-elevated)] p-4">
-          <div class="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--kaptu-text-muted)]">
-            <SlidersHorizontal size={13} />
-            <span>General Preferences (config.toml)</span>
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--kaptu-text-muted)]">
+              <SlidersHorizontal size={13} />
+              <span>General Preferences</span>
+            </div>
+            <span class="flex items-center gap-1 text-[11px] {saving ? 'text-[var(--kaptu-accent)]' : 'text-[var(--kaptu-text-muted)]'}">
+              <Check size={11} class={saving ? "opacity-60" : "text-[var(--kaptu-success)]"} />
+              <span>{saving ? "Saving…" : "Auto-saved"}</span>
+            </span>
           </div>
 
           <label class="flex flex-col gap-1.5 text-xs">
@@ -573,25 +593,47 @@ o.launch_on_start("kaptu daemon")`;
             <input
               type="text"
               bind:value={config.general.save_dir}
+              oninput={() => scheduleAutoSave(450)}
+              onblur={() => void handleSave()}
               class="kaptu-mono-nums rounded-[var(--kaptu-radius-sm)] border border-[var(--kaptu-border-subtle)] bg-black/35 px-3 py-2 text-xs text-[var(--kaptu-text-primary)] outline-none transition-colors focus:border-[var(--kaptu-border-accent)]"
             />
           </label>
 
           <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
             <label class="flex cursor-pointer items-center gap-2 text-xs text-[var(--kaptu-text-secondary)]">
-              <input type="checkbox" bind:checked={config.general.auto_copy} class="accent-[var(--kaptu-accent)]" />
+              <input
+                type="checkbox"
+                bind:checked={config.general.auto_copy}
+                onchange={() => void handleSave()}
+                class="accent-[var(--kaptu-accent)]"
+              />
               <span>Auto-copy PNG</span>
             </label>
             <label class="flex cursor-pointer items-center gap-2 text-xs text-[var(--kaptu-text-secondary)]">
-              <input type="checkbox" bind:checked={config.general.auto_save} class="accent-[var(--kaptu-accent)]" />
+              <input
+                type="checkbox"
+                bind:checked={config.general.auto_save}
+                onchange={() => void handleSave()}
+                class="accent-[var(--kaptu-accent)]"
+              />
               <span>Auto-save PNG</span>
             </label>
             <label class="flex cursor-pointer items-center gap-2 text-xs text-[var(--kaptu-text-secondary)]">
-              <input type="checkbox" bind:checked={config.general.show_quick_access} class="accent-[var(--kaptu-accent)]" />
+              <input
+                type="checkbox"
+                bind:checked={config.general.show_quick_access}
+                onchange={() => void handleSave()}
+                class="accent-[var(--kaptu-accent)]"
+              />
               <span>Quick Access card</span>
             </label>
             <label class="flex cursor-pointer items-center gap-2 text-xs text-[var(--kaptu-text-secondary)]">
-              <input type="checkbox" bind:checked={config.general.freeze_screen} class="accent-[var(--kaptu-accent)]" />
+              <input
+                type="checkbox"
+                bind:checked={config.general.freeze_screen}
+                onchange={() => void handleSave()}
+                class="accent-[var(--kaptu-accent)]"
+              />
               <span>Freeze screen</span>
             </label>
           </div>
@@ -606,7 +648,7 @@ o.launch_on_start("kaptu daemon")`;
                     onclick={() => {
                       if (!config) return;
                       config.general.quick_access_corner = opt.value;
-                      void handleSave();
+                      void handleSave().then(() => quickAccessPreviewPlacement());
                     }}
                     class="rounded-[var(--kaptu-radius-sm)] border px-2 py-1 text-[11px] transition-colors {config.general.quick_access_corner === opt.value
                       ? 'border-[var(--kaptu-border-accent)] bg-[var(--kaptu-accent-soft)] font-medium text-[var(--kaptu-accent)]'
@@ -624,7 +666,11 @@ o.launch_on_start("kaptu daemon")`;
                 {#each DELAYS as sec (sec)}
                   <button
                     type="button"
-                    onclick={() => config && (config.general.capture_delay_secs = sec)}
+                    onclick={() => {
+                      if (!config) return;
+                      config.general.capture_delay_secs = sec;
+                      void handleSave();
+                    }}
                     class="kaptu-mono-nums flex-1 rounded-[var(--kaptu-radius-sm)] border py-1.5 text-xs transition-colors {config.general.capture_delay_secs === sec
                       ? 'border-[var(--kaptu-border-accent)] bg-[var(--kaptu-accent-soft)] font-medium text-[var(--kaptu-accent)]'
                       : 'border-[var(--kaptu-border-subtle)] bg-black/25 text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)]'}"
@@ -641,7 +687,11 @@ o.launch_on_start("kaptu daemon")`;
                 {#each DISMISS_OPTS as opt (opt.value)}
                   <button
                     type="button"
-                    onclick={() => config && (config.general.quick_access_auto_dismiss_secs = opt.value)}
+                    onclick={() => {
+                      if (!config) return;
+                      config.general.quick_access_auto_dismiss_secs = opt.value;
+                      void handleSave();
+                    }}
                     class="kaptu-mono-nums flex-1 rounded-[var(--kaptu-radius-sm)] border py-1.5 text-[11px] transition-colors {config.general.quick_access_auto_dismiss_secs === opt.value
                       ? 'border-[var(--kaptu-border-accent)] bg-[var(--kaptu-accent-soft)] font-medium text-[var(--kaptu-accent)]'
                       : 'border-[var(--kaptu-border-subtle)] bg-black/25 text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)]'}"
@@ -653,46 +703,62 @@ o.launch_on_start("kaptu daemon")`;
             </div>
           </div>
 
-          <!-- Quick Access Pin & Edge Offsets -->
+          <!-- Quick Access Edge Margin (Live-Gliding Preview) & Always-on-Top -->
           <div class="grid grid-cols-3 items-center gap-3 border-t border-[var(--kaptu-border-subtle)] pt-3">
             <label class="flex flex-col gap-1">
               <div class="flex justify-between text-[11px] text-[var(--kaptu-text-muted)]">
-                <span>Edge Offset X</span>
+                <span>Edge Margin X</span>
                 <span class="kaptu-mono-nums text-[var(--kaptu-text-secondary)]">{config.general.quick_access_margin_x}px</span>
               </div>
               <input
                 type="range"
                 min="0"
-                max="240"
-                step="4"
+                max="320"
+                step="2"
                 bind:value={config.general.quick_access_margin_x}
+                onpointerdown={() => void quickAccessPreviewPlacement()}
+                oninput={() => scheduleAutoSave(80)}
+                onchange={() => void handleSave()}
                 class="accent-[var(--kaptu-accent)]"
               />
             </label>
 
             <label class="flex flex-col gap-1">
               <div class="flex justify-between text-[11px] text-[var(--kaptu-text-muted)]">
-                <span>Edge Offset Y</span>
+                <span>Edge Margin Y</span>
                 <span class="kaptu-mono-nums text-[var(--kaptu-text-secondary)]">{config.general.quick_access_margin_y}px</span>
               </div>
               <input
                 type="range"
                 min="0"
-                max="240"
-                step="4"
+                max="320"
+                step="2"
                 bind:value={config.general.quick_access_margin_y}
+                onpointerdown={() => void quickAccessPreviewPlacement()}
+                oninput={() => scheduleAutoSave(80)}
+                onchange={() => void handleSave()}
                 class="accent-[var(--kaptu-accent)]"
               />
             </label>
 
-            <label class="flex cursor-pointer items-center gap-2 pt-3 text-xs text-[var(--kaptu-text-secondary)]">
-              <input
-                type="checkbox"
-                bind:checked={config.general.quick_access_always_on_top}
-                class="accent-[var(--kaptu-accent)]"
-              />
-              <span>Pin card on top</span>
-            </label>
+            <div class="flex flex-col gap-1.5 pt-1">
+              <label class="flex cursor-pointer items-center gap-2 text-xs text-[var(--kaptu-text-secondary)]">
+                <input
+                  type="checkbox"
+                  bind:checked={config.general.quick_access_always_on_top}
+                  onchange={() => void handleSave()}
+                  class="accent-[var(--kaptu-accent)]"
+                />
+                <span>Pin card on top</span>
+              </label>
+              <button
+                type="button"
+                onclick={() => void quickAccessPreviewPlacement()}
+                class="self-start text-[11px] text-[var(--kaptu-accent)] hover:underline"
+              >
+                Preview corner position
+              </button>
+            </div>
           </div>
 
           <!-- Recording Keystroke & Cursor HUD Preferences -->
@@ -700,19 +766,6 @@ o.launch_on_start("kaptu daemon")`;
             <div class="flex flex-col gap-1.5">
               <span class="text-[11px] text-[var(--kaptu-text-muted)]">Recording Keystroke HUD</span>
               <div class="grid grid-cols-2 gap-1">
-                <button
-                  type="button"
-                  onclick={() => {
-                    if (!config) return;
-                    config.general.recording_keystroke_mode = "all_keys";
-                    void handleSave();
-                  }}
-                  class="rounded-[var(--kaptu-radius-sm)] border px-2 py-1 text-[11px] transition-colors {config.general.recording_keystroke_mode === 'all_keys'
-                    ? 'border-[var(--kaptu-border-accent)] bg-[var(--kaptu-accent-soft)] font-medium text-[var(--kaptu-accent)]'
-                    : 'border-[var(--kaptu-border-subtle)] bg-black/25 text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)]'}"
-                >
-                  All Keys
-                </button>
                 <button
                   type="button"
                   onclick={() => {
@@ -725,6 +778,19 @@ o.launch_on_start("kaptu daemon")`;
                     : 'border-[var(--kaptu-border-subtle)] bg-black/25 text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)]'}"
                 >
                   Shortcuts Only
+                </button>
+                <button
+                  type="button"
+                  onclick={() => {
+                    if (!config) return;
+                    config.general.recording_keystroke_mode = "all_keys";
+                    void handleSave();
+                  }}
+                  class="rounded-[var(--kaptu-radius-sm)] border px-2 py-1 text-[11px] transition-colors {config.general.recording_keystroke_mode === 'all_keys'
+                    ? 'border-[var(--kaptu-border-accent)] bg-[var(--kaptu-accent-soft)] font-medium text-[var(--kaptu-accent)]'
+                    : 'border-[var(--kaptu-border-subtle)] bg-black/25 text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)]'}"
+                >
+                  All Keys
                 </button>
               </div>
             </div>
@@ -814,6 +880,8 @@ o.launch_on_start("kaptu daemon")`;
                     type="url"
                     placeholder="http://127.0.0.1:8008/ocr"
                     bind:value={config.ocr.api_url}
+                    oninput={() => scheduleAutoSave(450)}
+                    onblur={() => void handleSave()}
                     class="kaptu-mono-nums rounded-[var(--kaptu-radius-sm)] border border-[var(--kaptu-border-subtle)] bg-black/35 px-2.5 py-1.5 text-xs text-[var(--kaptu-text-primary)] outline-none focus:border-[var(--kaptu-border-accent)]"
                   />
                 </label>
@@ -823,40 +891,13 @@ o.launch_on_start("kaptu daemon")`;
                     type="password"
                     placeholder="Bearer / X-API-Key"
                     bind:value={config.ocr.api_key}
+                    oninput={() => scheduleAutoSave(450)}
+                    onblur={() => void handleSave()}
                     class="kaptu-mono-nums rounded-[var(--kaptu-radius-sm)] border border-[var(--kaptu-border-subtle)] bg-black/35 px-2.5 py-1.5 text-xs text-[var(--kaptu-text-primary)] outline-none focus:border-[var(--kaptu-border-accent)]"
                   />
                 </label>
               </div>
             {/if}
-          </div>
-
-          <div class="flex items-center justify-between border-t border-[var(--kaptu-border-subtle)] pt-3">
-            <span class="text-xs text-[var(--kaptu-text-muted)]">
-              Beautifier defaults:
-              <strong class="kaptu-mono-nums text-[var(--kaptu-text-secondary)]">
-                {config.background.padding}px
-              </strong>
-              padding ·
-              <strong class="kaptu-mono-nums text-[var(--kaptu-text-secondary)]">
-                {config.background.corner_radius}px
-              </strong>
-              radius
-            </span>
-
-            <button
-              type="button"
-              disabled={saving}
-              onclick={handleSave}
-              class="flex items-center gap-1.5 rounded-[var(--kaptu-radius-sm)] bg-[var(--kaptu-accent)] px-3.5 py-1.5 text-xs font-semibold text-slate-950 shadow-[var(--kaptu-accent-glow)] transition-all hover:opacity-90 active:scale-[0.97] disabled:opacity-50"
-            >
-              {#if saving}
-                <Check size={13} />
-                <span>Saving…</span>
-              {:else}
-                <Save size={13} />
-                <span>Save config.toml</span>
-              {/if}
-            </button>
           </div>
         </section>
       {/if}

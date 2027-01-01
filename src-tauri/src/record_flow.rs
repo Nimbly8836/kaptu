@@ -176,6 +176,7 @@ pub struct ActiveRecording {
     pub elapsed_ms: Arc<AtomicU64>,
     pub show_keystrokes: Arc<AtomicBool>,
     pub show_mouse_clicks: Arc<AtomicBool>,
+    pub keystroke_mode: Arc<Mutex<KeystrokeDisplayMode>>,
     pub stop_timer: Arc<AtomicBool>,
     pub display: DisplayFrameMeta,
     pub selection: NormalizedRect,
@@ -183,6 +184,188 @@ pub struct ActiveRecording {
     pub input_guard: Option<Box<dyn InputMonitorGuard>>,
     pub hint: Option<String>,
     backend: Mutex<Option<RecorderBackendHandle>>,
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn format_recording_notification_body(
+    duration_ms: u64,
+    size_bytes: u64,
+    copied_path: bool,
+) -> String {
+    let total_sec = (duration_ms / 1000).max(1);
+    let mins = total_sec / 60;
+    let secs = total_sec % 60;
+    let dur = format!("{mins}:{secs:02}");
+    let size = if size_bytes >= 1024 * 1024 {
+        format!("{:.1} MB", size_bytes as f64 / (1024.0 * 1024.0))
+    } else if size_bytes >= 1024 {
+        format!("{:.1} KB", size_bytes as f64 / 1024.0)
+    } else {
+        format!("{size_bytes} B")
+    };
+    if copied_path {
+        format!("{dur} · {size} · Path copied")
+    } else {
+        format!("{dur} · {size}")
+    }
+}
+
+/// Notify Omarchy's native top-bar system recording indicator (no-op on non-Omarchy systems).
+fn refresh_omarchy_recording_indicator() {
+    #[cfg(target_os = "linux")]
+    {
+        if let Some(shell_bin) =
+            find_executable(&["omarchy-shell", "/usr/share/omarchy/bin/omarchy-shell"])
+        {
+            std::thread::spawn(move || {
+                let _ = Command::new(shell_bin)
+                    .args(["-q", "omarchy.indicators", "refresh"])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            });
+        }
+    }
+}
+
+/// Send a native Omarchy (or freedesktop) transient notification when screen recording starts.
+fn notify_recording_started(format: RecordingFormat, encoder: &str) {
+    #[cfg(target_os = "linux")]
+    {
+        let fmt_label = match format {
+            RecordingFormat::Mp4 => "MP4",
+            RecordingFormat::Gif => "GIF",
+        };
+        let body = format!("{fmt_label} · {encoder}");
+        std::thread::spawn(move || {
+            if let Some(omarchy_notify) = find_executable(&[
+                "omarchy-notification-send",
+                "/usr/share/omarchy/bin/omarchy-notification-send",
+            ]) {
+                let _ = Command::new(omarchy_notify)
+                    .args([
+                        "--app-name",
+                        "Kaptu",
+                        "-u",
+                        "low",
+                        "-t",
+                        "2200",
+                        "--transient",
+                        "Recording Started",
+                        &body,
+                    ])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            } else if let Some(notify_send) = find_executable(&["notify-send"]) {
+                let _ = Command::new(notify_send)
+                    .args([
+                        "-a",
+                        "Kaptu",
+                        "-t",
+                        "2200",
+                        "-h",
+                        "int:transient:1",
+                        "Recording Started",
+                        &body,
+                    ])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            }
+        });
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (format, encoder);
+    }
+}
+
+/// Send a native Omarchy completion notification with thumbnail preview & Open/Cut actions.
+fn notify_recording_saved(
+    output_path: &str,
+    duration_ms: u64,
+    size_bytes: u64,
+    copied_path: bool,
+    poster_png: Option<Vec<u8>>,
+) {
+    #[cfg(target_os = "linux")]
+    {
+        let path_owned = output_path.to_string();
+        let body = format_recording_notification_body(duration_ms, size_bytes, copied_path);
+        std::thread::spawn(move || {
+            let preview_path = poster_png.and_then(|bytes| {
+                if bytes.is_empty() {
+                    return None;
+                }
+                let base = std::env::var_os("XDG_RUNTIME_DIR")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(std::env::temp_dir);
+                let p = base.join(format!(
+                    "kaptu-rec-preview-{}.png",
+                    uuid::Uuid::new_v4().simple()
+                ));
+                fs::write(&p, bytes).ok()?;
+                Some(p)
+            });
+
+            if let Some(omarchy_notify) = find_executable(&[
+                "omarchy-notification-send",
+                "/usr/share/omarchy/bin/omarchy-notification-send",
+            ]) {
+                let mut cmd = Command::new(omarchy_notify);
+                cmd.args(["--app-name", "Kaptu", "-t", "8000"]);
+                if let Some(ref preview) = preview_path {
+                    cmd.arg("--image").arg(preview);
+                }
+                cmd.args(["Recording Saved", &body]);
+                if find_executable(&["omaview"]).is_some() {
+                    cmd.args(["--action", "Open", "omaview", "open"]);
+                } else {
+                    cmd.args(["--action", "Open", "xdg-open"]);
+                }
+                if find_executable(&["omacut"]).is_some() && path_owned.ends_with(".mp4") {
+                    cmd.args(["--action", "Cut", "omacut"]);
+                }
+                cmd.args(["--with", &path_owned]);
+                let _ = cmd
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            } else if let Some(notify_send) = find_executable(&["notify-send"]) {
+                let mut cmd = Command::new(notify_send);
+                cmd.args(["-a", "Kaptu", "-t", "6000"]);
+                if let Some(ref preview) = preview_path {
+                    cmd.arg("-i").arg(preview);
+                }
+                cmd.args(["Recording Saved", &body]);
+                let _ = cmd
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            }
+
+            if let Some(preview) = preview_path {
+                std::thread::sleep(Duration::from_secs(25));
+                let _ = fs::remove_file(preview);
+            }
+        });
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (
+            output_path,
+            duration_ms,
+            size_bytes,
+            copied_path,
+            poster_png,
+        );
+    }
 }
 
 fn find_executable(candidates: &[&str]) -> Option<PathBuf> {
@@ -226,7 +409,7 @@ pub fn show_hud_layer(
                 cfg.general.recording_cursor_halo,
             )
         })
-        .unwrap_or((KeystrokeDisplayMode::AllKeys, false));
+        .unwrap_or((KeystrokeDisplayMode::ShortcutsOnly, false));
     let payload = InputHudConfigPayload {
         show_keystrokes,
         show_mouse_clicks,
@@ -477,6 +660,11 @@ fn emit_record_bar_progress(app: &AppHandle, progress: Option<&RecordingProgress
 pub fn current_recording_progress(state: &AppState) -> Option<RecordingProgress> {
     let guard = state.active_recording.read().ok()?;
     let active = guard.as_ref()?;
+    let keystroke_mode = active
+        .keystroke_mode
+        .lock()
+        .map(|m| *m)
+        .unwrap_or(KeystrokeDisplayMode::ShortcutsOnly);
     Some(RecordingProgress {
         active: true,
         paused: active.paused.load(Ordering::Relaxed),
@@ -486,6 +674,7 @@ pub fn current_recording_progress(state: &AppState) -> Option<RecordingProgress>
         format: active.format,
         show_keystrokes: active.show_keystrokes.load(Ordering::Relaxed),
         show_mouse_clicks: active.show_mouse_clicks.load(Ordering::Relaxed),
+        keystroke_mode,
         encoder: active.encoder_name.clone(),
         hint: active.hint.clone(),
     })
@@ -533,6 +722,17 @@ pub fn start_recording(app: &AppHandle, spec: RecordingSpec) -> Result<Recording
         .cloned()
         .ok_or_else(|| "no active display found for recording".to_string())?;
 
+    // If the user explicitly chose a keystroke display mode in the quick recording card,
+    // apply and auto-persist it into config.toml right away.
+    if let Some(requested_mode) = spec.keystroke_mode
+        && let Ok(mut cfg_guard) = state.config.write()
+        && cfg_guard.general.recording_keystroke_mode != requested_mode
+    {
+        cfg_guard.general.recording_keystroke_mode = requested_mode;
+        let _ = cfg_guard.save_default();
+        let _ = app.emit("kaptu://config-updated", &*cfg_guard);
+    }
+
     let config = state
         .config
         .read()
@@ -542,6 +742,10 @@ pub fn start_recording(app: &AppHandle, spec: RecordingSpec) -> Result<Recording
 
     let show_keys = Arc::new(AtomicBool::new(spec.show_keystrokes));
     let show_clicks = Arc::new(AtomicBool::new(spec.show_mouse_clicks));
+    let keystroke_mode = Arc::new(Mutex::new(
+        spec.keystroke_mode
+            .unwrap_or(config.general.recording_keystroke_mode),
+    ));
     let paused = Arc::new(AtomicBool::new(false));
     let elapsed_ms = Arc::new(AtomicU64::new(0));
     let mut hud_hint: Option<String> = None;
@@ -636,6 +840,10 @@ pub fn start_recording(app: &AppHandle, spec: RecordingSpec) -> Result<Recording
 
     let stop_timer = Arc::new(AtomicBool::new(false));
 
+    let initial_keystroke_mode = keystroke_mode
+        .lock()
+        .map(|m| *m)
+        .unwrap_or(KeystrokeDisplayMode::ShortcutsOnly);
     let initial_progress = RecordingProgress {
         active: true,
         paused: false,
@@ -645,6 +853,7 @@ pub fn start_recording(app: &AppHandle, spec: RecordingSpec) -> Result<Recording
         format: actual_format,
         show_keystrokes: spec.show_keystrokes,
         show_mouse_clicks: spec.show_mouse_clicks,
+        keystroke_mode: initial_keystroke_mode,
         encoder: encoder_name.clone(),
         hint: hud_hint.clone(),
     };
@@ -660,6 +869,7 @@ pub fn start_recording(app: &AppHandle, spec: RecordingSpec) -> Result<Recording
             elapsed_ms: elapsed_ms.clone(),
             show_keystrokes: show_keys.clone(),
             show_mouse_clicks: show_clicks.clone(),
+            keystroke_mode: keystroke_mode.clone(),
             stop_timer: stop_timer.clone(),
             display: target.clone(),
             selection: spec.selection,
@@ -672,9 +882,12 @@ pub fn start_recording(app: &AppHandle, spec: RecordingSpec) -> Result<Recording
 
     show_record_bar_window(app, &target, spec.selection, &initial_progress);
     write_recording_state_file(&recording_status_snapshot(app));
+    refresh_omarchy_recording_indicator();
+    notify_recording_started(actual_format, &encoder_name);
 
     // Timer thread tracks active (unpaused) elapsed milliseconds cleanly.
     let app_timer = app.clone();
+    let mode_for_timer = keystroke_mode.clone();
     std::thread::Builder::new()
         .name("kaptu-record-timer".to_string())
         .spawn(move || {
@@ -700,6 +913,10 @@ pub fn start_recording(app: &AppHandle, spec: RecordingSpec) -> Result<Recording
                     write_recording_state_file(&recording_status_snapshot(&app_timer));
                 }
 
+                let cur_mode = mode_for_timer
+                    .lock()
+                    .map(|m| *m)
+                    .unwrap_or(KeystrokeDisplayMode::ShortcutsOnly);
                 let progress = RecordingProgress {
                     active: true,
                     paused: is_paused,
@@ -709,6 +926,7 @@ pub fn start_recording(app: &AppHandle, spec: RecordingSpec) -> Result<Recording
                     format: actual_format,
                     show_keystrokes: show_keys.load(Ordering::Relaxed),
                     show_mouse_clicks: show_clicks.load(Ordering::Relaxed),
+                    keystroke_mode: cur_mode,
                     encoder: encoder_name.clone(),
                     hint: hud_hint.clone(),
                 };
@@ -1532,6 +1750,11 @@ pub fn toggle_recording_pause(app: &AppHandle) -> Result<bool, String> {
 
     write_recording_state_file(&recording_status_snapshot(app));
 
+    let cur_mode = active
+        .keystroke_mode
+        .lock()
+        .map(|m| *m)
+        .unwrap_or(KeystrokeDisplayMode::ShortcutsOnly);
     let progress = RecordingProgress {
         active: true,
         paused: next_paused,
@@ -1541,6 +1764,7 @@ pub fn toggle_recording_pause(app: &AppHandle) -> Result<bool, String> {
         format: active.format,
         show_keystrokes: active.show_keystrokes.load(Ordering::Relaxed),
         show_mouse_clicks: active.show_mouse_clicks.load(Ordering::Relaxed),
+        keystroke_mode: cur_mode,
         encoder: active.encoder_name.clone(),
         hint: active.hint.clone(),
     };
@@ -1562,13 +1786,23 @@ pub fn toggle_recording_pause(app: &AppHandle) -> Result<bool, String> {
     Ok(next_paused)
 }
 
-/// Toggle live keystroke/mouse-click visibility while a recording is running.
+/// Toggle live keystroke/mouse-click visibility or keystroke display mode while recording.
 pub fn toggle_recording_hud(
     app: &AppHandle,
     show_keystrokes: Option<bool>,
     show_mouse_clicks: Option<bool>,
+    keystroke_mode: Option<KeystrokeDisplayMode>,
 ) {
     let state = app.state::<AppState>();
+    if let Some(new_mode) = keystroke_mode
+        && let Ok(mut cfg_guard) = state.config.write()
+        && cfg_guard.general.recording_keystroke_mode != new_mode
+    {
+        cfg_guard.general.recording_keystroke_mode = new_mode;
+        let _ = cfg_guard.save_default();
+        let _ = app.emit("kaptu://config-updated", &*cfg_guard);
+    }
+
     if let Ok(guard) = state.active_recording.read()
         && let Some(active) = guard.as_ref()
     {
@@ -1578,20 +1812,25 @@ pub fn toggle_recording_hud(
         if let Some(m) = show_mouse_clicks {
             active.show_mouse_clicks.store(m, Ordering::Relaxed);
         }
-        let (keystroke_mode, cursor_halo) = state
+        if let Some(mode) = keystroke_mode
+            && let Ok(mut m_guard) = active.keystroke_mode.lock()
+        {
+            *m_guard = mode;
+        }
+        let resolved_mode = active
+            .keystroke_mode
+            .lock()
+            .map(|m| *m)
+            .unwrap_or(KeystrokeDisplayMode::ShortcutsOnly);
+        let cursor_halo = state
             .config
             .read()
-            .map(|cfg| {
-                (
-                    cfg.general.recording_keystroke_mode,
-                    cfg.general.recording_cursor_halo,
-                )
-            })
-            .unwrap_or((KeystrokeDisplayMode::AllKeys, false));
+            .map(|cfg| cfg.general.recording_cursor_halo)
+            .unwrap_or(false);
         let payload = InputHudConfigPayload {
             show_keystrokes: active.show_keystrokes.load(Ordering::Relaxed),
             show_mouse_clicks: active.show_mouse_clicks.load(Ordering::Relaxed),
-            keystroke_mode,
+            keystroke_mode: resolved_mode,
             cursor_halo,
             display_x: active.display.logical_x,
             display_y: active.display.logical_y,
@@ -1604,9 +1843,26 @@ pub fn toggle_recording_hud(
                 "#f43f5e".to_string()
             },
         };
+        if let Ok(mut hud_guard) = state.input_hud_config.write() {
+            *hud_guard = Some(payload.clone());
+        }
         if let Some(win) = app.get_webview_window("input-hud") {
             let _ = win.emit("kaptu://input-hud-config", &payload);
         }
+        let progress = RecordingProgress {
+            active: true,
+            paused: active.paused.load(Ordering::Relaxed),
+            elapsed_ms: active.elapsed_ms.load(Ordering::Relaxed),
+            width: active.width,
+            height: active.height,
+            format: active.format,
+            show_keystrokes: active.show_keystrokes.load(Ordering::Relaxed),
+            show_mouse_clicks: active.show_mouse_clicks.load(Ordering::Relaxed),
+            keystroke_mode: resolved_mode,
+            encoder: active.encoder_name.clone(),
+            hint: active.hint.clone(),
+        };
+        emit_record_bar_progress(app, Some(&progress));
     }
 }
 
@@ -1669,33 +1925,47 @@ pub fn stop_recording(app: &AppHandle) -> Result<RecordingCompleteResult, String
     let path_str = active.output_path.to_string_lossy().into_owned();
     let copied_path = state.services.clipboard.write_text(&path_str).is_ok();
 
-    if size_bytes > 0
-        && let Ok(cfg) = state.config.read()
-        && cfg.history.enabled
-    {
-        let poster = active.poster_png.unwrap_or_else(|| {
-            // Minimal 16x9 dark fallback poster PNG if initial capture wasn't available.
-            let fallback = [18u8, 20, 28, 255].repeat(16 * 9);
-            kaptu_core::render::encode_rgba_to_png(16, 9, &fallback).unwrap_or_default()
-        });
-        if !poster.is_empty() {
-            let media_type = match active.format {
-                RecordingFormat::Mp4 => HistoryMediaType::Video,
-                RecordingFormat::Gif => HistoryMediaType::Gif,
-            };
-            if let Err(err) = state.history.push_recording(
-                active.width,
-                active.height,
-                media_type,
-                duration_ms,
-                path_str.clone(),
-                &poster,
-                copied_path,
+    let poster_for_notify = active.poster_png.clone();
+    let media_type = match active.format {
+        RecordingFormat::Mp4 => HistoryMediaType::Video,
+        RecordingFormat::Gif => HistoryMediaType::Gif,
+    };
+    let (show_quick_access, history_enabled, max_entries) = state
+        .config
+        .read()
+        .map(|cfg| {
+            (
+                cfg.general.show_quick_access,
+                cfg.history.enabled,
                 cfg.history.max_entries,
-            ) {
-                warn!(error = %err, "failed to add recording to gallery history");
-            } else {
+            )
+        })
+        .unwrap_or((true, true, 50));
+
+    let poster_bytes = active.poster_png.unwrap_or_else(|| {
+        // Minimal 16x9 dark fallback poster PNG if initial capture wasn't available.
+        let fallback = [18u8, 20, 28, 255].repeat(16 * 9);
+        kaptu_core::render::encode_rgba_to_png(16, 9, &fallback).unwrap_or_default()
+    });
+
+    let mut recording_history_id = None;
+    if size_bytes > 0 && history_enabled && !poster_bytes.is_empty() {
+        match state.history.push_recording(
+            active.width,
+            active.height,
+            media_type,
+            duration_ms,
+            path_str.clone(),
+            &poster_bytes,
+            copied_path,
+            max_entries,
+        ) {
+            Ok(rec) => {
+                recording_history_id = Some(rec.id);
                 crate::gallery::emit_gallery_update(app);
+            }
+            Err(err) => {
+                warn!(error = %err, "failed to add recording to gallery history");
             }
         }
     }
@@ -1709,7 +1979,33 @@ pub fn stop_recording(app: &AppHandle) -> Result<RecordingCompleteResult, String
     );
 
     clear_recording_state_file();
-    crate::quick_access::resume_after_activity(app);
+    refresh_omarchy_recording_indicator();
+    if size_bytes > 0 {
+        notify_recording_saved(
+            &path_str,
+            duration_ms,
+            size_bytes,
+            copied_path,
+            poster_for_notify,
+        );
+        if show_quick_access {
+            let _ = crate::quick_access::push_recording_with_meta(
+                app,
+                active.width,
+                active.height,
+                media_type,
+                duration_ms,
+                path_str.clone(),
+                poster_bytes,
+                copied_path,
+                recording_history_id,
+            );
+        } else {
+            crate::quick_access::resume_after_activity(app);
+        }
+    } else {
+        crate::quick_access::resume_after_activity(app);
+    }
     crate::platform::trim_process_memory();
 
     Ok(RecordingCompleteResult {
@@ -1812,6 +2108,18 @@ mod tests {
         assert_eq!(
             mic2.as_deref(),
             Some("alsa_input.usb-Razer_Inc_Razer_Seiren_X-00.analog-stereo")
+        );
+    }
+
+    #[test]
+    fn formats_recording_notification_duration_and_size() {
+        assert_eq!(
+            format_recording_notification_body(12_400, 4 * 1024 * 1024 + 512 * 1024, true),
+            "0:12 · 4.5 MB · Path copied"
+        );
+        assert_eq!(
+            format_recording_notification_body(65_000, 640 * 1024, false),
+            "1:05 · 640.0 KB"
         );
     }
 }

@@ -62,6 +62,7 @@
     frameUrl,
     getConfig,
     getUiPlatformInfo,
+    thumbUrl,
   } from "../lib/ipc";
   import type {
     AnnotationItem,
@@ -1434,11 +1435,6 @@
     }
   }
 
-  async function minimizeWindow() {
-    if (!isTauri()) return;
-    await getCurrentWindow().minimize();
-  }
-
   async function closeWindow() {
     if (!isTauri()) return;
     await getCurrentWindow().close();
@@ -1517,14 +1513,13 @@
 </script>
 
 <div class="kaptu-surface flex h-full w-full flex-col overflow-hidden rounded-[var(--kaptu-radius-lg)]">
-  <!-- Unified Frameless Top Toolbar -->
+  <!-- Unified Frameless Top Toolbar (clean borderless hierarchy) -->
   <header
     data-tauri-drag-region
-    class="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-[var(--kaptu-border-subtle)] bg-[rgba(15,16,20,0.92)] px-3"
+    class="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-white/[0.07] bg-[rgba(15,16,20,0.92)] px-3.5"
   >
-    <!-- Left: Undo / Redo & Capture Index -->
-    <div data-tauri-drag-region class="flex items-center gap-1.5">
-      <span class="mx-1 h-2.5 w-2.5 rounded-full bg-[var(--kaptu-accent)] shadow-[var(--kaptu-accent-glow)]"></span>
+    <!-- Left: Undo / Redo -->
+    <div data-tauri-drag-region class="flex items-center gap-1">
       <button
         type="button"
         disabled={!canUndo}
@@ -1550,7 +1545,7 @@
           type="button"
           onclick={resetCrop}
           title="Reset Crop"
-          class="flex items-center gap-1 rounded-[var(--kaptu-radius-sm)] border border-[var(--kaptu-border-subtle)] px-2 py-1 text-[11px] text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]"
+          class="ml-1 flex items-center gap-1 rounded-[var(--kaptu-radius-sm)] px-2 py-1 text-[11px] text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]"
         >
           <RotateCcw size={11} />
           <span>Uncrop</span>
@@ -1558,9 +1553,12 @@
       {/if}
     </div>
 
-    <!-- Center: 12-Tool Vector Annotation Strip -->
-    <div class="flex items-center gap-0.5 rounded-[var(--kaptu-radius-md)] border border-[var(--kaptu-border-subtle)] bg-black/35 p-1">
+    <!-- Center: Flat Borderless Vector Tool Strip -->
+    <div class="flex items-center gap-0.5">
       {#each TOOLS as t (t.id)}
+        {#if t.id === "redact" || t.id === "crop"}
+          <span class="mx-1 h-4 w-px bg-white/[0.08]"></span>
+        {/if}
         <button
           type="button"
           onclick={() => {
@@ -1569,7 +1567,7 @@
           }}
           title={`${t.label} (${t.key})`}
           aria-label={t.label}
-          class="flex h-7 w-7 items-center justify-center rounded-[6px] transition-colors {!liveTextOpen && tool === t.id
+          class="flex h-7 w-7 items-center justify-center rounded-[7px] transition-colors {!liveTextOpen && tool === t.id
             ? 'bg-[var(--kaptu-accent-soft)] text-[var(--kaptu-accent)]'
             : 'text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]'}"
         >
@@ -1590,7 +1588,7 @@
         </button>
       {/each}
 
-      <span class="mx-0.5 h-4 w-px bg-[var(--kaptu-border-subtle)]"></span>
+      <span class="mx-1 h-4 w-px bg-white/[0.08]"></span>
 
       <button
         type="button"
@@ -1598,23 +1596,23 @@
         onclick={() => void toggleLiveText()}
         title="Live Text OCR — Select & copy text directly on image (O)"
         aria-label="Live Text OCR"
-        class="flex h-7 items-center gap-1 rounded-[6px] px-2 text-[11px] font-medium transition-colors {liveTextOpen
+        class="flex h-7 items-center gap-1 rounded-[7px] px-2 text-[11px] font-medium transition-colors {liveTextOpen
           ? 'bg-[var(--kaptu-accent-soft)] text-[var(--kaptu-accent)]'
           : 'text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]'}"
       >
         <ScanText size={14} />
-        <span>Text</span>
+        <span>OCR</span>
       </button>
     </div>
 
-    <!-- Right: Deterministic Rust Export Actions + Window Controls -->
-    <div class="flex items-center gap-1.5">
+    <!-- Right: Export Actions + Close (clean ghost buttons, only Copy is highlighted) -->
+    <div class="flex items-center gap-1">
       <button
         type="button"
         disabled={exporting || !activeFrameKey}
         onclick={() => void handleExportCopy()}
-        title={`Render in Rust & Copy PNG (${modKeycap}C)`}
-        class="flex items-center gap-1.5 rounded-[var(--kaptu-radius-sm)] bg-[var(--kaptu-accent)] px-3 py-1.5 text-xs font-semibold text-slate-950 shadow-[var(--kaptu-accent-glow)] transition-opacity hover:opacity-90 active:scale-[0.97] disabled:opacity-40"
+        title={`Copy PNG (${modKeycap}C)`}
+        class="flex items-center gap-1.5 rounded-[var(--kaptu-radius-sm)] bg-[var(--kaptu-accent)] px-3 py-1.5 text-xs font-semibold text-slate-950 transition-opacity hover:opacity-90 active:scale-[0.97] disabled:opacity-40"
       >
         <Copy size={13} />
         <span>Copy</span>
@@ -1623,33 +1621,25 @@
         type="button"
         disabled={exporting || !activeFrameKey}
         onclick={() => void handleExportSave()}
-        title={`Render in Rust & Save (${modKeycap}S)`}
-        class="flex items-center gap-1 rounded-[var(--kaptu-radius-sm)] border border-[var(--kaptu-border-subtle)] bg-white/[0.02] px-2.5 py-1.5 text-xs text-[var(--kaptu-text-primary)] hover:bg-[var(--kaptu-surface-hover)] active:scale-[0.97] disabled:opacity-40"
+        title={`Save (${modKeycap}S)`}
+        aria-label="Save image"
+        class="flex h-7 w-7 items-center justify-center rounded-[var(--kaptu-radius-sm)] text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)] active:scale-[0.97] disabled:opacity-40"
       >
-        <Download size={13} />
-        <span>Save</span>
+        <Download size={14} />
       </button>
       <button
         type="button"
         disabled={exporting || !activeFrameKey}
         onclick={() => void handleExportPin()}
-        title="Render & Pin to Screen"
+        title="Pin to Screen"
         aria-label="Pin annotated screenshot"
-        class="flex h-7 w-7 items-center justify-center rounded-[var(--kaptu-radius-sm)] border border-[var(--kaptu-border-subtle)] text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)] disabled:opacity-40"
+        class="flex h-7 w-7 items-center justify-center rounded-[var(--kaptu-radius-sm)] text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)] disabled:opacity-40"
       >
-        <Pin size={13} />
+        <Pin size={14} />
       </button>
 
-      <span class="mx-0.5 h-4 w-px bg-[var(--kaptu-border-subtle)]"></span>
+      <span class="mx-0.5 h-4 w-px bg-white/[0.08]"></span>
 
-      <button
-        type="button"
-        onclick={minimizeWindow}
-        aria-label="Minimize editor"
-        class="flex h-7 w-7 items-center justify-center rounded-[var(--kaptu-radius-sm)] text-[var(--kaptu-text-muted)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]"
-      >
-        <Minus size={13} />
-      </button>
       <button
         type="button"
         onclick={closeWindow}
@@ -1956,16 +1946,13 @@
         <div
           class="kaptu-hud absolute bottom-4 left-1/2 flex -translate-x-1/2 items-center gap-2 rounded-[var(--kaptu-radius-pill)] px-3 py-1.5"
         >
-          <span class="kaptu-mono-nums text-xs text-[var(--kaptu-text-secondary)]">
-            Crop {Math.round(cropDraft.width)} × {Math.round(cropDraft.height)}
-          </span>
           <button
             type="button"
             onclick={applyCropDraft}
             class="flex items-center gap-1 rounded-full bg-[var(--kaptu-accent)] px-3 py-1 text-xs font-semibold text-slate-950"
           >
             <Check size={12} />
-            <span>Apply</span>
+            <span>Apply Crop</span>
           </button>
           <button
             type="button"
@@ -2020,54 +2007,54 @@
       {/if}
     </div>
 
-    <!-- Right Inspector Sidebar (Style & Background Beautifier) -->
+    <!-- Right Inspector Sidebar (flat hairline layout — no nested card boxes) -->
     <aside
-      class="flex w-72 shrink-0 flex-col border-l border-[var(--kaptu-border-subtle)] bg-[rgba(15,16,20,0.92)]"
+      class="flex w-64 shrink-0 flex-col border-l border-white/[0.07] bg-[rgba(15,16,20,0.92)]"
     >
       <!-- Inspector Tabs -->
-      <div class="grid grid-cols-2 border-b border-[var(--kaptu-border-subtle)] p-1.5">
+      <div class="grid grid-cols-2 border-b border-white/[0.07] px-2 py-1.5">
         <button
           type="button"
           onclick={() => (inspectorTab = "style")}
           class="flex items-center justify-center gap-1.5 rounded-[var(--kaptu-radius-sm)] py-1.5 text-xs font-medium transition-colors {inspectorTab === 'style'
-            ? 'bg-[var(--kaptu-accent-soft)] text-[var(--kaptu-accent)]'
-            : 'text-[var(--kaptu-text-secondary)] hover:text-[var(--kaptu-text-primary)]'}"
+            ? 'bg-white/[0.08] text-[var(--kaptu-text-primary)]'
+            : 'text-[var(--kaptu-text-muted)] hover:text-[var(--kaptu-text-primary)]'}"
         >
-          <SlidersHorizontal size={13} />
+          <SlidersHorizontal size={12} />
           <span>Annotate</span>
         </button>
         <button
           type="button"
           onclick={() => (inspectorTab = "background")}
           class="flex items-center justify-center gap-1.5 rounded-[var(--kaptu-radius-sm)] py-1.5 text-xs font-medium transition-colors {inspectorTab === 'background'
-            ? 'bg-[var(--kaptu-accent-soft)] text-[var(--kaptu-accent)]'
-            : 'text-[var(--kaptu-text-secondary)] hover:text-[var(--kaptu-text-primary)]'}"
+            ? 'bg-white/[0.08] text-[var(--kaptu-text-primary)]'
+            : 'text-[var(--kaptu-text-muted)] hover:text-[var(--kaptu-text-primary)]'}"
         >
-          <Sparkles size={13} />
+          <Sparkles size={12} />
           <span>Background</span>
         </button>
       </div>
 
-      <div class="flex flex-1 flex-col gap-4 overflow-y-auto p-4">
+      <div class="flex flex-1 flex-col gap-4 overflow-y-auto px-4 py-3.5">
         {#if inspectorTab === "style"}
-          <!-- Active Tool / Selection Context Header -->
-          <div class="flex items-center justify-between rounded-[var(--kaptu-radius-sm)] border border-[var(--kaptu-border-subtle)] bg-white/[0.03] px-2.5 py-1.5">
-            <span class="text-[11px] font-semibold text-[var(--kaptu-text-primary)]">
+          <!-- Quiet Tool / Selection Title (no box wrapper) -->
+          <div class="flex items-baseline justify-between">
+            <span class="text-xs font-semibold text-[var(--kaptu-text-primary)]">
               {TOOL_TITLES[inspectorTarget]}
             </span>
-            <span class="rounded bg-white/[0.06] px-1.5 py-0.5 text-[10px] font-medium text-[var(--kaptu-text-muted)]">
-              {selectedItem ? "Selected" : "Tool"}
-            </span>
+            {#if selectedItem}
+              <span class="text-[10.5px] text-[var(--kaptu-accent)]">Selected</span>
+            {/if}
           </div>
 
           {#if inspectorTarget === "select"}
-            <p class="rounded-[var(--kaptu-radius-md)] border border-dashed border-[var(--kaptu-border-subtle)] bg-black/20 p-3 text-[11.5px] leading-relaxed text-[var(--kaptu-text-muted)]">
-              Click any annotation on the canvas to select and adjust its style, drag to move, drag corners to resize, or press <span class="kaptu-kbd">Del</span> to remove.
+            <p class="text-[11.5px] leading-relaxed text-[var(--kaptu-text-muted)]">
+              Click any annotation to restyle, drag to move or resize, or press <span class="kaptu-kbd">Del</span> to remove.
             </p>
           {:else if inspectorTarget === "crop"}
-            <div class="flex flex-col gap-2.5 rounded-[var(--kaptu-radius-md)] border border-[var(--kaptu-border-subtle)] bg-black/20 p-3">
-              <p class="text-[11.5px] leading-relaxed text-[var(--kaptu-text-secondary)]">
-                Drag directly on the image to choose the crop area, then press <span class="kaptu-kbd">Enter</span> or click <strong>Apply</strong>.
+            <div class="flex flex-col gap-2.5">
+              <p class="text-[11.5px] leading-relaxed text-[var(--kaptu-text-muted)]">
+                Drag on the image to choose the crop area, then press <span class="kaptu-kbd">Enter</span>.
               </p>
               {#if cropDraft && cropDraft.width >= 8 && cropDraft.height >= 8}
                 <button
@@ -2076,14 +2063,14 @@
                   class="flex items-center justify-center gap-1.5 rounded-[var(--kaptu-radius-sm)] bg-[var(--kaptu-accent)] px-3 py-1.5 text-xs font-semibold text-slate-950"
                 >
                   <Check size={13} />
-                  <span>Apply Crop ({Math.round(cropDraft.width)} × {Math.round(cropDraft.height)})</span>
+                  <span>Apply Crop</span>
                 </button>
               {/if}
               {#if scene.crop}
                 <button
                   type="button"
                   onclick={resetCrop}
-                  class="flex items-center justify-center gap-1.5 rounded-[var(--kaptu-radius-sm)] border border-[var(--kaptu-border-subtle)] bg-white/[0.04] px-3 py-1.5 text-xs text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]"
+                  class="flex items-center justify-center gap-1.5 rounded-[var(--kaptu-radius-sm)] bg-white/[0.05] px-3 py-1.5 text-xs text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)] hover:text-[var(--kaptu-text-primary)]"
                 >
                   <RotateCcw size={12} />
                   <span>Reset Crop</span>
@@ -2092,26 +2079,23 @@
             </div>
           {/if}
 
-          <!-- Irreversible Zero-Leakage Privacy Redaction Controls (ONLY for Redact / Mosaic / Frosted) -->
+          <!-- Irreversible Zero-Leakage Privacy Redaction Controls (flat inline flow) -->
           {#if showRedactionControls}
-            <div class="flex flex-col gap-2.5 rounded-[var(--kaptu-radius-md)] border border-emerald-400/20 bg-emerald-500/[0.05] p-2.5">
+            <div class="flex flex-col gap-3">
               <div class="flex items-center justify-between">
-                <span class="flex items-center gap-1.5 text-[11px] font-semibold text-emerald-300">
-                  <ShieldCheck size={13} />
-                  <span>Irreversible Redact</span>
-                </span>
-                <span class="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[9.5px] font-medium text-emerald-300">
-                  0-Leak
+                <span class="flex items-center gap-1.5 text-[11px] font-medium text-emerald-300/90">
+                  <ShieldCheck size={12} />
+                  <span>Zero-Leak Redact</span>
                 </span>
               </div>
 
-              <div class="grid grid-cols-3 gap-1">
+              <div class="grid grid-cols-3 gap-1 rounded-[8px] bg-white/[0.04] p-0.5">
                 <button
                   type="button"
                   onclick={() => switchRedactionStyle("redact")}
                   class="rounded-[6px] py-1 text-[11px] font-medium transition-colors {inspectorTarget === 'redact'
-                    ? 'bg-emerald-400/20 text-emerald-200 ring-1 ring-emerald-400/40'
-                    : 'bg-white/[0.04] text-[var(--kaptu-text-secondary)] hover:bg-white/[0.08]'}"
+                    ? 'bg-emerald-400/20 text-emerald-200'
+                    : 'text-[var(--kaptu-text-secondary)] hover:text-[var(--kaptu-text-primary)]'}"
                 >
                   Solid
                 </button>
@@ -2119,8 +2103,8 @@
                   type="button"
                   onclick={() => switchRedactionStyle("pixelate")}
                   class="rounded-[6px] py-1 text-[11px] font-medium transition-colors {inspectorTarget === 'pixelate'
-                    ? 'bg-emerald-400/20 text-emerald-200 ring-1 ring-emerald-400/40'
-                    : 'bg-white/[0.04] text-[var(--kaptu-text-secondary)] hover:bg-white/[0.08]'}"
+                    ? 'bg-emerald-400/20 text-emerald-200'
+                    : 'text-[var(--kaptu-text-secondary)] hover:text-[var(--kaptu-text-primary)]'}"
                 >
                   Mosaic
                 </button>
@@ -2128,8 +2112,8 @@
                   type="button"
                   onclick={() => switchRedactionStyle("blur")}
                   class="rounded-[6px] py-1 text-[11px] font-medium transition-colors {inspectorTarget === 'blur'
-                    ? 'bg-emerald-400/20 text-emerald-200 ring-1 ring-emerald-400/40'
-                    : 'bg-white/[0.04] text-[var(--kaptu-text-secondary)] hover:bg-white/[0.08]'}"
+                    ? 'bg-emerald-400/20 text-emerald-200'
+                    : 'text-[var(--kaptu-text-secondary)] hover:text-[var(--kaptu-text-primary)]'}"
                 >
                   Frosted
                 </button>
@@ -2138,8 +2122,8 @@
               {#if inspectorTarget === "pixelate"}
                 <label class="flex flex-col gap-1 text-xs">
                   <div class="flex justify-between text-[11px] text-[var(--kaptu-text-secondary)]">
-                    <span>Mosaic Tile Size</span>
-                    <span class="kaptu-mono-nums">{pixelateBlockSize}px</span>
+                    <span>Tile Size</span>
+                    <span class="kaptu-mono-nums text-[var(--kaptu-text-muted)]">{pixelateBlockSize}px</span>
                   </div>
                   <input
                     type="range"
@@ -2155,8 +2139,8 @@
               {:else if inspectorTarget === "blur"}
                 <label class="flex flex-col gap-1 text-xs">
                   <div class="flex justify-between text-[11px] text-[var(--kaptu-text-secondary)]">
-                    <span>Frosted Texture</span>
-                    <span class="kaptu-mono-nums">{blurRadius}px</span>
+                    <span>Frost Amount</span>
+                    <span class="kaptu-mono-nums text-[var(--kaptu-text-muted)]">{blurRadius}px</span>
                   </div>
                   <input
                     type="range"
@@ -2170,10 +2154,6 @@
                   />
                 </label>
               {/if}
-
-              <p class="text-[10.5px] leading-snug text-emerald-200/70">
-                Drag inside an existing block to move it, or drag corners to resize.
-              </p>
             </div>
           {/if}
 
@@ -2285,17 +2265,17 @@
           {#if showCounterControl}
             <div class="flex items-center justify-between text-xs">
               <span class="text-[var(--kaptu-text-secondary)]">Next Step #</span>
-              <div class="flex items-center gap-1">
+              <div class="flex items-center gap-1 rounded-[7px] bg-white/[0.04] p-0.5">
                 <button
                   type="button"
                   onclick={() => (counterNext = Math.max(1, counterNext - 1))}
-                  class="h-6 w-6 rounded border border-[var(--kaptu-border-subtle)] text-xs hover:bg-[var(--kaptu-surface-hover)]"
+                  class="h-6 w-6 rounded-[5px] text-xs text-[var(--kaptu-text-secondary)] hover:bg-white/[0.08] hover:text-[var(--kaptu-text-primary)]"
                 >-</button>
-                <span class="kaptu-mono-nums min-w-[28px] text-center font-medium">{counterNext}</span>
+                <span class="kaptu-mono-nums min-w-[26px] text-center font-medium">{counterNext}</span>
                 <button
                   type="button"
                   onclick={() => (counterNext += 1)}
-                  class="h-6 w-6 rounded border border-[var(--kaptu-border-subtle)] text-xs hover:bg-[var(--kaptu-surface-hover)]"
+                  class="h-6 w-6 rounded-[5px] text-xs text-[var(--kaptu-text-secondary)] hover:bg-white/[0.08] hover:text-[var(--kaptu-text-primary)]"
                 >+</button>
               </div>
             </div>
@@ -2303,14 +2283,14 @@
 
           <!-- Selected Item Actions -->
           {#if selectedItem}
-            <div class="mt-auto flex items-center justify-between border-t border-[var(--kaptu-border-subtle)] pt-3">
+            <div class="mt-auto flex items-center justify-between border-t border-white/[0.07] pt-3">
               <span class="text-[11px] text-[var(--kaptu-text-muted)]">
                 {TOOL_TITLES[selectedItem.kind]}
               </span>
               <button
                 type="button"
                 onclick={deleteSelected}
-                class="flex items-center gap-1 rounded-[var(--kaptu-radius-sm)] bg-[rgba(244,63,94,0.16)] px-2.5 py-1 text-xs font-medium text-[var(--kaptu-danger)] hover:bg-[rgba(244,63,94,0.24)]"
+                class="flex items-center gap-1 rounded-[var(--kaptu-radius-sm)] bg-[rgba(244,63,94,0.14)] px-2.5 py-1 text-xs font-medium text-[var(--kaptu-danger)] hover:bg-[rgba(244,63,94,0.24)]"
               >
                 <Trash2 size={12} />
                 <span>Delete</span>
@@ -2318,8 +2298,8 @@
             </div>
           {/if}
         {:else}
-          <!-- Background Beautifier Tab -->
-          <label class="flex cursor-pointer items-center justify-between rounded-[var(--kaptu-radius-md)] border border-[var(--kaptu-border-subtle)] bg-white/[0.03] px-3 py-2.5 text-xs font-medium">
+          <!-- Background Beautifier Tab (flat open flow) -->
+          <label class="flex cursor-pointer items-center justify-between py-0.5 text-xs font-medium text-[var(--kaptu-text-primary)]">
             <span>Enable Background</span>
             <input
               type="checkbox"
@@ -2331,7 +2311,7 @@
 
           <!-- Original Curated Gradient & Solid Presets -->
           <div class="flex flex-col gap-2">
-            <span class="text-[11px] font-medium text-[var(--kaptu-text-secondary)]">Presets</span>
+            <span class="text-[11px] font-medium text-[var(--kaptu-text-muted)]">Presets</span>
             <div class="grid grid-cols-5 gap-1.5">
               {#each BACKGROUND_PRESETS as preset (preset.id)}
                 {@const active = background.enabled && background.preset_id === preset.id}
@@ -2345,20 +2325,20 @@
                     fitZoomToStage();
                   }}
                   style="background: {fillToCss(preset.fill)};"
-                  class="h-9 rounded-[7px] border transition-all hover:scale-105 {active
-                    ? 'border-white ring-2 ring-[var(--kaptu-accent)]'
-                    : 'border-white/15'}"
+                  class="h-8 rounded-[7px] transition-all hover:scale-105 {active
+                    ? 'ring-2 ring-[var(--kaptu-accent)]'
+                    : 'ring-1 ring-white/10'}"
                 ></button>
               {/each}
             </div>
           </div>
 
           <!-- Beautifier Geometry Sliders -->
-          <div class="flex flex-col gap-3 border-t border-[var(--kaptu-border-subtle)] pt-3">
+          <div class="flex flex-col gap-3 border-t border-white/[0.07] pt-3">
             <label class="flex flex-col gap-1">
               <div class="flex justify-between text-[11px] text-[var(--kaptu-text-secondary)]">
                 <span>Padding</span>
-                <span class="kaptu-mono-nums">{background.padding}px</span>
+                <span class="kaptu-mono-nums text-[var(--kaptu-text-muted)]">{background.padding}px</span>
               </div>
               <input type="range" min="0" max="160" step="4" bind:value={background.padding} class="accent-[var(--kaptu-accent)]" />
             </label>
@@ -2366,7 +2346,7 @@
             <label class="flex flex-col gap-1">
               <div class="flex justify-between text-[11px] text-[var(--kaptu-text-secondary)]">
                 <span>Inset</span>
-                <span class="kaptu-mono-nums">{background.inset}px</span>
+                <span class="kaptu-mono-nums text-[var(--kaptu-text-muted)]">{background.inset}px</span>
               </div>
               <input type="range" min="0" max="32" step="2" bind:value={background.inset} class="accent-[var(--kaptu-accent)]" />
             </label>
@@ -2374,7 +2354,7 @@
             <label class="flex flex-col gap-1">
               <div class="flex justify-between text-[11px] text-[var(--kaptu-text-secondary)]">
                 <span>Corner Radius</span>
-                <span class="kaptu-mono-nums">{background.corner_radius}px</span>
+                <span class="kaptu-mono-nums text-[var(--kaptu-text-muted)]">{background.corner_radius}px</span>
               </div>
               <input type="range" min="0" max="36" step="2" bind:value={background.corner_radius} class="accent-[var(--kaptu-accent)]" />
             </label>
@@ -2382,7 +2362,7 @@
             <label class="flex flex-col gap-1">
               <div class="flex justify-between text-[11px] text-[var(--kaptu-text-secondary)]">
                 <span>Drop Shadow</span>
-                <span class="kaptu-mono-nums">{background.shadow_blur}px</span>
+                <span class="kaptu-mono-nums text-[var(--kaptu-text-muted)]">{background.shadow_blur}px</span>
               </div>
               <input type="range" min="0" max="64" step="2" bind:value={background.shadow_blur} class="accent-[var(--kaptu-accent)]" />
             </label>
@@ -2390,16 +2370,16 @@
             <label class="flex flex-col gap-1">
               <div class="flex justify-between text-[11px] text-[var(--kaptu-text-secondary)]">
                 <span>Shadow Opacity</span>
-                <span class="kaptu-mono-nums">{Math.round(background.shadow_opacity * 100)}%</span>
+                <span class="kaptu-mono-nums text-[var(--kaptu-text-muted)]">{Math.round(background.shadow_opacity * 100)}%</span>
               </div>
               <input type="range" min="0" max="0.85" step="0.05" bind:value={background.shadow_opacity} class="accent-[var(--kaptu-accent)]" />
             </label>
           </div>
 
           <!-- Aspect Ratio -->
-          <div class="flex flex-col gap-1.5 border-t border-[var(--kaptu-border-subtle)] pt-3">
-            <span class="text-[11px] text-[var(--kaptu-text-secondary)]">Aspect Ratio</span>
-            <div class="grid grid-cols-5 gap-1">
+          <div class="flex flex-col gap-1.5 border-t border-white/[0.07] pt-3">
+            <span class="text-[11px] text-[var(--kaptu-text-muted)]">Aspect Ratio</span>
+            <div class="grid grid-cols-5 gap-0.5 rounded-[8px] bg-white/[0.04] p-0.5">
               {#each ASPECT_RATIOS as ratio (ratio.value)}
                 <button
                   type="button"
@@ -2408,9 +2388,9 @@
                     background.aspect_ratio = ratio.value;
                     fitZoomToStage();
                   }}
-                  class="kaptu-mono-nums rounded-[6px] border py-1 text-[10.5px] transition-colors {background.aspect_ratio === ratio.value
-                    ? 'border-[var(--kaptu-border-accent)] bg-[var(--kaptu-accent-soft)] font-medium text-[var(--kaptu-accent)]'
-                    : 'border-[var(--kaptu-border-subtle)] bg-black/25 text-[var(--kaptu-text-secondary)] hover:bg-[var(--kaptu-surface-hover)]'}"
+                  class="kaptu-mono-nums rounded-[6px] py-1 text-[10.5px] transition-colors {background.aspect_ratio === ratio.value
+                    ? 'bg-[var(--kaptu-accent-soft)] font-medium text-[var(--kaptu-accent)]'
+                    : 'text-[var(--kaptu-text-secondary)] hover:text-[var(--kaptu-text-primary)]'}"
                 >
                   {ratio.label}
                 </button>
@@ -2419,19 +2399,19 @@
           </div>
 
           <!-- Export Format -->
-          <div class="flex flex-col gap-2 border-t border-[var(--kaptu-border-subtle)] pt-3">
+          <div class="flex flex-col gap-2 border-t border-white/[0.07] pt-3">
             <div class="flex items-center justify-between text-[11px] text-[var(--kaptu-text-secondary)]">
               <span>Save Format</span>
-              <div class="flex gap-1">
+              <div class="flex gap-0.5 rounded-[7px] bg-white/[0.04] p-0.5">
                 <button
                   type="button"
                   onclick={() => (exportFormat = "png")}
-                  class="rounded px-2 py-0.5 text-[10.5px] {exportFormat === 'png' ? 'bg-[var(--kaptu-accent-soft)] text-[var(--kaptu-accent)]' : 'text-[var(--kaptu-text-muted)]'}"
+                  class="rounded-[5px] px-2 py-0.5 text-[10.5px] {exportFormat === 'png' ? 'bg-[var(--kaptu-accent-soft)] text-[var(--kaptu-accent)]' : 'text-[var(--kaptu-text-muted)]'}"
                 >PNG</button>
                 <button
                   type="button"
                   onclick={() => (exportFormat = "jpeg")}
-                  class="rounded px-2 py-0.5 text-[10.5px] {exportFormat === 'jpeg' ? 'bg-[var(--kaptu-accent-soft)] text-[var(--kaptu-accent)]' : 'text-[var(--kaptu-text-muted)]'}"
+                  class="rounded-[5px] px-2 py-0.5 text-[10.5px] {exportFormat === 'jpeg' ? 'bg-[var(--kaptu-accent-soft)] text-[var(--kaptu-accent)]' : 'text-[var(--kaptu-text-muted)]'}"
                 >JPEG</button>
               </div>
             </div>
@@ -2464,8 +2444,10 @@
             : 'border-[var(--kaptu-border-subtle)] opacity-65 hover:opacity-100'}"
         >
           <img
-            src={frameUrl(doc.frameKey)}
+            src={thumbUrl(doc.frameKey)}
             alt={`Capture ${idx + 1}`}
+            loading="lazy"
+            decoding="async"
             class="max-h-full max-w-full object-contain"
           />
           <span

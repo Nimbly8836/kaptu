@@ -15,6 +15,44 @@ use crate::{KaptuError, Result};
 const THUMB_MAX_WIDTH: u32 = 480;
 const THUMB_MAX_HEIGHT: u32 = 540;
 
+/// Downscale an already-decoded RGBA8 capture directly into a compact JPEG thumbnail
+/// (zero PNG re-decode overhead!). Returns `None` if dimensions are invalid.
+pub fn encode_rgba_preview_thumbnail(
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+    max_w: u32,
+    max_h: u32,
+) -> Option<Vec<u8>> {
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let img = image::DynamicImage::ImageRgba8(image::RgbaImage::from_raw(width, height, rgba)?);
+    let cropped = if height > width.saturating_mul(3) {
+        let band_h = width.saturating_mul(3).min(height);
+        img.crop_imm(0, 0, width, band_h)
+    } else {
+        img
+    };
+    let (cw, ch) = (cropped.width(), cropped.height());
+    let scale = (f64::from(max_w) / f64::from(cw))
+        .min(f64::from(max_h) / f64::from(ch))
+        .min(1.0);
+    let tw = ((f64::from(cw) * scale).round() as u32).max(1);
+    let th = ((f64::from(ch) * scale).round() as u32).max(1);
+    let resized = if tw < cw || th < ch {
+        cropped.resize_exact(tw, th, FilterType::Triangle)
+    } else {
+        cropped
+    };
+    let rgb = resized.to_rgb8();
+    let mut out = Cursor::new(Vec::with_capacity(24 * 1024));
+    let mut enc = JpegEncoder::new_with_quality(&mut out, 84);
+    enc.encode(rgb.as_raw(), tw, th, image::ExtendedColorType::Rgb8)
+        .ok()?;
+    Some(out.into_inner())
+}
+
 /// Downscale a large PNG screenshot into a compact JPEG thumbnail (max `max_w × max_h`) for
 /// 3×3 Gallery grid cards and Quick Access corner previews, avoiding decoding 33 MB 4K bitmaps
 /// inside WebViews. Returns original bytes when the source is already small.
@@ -134,6 +172,20 @@ impl HistoryStore {
         self.root_dir
             .join("thumbs")
             .join(format!("{}.jpg", id.simple()))
+    }
+
+    /// Pre-compute and cache a lightweight 480×540 JPEG thumbnail directly from in-memory RGBA8
+    /// pixels so Quick Access & 3×3 Gallery never have to re-decode a 4K PNG from disk.
+    pub fn write_thumbnail_from_rgba(&self, id: Uuid, width: u32, height: u32, rgba: Vec<u8>) {
+        if let Some(thumb_bytes) =
+            encode_rgba_preview_thumbnail(width, height, rgba, THUMB_MAX_WIDTH, THUMB_MAX_HEIGHT)
+        {
+            let thumb_path = self.thumb_path_for(id);
+            if let Some(parent) = thumb_path.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            let _ = fs::write(&thumb_path, &thumb_bytes);
+        }
     }
 
     /// Return a lightweight disk-cached preview thumbnail (max 480×540 JPEG) for `frame_key`,

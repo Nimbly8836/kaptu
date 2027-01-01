@@ -38,7 +38,7 @@
   let modifierStyle = $state<ModifierStyle>("ctrl");
   let showKeystrokes = $state(true);
   let showMouseClicks = $state(true);
-  let keystrokeMode = $state<KeystrokeDisplayMode>("all_keys");
+  let keystrokeMode = $state<KeystrokeDisplayMode>("shortcuts_only");
   let cursorHaloEnabled = $state(false);
   let displayOrigin = $state({ x: 0, y: 0 });
   let displayLogicalSize = $state({ w: 0, h: 0 });

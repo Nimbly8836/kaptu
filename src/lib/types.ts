@@ -73,6 +73,7 @@ export interface RecordingSpec {
   show_mouse_clicks: boolean;
   record_microphone: boolean;
   record_system_audio: boolean;
+  keystroke_mode?: KeystrokeDisplayMode;
 }
 
 export interface RecordingProgress {
@@ -84,6 +85,7 @@ export interface RecordingProgress {
   format: RecordingFormat;
   show_keystrokes: boolean;
   show_mouse_clicks: boolean;
+  keystroke_mode?: KeystrokeDisplayMode;
   encoder: string;
   hint: string | null;
 }
@@ -194,6 +196,9 @@ export interface QuickAccessItem {
   copied: boolean;
   saved_path: string | null;
   frame_key: string;
+  media_type?: HistoryMediaType;
+  duration_ms?: number | null;
+  media_path?: string | null;
 }
 
 export type HistoryMediaType = "image" | "video" | "gif";

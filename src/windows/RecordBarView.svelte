@@ -11,13 +11,15 @@
   } from "@lucide/svelte";
   import {
     getRecordingProgress,
+    getUiPlatformInfo,
     stopRecording,
     toggleRecordingHud,
     toggleRecordingPause,
   } from "../lib/ipc";
-  import type { RecordingProgress } from "../lib/types";
+  import type { ModifierStyle, RecordingProgress } from "../lib/types";
 
   let progress = $state<RecordingProgress | null>(null);
+  let modifierStyle = $state<ModifierStyle>("ctrl");
   let stopping = $state(false);
   const isTauri = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -41,7 +43,9 @@
   onMount(() => {
     let unlisten: (() => void) | null = null;
     void (async () => {
-      progress = await getRecordingProgress();
+      const [initial, info] = await Promise.all([getRecordingProgress(), getUiPlatformInfo()]);
+      progress = initial;
+      modifierStyle = info.modifier_style;
       if (isTauri()) {
         unlisten = await listen<RecordingProgress | null>("kaptu://recording-progress", (event) => {
           progress = event.payload;
@@ -110,28 +114,58 @@
           {/if}
         </button>
 
-        <button
-          type="button"
-          onpointerdown={(e) => {
-            if (e.button === 0 && progress) {
-              e.preventDefault();
-              e.stopPropagation();
-              void toggleRecordingHud({ showKeystrokes: !progress.show_keystrokes });
-            }
-          }}
-          onclick={(e) => {
-            if (e.detail === 0 && progress) {
-              void toggleRecordingHud({ showKeystrokes: !progress.show_keystrokes });
-            }
-          }}
-          title="Toggle keystroke overlay"
-          aria-label="Toggle keystroke overlay"
-          class="flex h-7 w-7 items-center justify-center rounded-full transition-colors {progress.show_keystrokes
-            ? 'bg-[var(--kaptu-accent-soft)] text-[var(--kaptu-accent)]'
-            : 'text-[var(--kaptu-text-muted)] hover:bg-[var(--kaptu-surface-hover)]'}"
-        >
-          <Keyboard size={13} />
-        </button>
+        <div class="flex items-center rounded-full {progress.show_keystrokes ? 'bg-[var(--kaptu-accent-soft)]' : ''}">
+          <button
+            type="button"
+            onpointerdown={(e) => {
+              if (e.button === 0 && progress) {
+                e.preventDefault();
+                e.stopPropagation();
+                void toggleRecordingHud({ showKeystrokes: !progress.show_keystrokes });
+              }
+            }}
+            onclick={(e) => {
+              if (e.detail === 0 && progress) {
+                void toggleRecordingHud({ showKeystrokes: !progress.show_keystrokes });
+              }
+            }}
+            title="Toggle keystroke overlay"
+            aria-label="Toggle keystroke overlay"
+            class="flex h-7 w-7 items-center justify-center rounded-full transition-colors {progress.show_keystrokes
+              ? 'text-[var(--kaptu-accent)]'
+              : 'text-[var(--kaptu-text-muted)] hover:bg-[var(--kaptu-surface-hover)]'}"
+          >
+            <Keyboard size={13} />
+          </button>
+          {#if progress.show_keystrokes}
+            {@const isShortcutsOnly = (progress.keystroke_mode ?? "shortcuts_only") === "shortcuts_only"}
+            <button
+              type="button"
+              onpointerdown={(e) => {
+                if (e.button === 0 && progress) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  void toggleRecordingHud({
+                    keystrokeMode: isShortcutsOnly ? "all_keys" : "shortcuts_only",
+                  });
+                }
+              }}
+              onclick={(e) => {
+                if (e.detail === 0 && progress) {
+                  void toggleRecordingHud({
+                    keystrokeMode: isShortcutsOnly ? "all_keys" : "shortcuts_only",
+                  });
+                }
+              }}
+              title={isShortcutsOnly
+                ? "Modifiers & shortcuts only — click to show all keys"
+                : "All keys — click to show modifiers & shortcuts only"}
+              class="kaptu-mono-nums mr-1 rounded-full bg-black/35 px-1.5 py-0.5 text-[9.5px] font-semibold text-[var(--kaptu-accent)] transition-colors hover:bg-black/55"
+            >
+              {isShortcutsOnly ? (modifierStyle === "meta" ? "⌘" : "⌃") : "Aa"}
+            </button>
+          {/if}
+        </div>
 
         <button
           type="button"
