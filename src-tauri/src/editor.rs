@@ -125,11 +125,7 @@ pub fn export_pin(
     state.frames.insert_png(pin_frame_key.clone(), png_bytes);
 
     let label = format!("pin-{}", pin_id.simple());
-    let scale = (520.0 / (w.max(1) as f64)).min(1.0);
-    let win_w = ((w as f64) * scale).clamp(180.0, 760.0);
-    let win_h = ((h as f64) * scale).clamp(120.0, 560.0);
-
-    crate::platform::create_and_show_pin_window(app, &label, &pin_frame_key, win_w, win_h)?;
+    crate::platform::create_and_show_pin_window(app, &label, &pin_frame_key, w, h, 720.0, 540.0)?;
 
     info!(frame_key, w, h, "pinned annotated capture");
     Ok(EditorExportResult {

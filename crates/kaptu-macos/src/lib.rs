@@ -10,7 +10,9 @@ mod ocr;
 
 use std::sync::Arc;
 
-pub use input::MacOsEventTapMonitor;
+pub use input::{
+    MacOsEventTapMonitor, MacOsPermissionStatus, check_macos_permissions, request_macos_permission,
+};
 pub use ocr::MacOsOcrBackend;
 
 use kaptu_core::{
@@ -557,6 +559,7 @@ impl OverlaySurface for MacOsOverlaySurface {
         use objc2_foundation::{NSPoint, NSRect, NSSize};
 
         let win = Self::ns_window(handle)?;
+        let was_opaque = win.isOpaque();
         let current = win.styleMask();
         let desired = current
             | NSWindowStyleMask::Titled
@@ -565,9 +568,12 @@ impl OverlaySurface for MacOsOverlaySurface {
         let style_changed = desired != current;
         if style_changed {
             win.setStyleMask(desired);
-            win.setOpaque(false);
-            win.setHasShadow(false);
+            win.setOpaque(was_opaque);
+            if !was_opaque {
+                win.setHasShadow(false);
+            }
         }
+        win.setIgnoresMouseEvents(false);
         win.setTitlebarAppearsTransparent(true);
         win.setTitleVisibility(NSWindowTitleVisibility::Hidden);
 
@@ -597,6 +603,138 @@ impl OverlaySurface for MacOsOverlaySurface {
             let _ = win.makeFirstResponder(Some(responder));
         }
         Ok(())
+    }
+
+    fn configure_pin_window(&self, handle: &OverlayHandle) -> Result<()> {
+        use std::sync::Once;
+
+        use block2::RcBlock;
+        use core::ptr::NonNull;
+        use objc2_app_kit::{
+            NSColor, NSEvent, NSEventMask, NSFloatingWindowLevel, NSResponder, NSWindowButton,
+            NSWindowCollectionBehavior, NSWindowStyleMask, NSWindowTitleVisibility,
+        };
+        use objc2_foundation::{MainThreadMarker, NSPoint, NSRect, NSSize};
+
+        static PIN_DRAG_MONITOR: Once = Once::new();
+
+        let win = Self::ns_window(handle)?;
+        let current = win.styleMask();
+        let desired = current
+            | NSWindowStyleMask::Titled
+            | NSWindowStyleMask::Closable
+            | NSWindowStyleMask::Resizable
+            | NSWindowStyleMask::FullSizeContentView;
+        let style_changed = desired != current;
+        if style_changed {
+            win.setStyleMask(desired);
+        }
+
+        // Solid opaque NSWindow eliminates WindowServer per-pixel alpha recompositing
+        // (~8x GPU overhead on ProMotion 120Hz Apple Silicon) while getting crisp native
+        // hardware rounded corners and cached drop shadow for free.
+        let bg = NSColor::colorWithSRGBRed_green_blue_alpha(
+            18.0 / 255.0,
+            20.0 / 255.0,
+            28.0 / 255.0,
+            1.0,
+        );
+        win.setOpaque(true);
+        win.setBackgroundColor(Some(&bg));
+        win.setHasShadow(true);
+        win.setIgnoresMouseEvents(false);
+        win.setMovable(true);
+        win.setLevel(NSFloatingWindowLevel);
+        win.setHidesOnDeactivate(false);
+        win.setCollectionBehavior(
+            NSWindowCollectionBehavior::CanJoinAllSpaces
+                | NSWindowCollectionBehavior::FullScreenAuxiliary,
+        );
+        win.setTitlebarAppearsTransparent(true);
+        win.setTitleVisibility(NSWindowTitleVisibility::Hidden);
+
+        if let Some(close_btn) = win.standardWindowButton(NSWindowButton::CloseButton) {
+            close_btn.setHidden(false);
+            close_btn.setEnabled(true);
+            close_btn.setAlphaValue(0.0);
+            close_btn.setFrame(NSRect::new(
+                NSPoint::new(-200.0, 0.0),
+                NSSize::new(1.0, 1.0),
+            ));
+        }
+        for kind in [
+            NSWindowButton::MiniaturizeButton,
+            NSWindowButton::ZoomButton,
+        ] {
+            if let Some(btn) = win.standardWindowButton(kind) {
+                btn.setHidden(true);
+            }
+        }
+
+        if style_changed && let Some(content) = win.contentView() {
+            let responder: &NSResponder = &content;
+            let _ = win.makeFirstResponder(Some(responder));
+        }
+
+        // Install one process-wide native AppKit local LeftMouseDown monitor so dragging
+        // any `Kaptu Pin` window starts synchronously on Frame 0 via `performWindowDragWithEvent`
+        // with ZERO WKWebView IPC roundtrip or stale `currentEvent` stutter.
+        PIN_DRAG_MONITOR.call_once(|| {
+            let handler = RcBlock::new(|event_ptr: NonNull<NSEvent>| -> *mut NSEvent {
+                // SAFETY: AppKit invokes local monitors synchronously on the main thread with a valid NSEvent.
+                let ev: &NSEvent = unsafe { event_ptr.as_ref() };
+                if ev.clickCount() != 1 {
+                    return event_ptr.as_ptr();
+                }
+                let Some(mtm) = MainThreadMarker::new() else {
+                    return event_ptr.as_ptr();
+                };
+                let Some(target_win) = ev.window(mtm) else {
+                    return event_ptr.as_ptr();
+                };
+                if target_win.title().to_string() != "Kaptu Pin" {
+                    return event_ptr.as_ptr();
+                }
+
+                let size = target_win
+                    .contentView()
+                    .map(|view| view.bounds().size)
+                    .unwrap_or_else(|| target_win.frame().size);
+                let loc = ev.locationInWindow();
+                let edge = 6.0;
+                let in_resize_border = loc.x < edge
+                    || loc.x > size.width - edge
+                    || loc.y < edge
+                    || loc.y > size.height - edge;
+                // Reserve top-right floating action controls (Copy / Opacity / Close) in AppKit
+                // bottom-left coordinates so 1st-click buttons pass through cleanly to WKWebView.
+                let in_controls = loc.x >= (size.width - 116.0) && loc.y >= (size.height - 44.0);
+                if in_resize_border || in_controls {
+                    return event_ptr.as_ptr();
+                }
+
+                target_win.performWindowDragWithEvent(ev);
+                std::ptr::null_mut()
+            });
+
+            if let Some(monitor) = unsafe {
+                NSEvent::addLocalMonitorForEventsMatchingMask_handler(
+                    NSEventMask::LeftMouseDown,
+                    &handler,
+                )
+            } {
+                std::mem::forget(monitor);
+            }
+            std::mem::forget(handler);
+        });
+
+        Ok(())
+    }
+
+    fn set_window_opacity(&self, handle: &OverlayHandle, opacity: f64) -> Result<bool> {
+        let win = Self::ns_window(handle)?;
+        win.setAlphaValue(opacity.clamp(0.2, 1.0));
+        Ok(true)
     }
 }
 

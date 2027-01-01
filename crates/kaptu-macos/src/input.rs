@@ -4,21 +4,67 @@ use std::sync::Arc;
 use kaptu_core::KaptuError;
 use kaptu_core::{InputEvent, InputMonitor, InputMonitorGuard, Result};
 
+/// Live macOS TCC privacy permission status for Kaptu's core capture & HUD features.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MacOsPermissionStatus {
+    pub screen_recording: bool,
+    pub input_monitoring: bool,
+    pub accessibility: bool,
+}
+
+/// Query current macOS TCC permissions without triggering any system prompts.
+pub fn check_macos_permissions() -> MacOsPermissionStatus {
+    #[cfg(target_os = "macos")]
+    {
+        imp::check_permissions()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        MacOsPermissionStatus {
+            screen_recording: true,
+            input_monitoring: true,
+            accessibility: true,
+        }
+    }
+}
+
+/// Trigger the native macOS permission prompt (if applicable) and open the matching
+/// System Settings → Privacy & Security pane (`screen_recording`, `input_monitoring`,
+/// or `accessibility`), then return the refreshed permission snapshot.
+pub fn request_macos_permission(kind: &str) -> MacOsPermissionStatus {
+    #[cfg(target_os = "macos")]
+    {
+        imp::request_permission(kind)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = kind;
+        check_macos_permissions()
+    }
+}
+
 /// macOS passive global keystroke & mouse-click monitor using CoreGraphics `CGEventTapCreate`
-/// (`kCGEventTapOptionListenOnly` — never intercepts or delays user input).
+/// (`kCGSessionEventTap` + `kCGEventTapOptionListenOnly`, with non-blocking channel dispatch,
+/// timeout auto-recovery, and Accessibility fallback).
 #[derive(Debug, Default)]
 pub struct MacOsEventTapMonitor;
 
 #[cfg(target_os = "macos")]
 mod imp {
     use std::ffi::c_void;
+    use std::process::Command;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
+    use std::sync::mpsc::SyncSender;
 
     use kaptu_core::{InputEvent, InputMonitorGuard, KaptuError, MouseButton, Result};
 
+    use super::MacOsPermissionStatus;
+
     const K_CG_HID_EVENT_TAP: u32 = 0;
+    const K_CG_SESSION_EVENT_TAP: u32 = 1;
     const K_CG_HEAD_INSERT_EVENT_TAP: u32 = 0;
+    const K_CG_EVENT_TAP_OPTION_DEFAULT: u32 = 0;
     const K_CG_EVENT_TAP_OPTION_LISTEN_ONLY: u32 = 1;
 
     const K_CG_EVENT_LEFT_MOUSE_DOWN: u32 = 1;
@@ -32,6 +78,8 @@ mod imp {
     const K_CG_EVENT_OTHER_MOUSE_DOWN: u32 = 25;
     const K_CG_EVENT_OTHER_MOUSE_UP: u32 = 26;
     const K_CG_EVENT_OTHER_MOUSE_DRAGGED: u32 = 27;
+    const K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT: u32 = 0xFFFF_FFFE;
+    const K_CG_EVENT_TAP_DISABLED_BY_USER_INPUT: u32 = 0xFFFF_FFFF;
 
     static LAST_MOVE_MS: AtomicI64 = AtomicI64::new(0);
 
@@ -58,6 +106,10 @@ mod imp {
 
     #[link(name = "CoreGraphics", kind = "framework")]
     unsafe extern "C" {
+        fn CGPreflightScreenCaptureAccess() -> bool;
+        fn CGRequestScreenCaptureAccess() -> bool;
+        fn CGPreflightListenEventAccess() -> bool;
+        fn CGRequestListenEventAccess() -> bool;
         fn CGEventTapCreate(
             tap: u32,
             place: u32,
@@ -72,9 +124,27 @@ mod imp {
         fn CGEventGetIntegerValueField(event: *mut c_void, field: u32) -> i64;
     }
 
+    #[link(name = "ApplicationServices", kind = "framework")]
+    unsafe extern "C" {
+        static kAXTrustedCheckOptionPrompt: *const c_void;
+        fn AXIsProcessTrusted() -> bool;
+        fn AXIsProcessTrustedWithOptions(options: *const c_void) -> bool;
+    }
+
     #[link(name = "CoreFoundation", kind = "framework")]
     unsafe extern "C" {
         static kCFRunLoopCommonModes: *const c_void;
+        static kCFBooleanTrue: *const c_void;
+        static kCFTypeDictionaryKeyCallBacks: u8;
+        static kCFTypeDictionaryValueCallBacks: u8;
+        fn CFDictionaryCreate(
+            allocator: *const c_void,
+            keys: *const *const c_void,
+            values: *const *const c_void,
+            num_values: isize,
+            key_callbacks: *const c_void,
+            value_callbacks: *const c_void,
+        ) -> *mut c_void;
         fn CFMachPortCreateRunLoopSource(
             allocator: *const c_void,
             port: *mut c_void,
@@ -87,8 +157,68 @@ mod imp {
         fn CFRelease(cf: *mut c_void);
     }
 
+    pub fn check_permissions() -> MacOsPermissionStatus {
+        // SAFETY: Stateless CoreGraphics / ApplicationServices preflight queries.
+        unsafe {
+            MacOsPermissionStatus {
+                screen_recording: CGPreflightScreenCaptureAccess(),
+                input_monitoring: CGPreflightListenEventAccess(),
+                accessibility: AXIsProcessTrusted(),
+            }
+        }
+    }
+
+    fn prompt_accessibility_permission() {
+        // SAFETY: Standard CoreFoundation dictionary with immortal Apple constants.
+        unsafe {
+            let keys = [kAXTrustedCheckOptionPrompt];
+            let values = [kCFBooleanTrue];
+            let opts = CFDictionaryCreate(
+                std::ptr::null(),
+                keys.as_ptr(),
+                values.as_ptr(),
+                1,
+                (&raw const kCFTypeDictionaryKeyCallBacks).cast::<c_void>(),
+                (&raw const kCFTypeDictionaryValueCallBacks).cast::<c_void>(),
+            );
+            if !opts.is_null() {
+                let _ = AXIsProcessTrustedWithOptions(opts);
+                CFRelease(opts);
+            }
+        }
+    }
+
+    fn open_privacy_pane(pane: &str) {
+        let url = format!("x-apple.systempreferences:com.apple.preference.security?{pane}");
+        let _ = Command::new("open").arg(url).spawn();
+    }
+
+    pub fn request_permission(kind: &str) -> MacOsPermissionStatus {
+        match kind {
+            "screen_recording" => {
+                unsafe {
+                    let _ = CGRequestScreenCaptureAccess();
+                }
+                open_privacy_pane("Privacy_ScreenCapture");
+            }
+            "input_monitoring" => {
+                unsafe {
+                    let _ = CGRequestListenEventAccess();
+                }
+                open_privacy_pane("Privacy_ListenEvent");
+            }
+            "accessibility" => {
+                prompt_accessibility_permission();
+                open_privacy_pane("Privacy_Accessibility");
+            }
+            _ => {}
+        }
+        check_permissions()
+    }
+
     struct TapContext {
-        callback: Arc<dyn Fn(InputEvent) + Send + Sync>,
+        tx: SyncSender<InputEvent>,
+        tap_ptr: AtomicUsize,
     }
 
     pub struct MacOsTapGuard {
@@ -170,7 +300,11 @@ mod imp {
             0x32 => "`",
             0x33 => "Backspace",
             0x35 => "Esc",
+            0x73 => "Home",
+            0x74 => "PgUp",
             0x75 => "Del",
+            0x77 => "End",
+            0x79 => "PgDn",
             0x7A => "F1",
             0x78 => "F2",
             0x63 => "F3",
@@ -197,11 +331,26 @@ mod imp {
         event: *mut c_void,
         user_info: *mut c_void,
     ) -> *mut c_void {
-        if user_info.is_null() || event.is_null() {
+        if user_info.is_null() {
             return event;
         }
         // SAFETY: `user_info` points to boxed `TapContext` alive for the lifetime of the run loop.
         let ctx = unsafe { &*(user_info as *const TapContext) };
+
+        // Automatically recover if macOS temporarily disables the tap on timeout or user input.
+        if event_type == K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT
+            || event_type == K_CG_EVENT_TAP_DISABLED_BY_USER_INPUT
+        {
+            let tap = ctx.tap_ptr.load(Ordering::Relaxed);
+            if tap != 0 {
+                unsafe { CGEventTapEnable(tap as *mut c_void, true) };
+            }
+            return event;
+        }
+
+        if event.is_null() {
+            return event;
+        }
 
         match event_type {
             K_CG_EVENT_LEFT_MOUSE_DOWN
@@ -213,7 +362,7 @@ mod imp {
                     K_CG_EVENT_RIGHT_MOUSE_DOWN => MouseButton::Right,
                     _ => MouseButton::Middle,
                 };
-                (ctx.callback)(InputEvent::MouseClick {
+                let _ = ctx.tx.try_send(InputEvent::MouseClick {
                     button,
                     x: pt.x,
                     y: pt.y,
@@ -227,7 +376,7 @@ mod imp {
                     K_CG_EVENT_RIGHT_MOUSE_UP => MouseButton::Right,
                     _ => MouseButton::Middle,
                 };
-                (ctx.callback)(InputEvent::MouseUp {
+                let _ = ctx.tx.try_send(InputEvent::MouseUp {
                     button,
                     x: pt.x,
                     y: pt.y,
@@ -243,7 +392,7 @@ mod imp {
                 if now - prev >= 16 {
                     LAST_MOVE_MS.store(now, Ordering::Relaxed);
                     let pt = unsafe { CGEventGetLocation(event) };
-                    (ctx.callback)(InputEvent::MouseMove {
+                    let _ = ctx.tx.try_send(InputEvent::MouseMove {
                         x: pt.x,
                         y: pt.y,
                         unix_ms: now,
@@ -268,7 +417,7 @@ mod imp {
                     if flags & FLAG_SHIFT != 0 {
                         modifiers.push("Shift".to_string());
                     }
-                    (ctx.callback)(InputEvent::KeyDown {
+                    let _ = ctx.tx.try_send(InputEvent::KeyDown {
                         key: key.to_string(),
                         modifiers,
                         unix_ms: now_unix_ms(),
@@ -286,7 +435,7 @@ mod imp {
     ) -> Result<Box<dyn InputMonitorGuard>> {
         let stop = Arc::new(AtomicBool::new(false));
         let run_loop_ptr = Arc::new(AtomicUsize::new(0));
-        let (tx, rx) = std::sync::mpsc::sync_channel::<Result<()>>(1);
+        let (tx_ready, rx_ready) = std::sync::mpsc::sync_channel::<Result<()>>(1);
 
         let rl_ref = run_loop_ptr.clone();
         std::thread::Builder::new()
@@ -304,12 +453,27 @@ mod imp {
                     | (1u64 << K_CG_EVENT_OTHER_MOUSE_DRAGGED)
                     | (1u64 << K_CG_EVENT_KEY_DOWN);
 
-                let ctx_box = Box::new(TapContext { callback });
+                // Decouple WebView IPC emission off the CoreGraphics callback thread so
+                // tap_callback always finishes in <2us and never trips macOS timeout disable.
+                let (ev_tx, ev_rx) = std::sync::mpsc::sync_channel::<InputEvent>(64);
+                let ctx_box = Box::new(TapContext {
+                    tx: ev_tx,
+                    tap_ptr: AtomicUsize::new(0),
+                });
                 let ctx_ptr = Box::into_raw(ctx_box);
 
-                let tap = unsafe {
+                let has_listen = unsafe { CGPreflightListenEventAccess() };
+                let has_ax = unsafe { AXIsProcessTrusted() };
+
+                // 1. Prefer `kCGSessionEventTap` + `kCGEventTapOptionListenOnly` (least-privilege
+                //    Input Monitoring; never requires root).
+                // 2. If user only granted Accessibility (not Input Monitoring), fall back to
+                //    `kCGSessionEventTap` + `kCGEventTapOptionDefault` (callback still returns
+                //    every event untouched and never blocks).
+                // 3. Final fallback: `kCGHIDEventTap` + `ListenOnly`.
+                let mut tap = unsafe {
                     CGEventTapCreate(
-                        K_CG_HID_EVENT_TAP,
+                        K_CG_SESSION_EVENT_TAP,
                         K_CG_HEAD_INSERT_EVENT_TAP,
                         K_CG_EVENT_TAP_OPTION_LISTEN_ONLY,
                         mask,
@@ -317,24 +481,73 @@ mod imp {
                         ctx_ptr as *mut c_void,
                     )
                 };
+                if tap.is_null() && has_ax {
+                    tap = unsafe {
+                        CGEventTapCreate(
+                            K_CG_SESSION_EVENT_TAP,
+                            K_CG_HEAD_INSERT_EVENT_TAP,
+                            K_CG_EVENT_TAP_OPTION_DEFAULT,
+                            mask,
+                            tap_callback,
+                            ctx_ptr as *mut c_void,
+                        )
+                    };
+                }
+                if tap.is_null() {
+                    tap = unsafe {
+                        CGEventTapCreate(
+                            K_CG_HID_EVENT_TAP,
+                            K_CG_HEAD_INSERT_EVENT_TAP,
+                            K_CG_EVENT_TAP_OPTION_LISTEN_ONLY,
+                            mask,
+                            tap_callback,
+                            ctx_ptr as *mut c_void,
+                        )
+                    };
+                }
 
                 if tap.is_null() {
                     let _ = unsafe { Box::from_raw(ctx_ptr) };
-                    let _ = tx.send(Err(KaptuError::Overlay(
-                        "Enable macOS Accessibility / Input Monitoring permission for Kaptu in System Settings → Privacy & Security to show keystrokes and mouse clicks.".to_string(),
+                    // Trigger the native macOS Input Monitoring prompt so Kaptu appears in
+                    // System Settings -> Privacy & Security -> Input Monitoring immediately.
+                    if !has_listen {
+                        unsafe {
+                            let _ = CGRequestListenEventAccess();
+                        }
+                    }
+                    tracing::warn!(
+                        has_listen,
+                        has_ax,
+                        "macOS CGEventTapCreate returned NULL — Input Monitoring or Accessibility permission required"
+                    );
+                    let _ = tx_ready.send(Err(KaptuError::Overlay(
+                        "Enable macOS Input Monitoring (or Accessibility) for Kaptu in System Settings → Privacy & Security, then reopen Kaptu to show keystrokes & clicks.".to_string(),
                     )));
                     return;
+                }
+
+                unsafe {
+                    (*ctx_ptr).tap_ptr.store(tap as usize, Ordering::Relaxed);
                 }
 
                 let source = unsafe { CFMachPortCreateRunLoopSource(std::ptr::null(), tap, 0) };
                 if source.is_null() {
                     unsafe { CFRelease(tap) };
                     let _ = unsafe { Box::from_raw(ctx_ptr) };
-                    let _ = tx.send(Err(KaptuError::Overlay(
+                    let _ = tx_ready.send(Err(KaptuError::Overlay(
                         "Failed to create CFRunLoopSource for CGEventTap".to_string(),
                     )));
                     return;
                 }
+
+                let dispatch_thread = std::thread::Builder::new()
+                    .name("kaptu-macos-input-dispatch".to_string())
+                    .spawn(move || {
+                        while let Ok(ev) = ev_rx.recv() {
+                            callback(ev);
+                        }
+                    })
+                    .ok();
 
                 let rl = unsafe { CFRunLoopGetCurrent() };
                 rl_ref.store(rl as usize, Ordering::SeqCst);
@@ -343,7 +556,7 @@ mod imp {
                     CGEventTapEnable(tap, true);
                 }
 
-                let _ = tx.send(Ok(()));
+                let _ = tx_ready.send(Ok(()));
 
                 unsafe {
                     CFRunLoopRun();
@@ -353,10 +566,13 @@ mod imp {
                     CFRelease(tap);
                     drop(Box::from_raw(ctx_ptr));
                 }
+                if let Some(handle) = dispatch_thread {
+                    let _ = handle.join();
+                }
             })
             .map_err(|err| KaptuError::Overlay(err.to_string()))?;
 
-        match rx.recv() {
+        match rx_ready.recv() {
             Ok(Ok(())) => Ok(Box::new(MacOsTapGuard { stop, run_loop_ptr })),
             Ok(Err(err)) => Err(err),
             Err(_) => Err(KaptuError::Overlay(

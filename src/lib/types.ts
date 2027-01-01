@@ -116,6 +116,15 @@ export interface InlineVideoSupport {
   hint: string | null;
 }
 
+export interface SystemPermissions {
+  supported: boolean;
+  screen_recording: boolean;
+  input_monitoring: boolean;
+  accessibility: boolean;
+}
+
+export type SystemPermissionKind = "screen_recording" | "input_monitoring" | "accessibility";
+
 export interface ShortcutBindingStatus {
   key: string;
   shortcut: string;

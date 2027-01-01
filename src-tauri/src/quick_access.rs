@@ -1198,11 +1198,15 @@ pub fn open_pin_for_item(app: &AppHandle, id: Uuid) -> Result<(), String> {
         return Ok(());
     }
 
-    let scale = (480.0 / (item.width.max(1) as f64)).min(1.0);
-    let win_w = ((item.width as f64) * scale).clamp(180.0, 720.0);
-    let win_h = ((item.height as f64) * scale).clamp(120.0, 540.0);
-
-    crate::platform::create_and_show_pin_window(app, &label, &item.frame_key, win_w, win_h)?;
+    crate::platform::create_and_show_pin_window(
+        app,
+        &label,
+        &item.frame_key,
+        item.width,
+        item.height,
+        640.0,
+        480.0,
+    )?;
     Ok(())
 }
 
@@ -1216,5 +1220,5 @@ pub fn open_media_for_item(app: &AppHandle, id: Uuid) -> Result<(), String> {
     if !std::path::Path::new(&path).exists() {
         return Err(format!("recording file no longer exists: {path}"));
     }
-    crate::updater::open_external_url(&path)
+    crate::platform::open_local_path(&path)
 }

@@ -19,7 +19,7 @@ use crate::capture_flow::{
 };
 use crate::editor::{self, EditorExportResult};
 use crate::gallery::{self, BatchSaveResult, PackZipResult};
-use crate::platform::{InlineVideoSupport, ModifierStyle, modifier_style};
+use crate::platform::{InlineVideoSupport, ModifierStyle, SystemPermissions, modifier_style};
 use crate::protocol::FrameStore;
 use crate::quick_access::{self, QuickAccessStore};
 use crate::record_flow::{self, ActiveRecording, InputHudConfigPayload};
@@ -543,6 +543,47 @@ pub fn toggle_recording_pause(app: AppHandle) -> Result<bool, String> {
 #[tauri::command]
 pub fn get_recording_progress(state: State<'_, AppState>) -> Option<RecordingProgress> {
     record_flow::current_recording_progress(&state)
+}
+
+#[tauri::command]
+pub fn get_system_permissions() -> SystemPermissions {
+    crate::platform::get_system_permissions()
+}
+
+#[tauri::command]
+pub fn request_system_permission(kind: String) -> SystemPermissions {
+    crate::platform::request_system_permission(&kind)
+}
+
+#[tauri::command]
+pub fn set_pin_opacity(window: tauri::WebviewWindow, opacity: f64) -> bool {
+    crate::platform::set_pin_window_opacity(&window, opacity)
+}
+
+#[tauri::command]
+pub async fn pin_copy_frame(app: AppHandle, frame_key: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        use tauri::Manager;
+        let state = app.state::<AppState>();
+        let bytes = state
+            .frames
+            .get_bytes(&frame_key)
+            .or_else(|| {
+                state
+                    .history
+                    .read_png_by_frame_key(&frame_key)
+                    .ok()
+                    .flatten()
+            })
+            .ok_or_else(|| "pinned image is no longer available".to_string())?;
+        state
+            .services
+            .clipboard
+            .write_png(&bytes)
+            .map_err(|err| err.to_string())
+    })
+    .await
+    .map_err(|err| err.to_string())?
 }
 
 #[tauri::command]

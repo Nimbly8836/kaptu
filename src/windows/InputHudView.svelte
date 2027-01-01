@@ -227,6 +227,7 @@
   }
 
   function applyHudConfig(cfg: InputHudConfig) {
+    viewportCssSize = { w: window.innerWidth || 1, h: window.innerHeight || 1 };
     showKeystrokes = cfg.show_keystrokes;
     showMouseClicks = cfg.show_mouse_clicks;
     keystrokeMode = cfg.keystroke_mode ?? "all_keys";

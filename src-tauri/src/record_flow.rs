@@ -28,6 +28,7 @@ use crate::platform::overlay_handle_for_window;
 use crate::platform::span_window_to_display;
 
 const RECORD_BAR_WIDTH: f64 = 440.0;
+const RECORD_BAR_WIDTH_WITH_HINT: f64 = 532.0;
 const RECORD_BAR_HEIGHT: f64 = 64.0;
 
 #[derive(Debug, Clone, Serialize)]
@@ -181,8 +182,8 @@ pub struct ActiveRecording {
     pub display: DisplayFrameMeta,
     pub selection: NormalizedRect,
     pub poster_png: Option<Vec<u8>>,
-    pub input_guard: Option<Box<dyn InputMonitorGuard>>,
-    pub hint: Option<String>,
+    pub input_guard: Mutex<Option<Box<dyn InputMonitorGuard>>>,
+    pub hint: Arc<Mutex<Option<String>>>,
     backend: Mutex<Option<RecorderBackendHandle>>,
 }
 
@@ -435,6 +436,10 @@ pub fn show_hud_layer(
                 WebviewUrl::App("index.html?view=input-hud".into()),
             )
             .title("Kaptu Input HUD")
+            .inner_size(
+                display_meta.logical_width.max(320.0),
+                display_meta.logical_height.max(200.0),
+            )
             .decorations(false)
             .transparent(true)
             .shadow(false)
@@ -559,8 +564,13 @@ fn show_record_bar_window(
 ) {
     let app_handle = app.clone();
     let display_meta = display.clone();
+    let bar_w = if progress.hint.is_some() {
+        RECORD_BAR_WIDTH_WITH_HINT
+    } else {
+        RECORD_BAR_WIDTH
+    };
     let (bar_x, bar_y) =
-        compute_floating_bar_position(display, selection, RECORD_BAR_WIDTH, RECORD_BAR_HEIGHT);
+        compute_floating_bar_position(display, selection, bar_w, RECORD_BAR_HEIGHT);
     let progress_payload = progress.clone();
 
     std::thread::spawn(move || {
@@ -571,7 +581,7 @@ fn show_record_bar_window(
                 WebviewUrl::App("index.html?view=record-bar".into()),
             )
             .title("Kaptu Recording")
-            .inner_size(RECORD_BAR_WIDTH, RECORD_BAR_HEIGHT)
+            .inner_size(bar_w, RECORD_BAR_HEIGHT)
             .decorations(false)
             .transparent(true)
             .shadow(false)
@@ -613,13 +623,7 @@ fn show_record_bar_window(
             let positioned = state
                 .services
                 .overlay
-                .position_floating_window(
-                    &handle,
-                    pos_x,
-                    pos_y,
-                    RECORD_BAR_WIDTH,
-                    RECORD_BAR_HEIGHT,
-                )
+                .position_floating_window(&handle, pos_x, pos_y, bar_w, RECORD_BAR_HEIGHT)
                 .unwrap_or(false);
             #[cfg(not(target_os = "linux"))]
             if !positioned {
@@ -638,6 +642,34 @@ fn show_record_bar_window(
             }
         });
     });
+}
+
+fn try_start_input_monitor(
+    app: &AppHandle,
+    show_keys: Arc<AtomicBool>,
+    show_clicks: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
+) -> Result<Box<dyn InputMonitorGuard>, String> {
+    let state = app.state::<AppState>();
+    let app_ev = app.clone();
+    state
+        .services
+        .input
+        .start(Arc::new(move |event: InputEvent| {
+            if paused.load(Ordering::Relaxed) {
+                return;
+            }
+            let allow = match &event {
+                InputEvent::KeyDown { .. } => show_keys.load(Ordering::Relaxed),
+                InputEvent::MouseClick { .. }
+                | InputEvent::MouseUp { .. }
+                | InputEvent::MouseMove { .. } => show_clicks.load(Ordering::Relaxed),
+            };
+            if allow && let Some(win) = app_ev.get_webview_window("input-hud") {
+                let _ = win.emit("kaptu://input-event", &event);
+            }
+        }))
+        .map_err(|err| err.to_string())
 }
 
 fn emit_record_bar_progress(app: &AppHandle, progress: Option<&RecordingProgress>) {
@@ -676,7 +708,7 @@ pub fn current_recording_progress(state: &AppState) -> Option<RecordingProgress>
         show_mouse_clicks: active.show_mouse_clicks.load(Ordering::Relaxed),
         keystroke_mode,
         encoder: active.encoder_name.clone(),
-        hint: active.hint.clone(),
+        hint: active.hint.lock().ok().and_then(|h| h.clone()),
     })
 }
 
@@ -781,31 +813,11 @@ pub fn start_recording(app: &AppHandle, spec: RecordingSpec) -> Result<Recording
     );
 
     let input_guard = if spec.show_keystrokes || spec.show_mouse_clicks {
-        let app_ev = app.clone();
-        let keys_flag = show_keys.clone();
-        let clicks_flag = show_clicks.clone();
-        let paused_flag = paused.clone();
-        match state
-            .services
-            .input
-            .start(Arc::new(move |event: InputEvent| {
-                if paused_flag.load(Ordering::Relaxed) {
-                    return;
-                }
-                let allow = match &event {
-                    InputEvent::KeyDown { .. } => keys_flag.load(Ordering::Relaxed),
-                    InputEvent::MouseClick { .. }
-                    | InputEvent::MouseUp { .. }
-                    | InputEvent::MouseMove { .. } => clicks_flag.load(Ordering::Relaxed),
-                };
-                if allow && let Some(win) = app_ev.get_webview_window("input-hud") {
-                    let _ = win.emit("kaptu://input-event", &event);
-                }
-            })) {
+        match try_start_input_monitor(app, show_keys.clone(), show_clicks.clone(), paused.clone()) {
             Ok(guard) => Some(guard),
             Err(err) => {
                 warn!(error = %err, "input monitor unavailable; continuing recording without key/click HUD");
-                hud_hint = Some(err.to_string());
+                hud_hint = Some(err);
                 None
             }
         }
@@ -858,6 +870,8 @@ pub fn start_recording(app: &AppHandle, spec: RecordingSpec) -> Result<Recording
         hint: hud_hint.clone(),
     };
 
+    let hint_shared = Arc::new(Mutex::new(hud_hint.clone()));
+
     if let Ok(mut guard) = state.active_recording.write() {
         *guard = Some(ActiveRecording {
             output_path,
@@ -874,8 +888,8 @@ pub fn start_recording(app: &AppHandle, spec: RecordingSpec) -> Result<Recording
             display: target.clone(),
             selection: spec.selection,
             poster_png,
-            input_guard,
-            hint: hud_hint.clone(),
+            input_guard: Mutex::new(input_guard),
+            hint: hint_shared.clone(),
             backend: Mutex::new(Some(backend_handle)),
         });
     }
@@ -883,11 +897,13 @@ pub fn start_recording(app: &AppHandle, spec: RecordingSpec) -> Result<Recording
     show_record_bar_window(app, &target, spec.selection, &initial_progress);
     write_recording_state_file(&recording_status_snapshot(app));
     refresh_omarchy_recording_indicator();
+    crate::tray::set_recording_indicator(app, true);
     notify_recording_started(actual_format, &encoder_name);
 
     // Timer thread tracks active (unpaused) elapsed milliseconds cleanly.
     let app_timer = app.clone();
     let mode_for_timer = keystroke_mode.clone();
+    let hint_for_timer = hint_shared.clone();
     std::thread::Builder::new()
         .name("kaptu-record-timer".to_string())
         .spawn(move || {
@@ -917,6 +933,7 @@ pub fn start_recording(app: &AppHandle, spec: RecordingSpec) -> Result<Recording
                     .lock()
                     .map(|m| *m)
                     .unwrap_or(KeystrokeDisplayMode::ShortcutsOnly);
+                let cur_hint = hint_for_timer.lock().ok().and_then(|h| h.clone());
                 let progress = RecordingProgress {
                     active: true,
                     paused: is_paused,
@@ -928,7 +945,7 @@ pub fn start_recording(app: &AppHandle, spec: RecordingSpec) -> Result<Recording
                     show_mouse_clicks: show_clicks.load(Ordering::Relaxed),
                     keystroke_mode: cur_mode,
                     encoder: encoder_name.clone(),
-                    hint: hud_hint.clone(),
+                    hint: cur_hint,
                 };
                 emit_record_bar_progress(&app_timer, Some(&progress));
             }
@@ -1766,7 +1783,7 @@ pub fn toggle_recording_pause(app: &AppHandle) -> Result<bool, String> {
         show_mouse_clicks: active.show_mouse_clicks.load(Ordering::Relaxed),
         keystroke_mode: cur_mode,
         encoder: active.encoder_name.clone(),
-        hint: active.hint.clone(),
+        hint: active.hint.lock().ok().and_then(|h| h.clone()),
     };
     emit_record_bar_progress(app, Some(&progress));
 
@@ -1817,6 +1834,36 @@ pub fn toggle_recording_hud(
         {
             *m_guard = mode;
         }
+        let keys_on = active.show_keystrokes.load(Ordering::Relaxed);
+        let clicks_on = active.show_mouse_clicks.load(Ordering::Relaxed);
+
+        // Lazily start or retry the global input monitor when turning Keys or Clicks ON
+        // mid-recording (e.g. if recording started with HUD off, or after granting permissions).
+        if (keys_on || clicks_on)
+            && let Ok(mut guard_slot) = active.input_guard.lock()
+            && guard_slot.is_none()
+        {
+            match try_start_input_monitor(
+                app,
+                active.show_keystrokes.clone(),
+                active.show_mouse_clicks.clone(),
+                active.paused.clone(),
+            ) {
+                Ok(new_guard) => {
+                    *guard_slot = Some(new_guard);
+                    if let Ok(mut h) = active.hint.lock() {
+                        *h = None;
+                    }
+                }
+                Err(err) => {
+                    warn!(error = %err, "input monitor still unavailable after HUD toggle");
+                    if let Ok(mut h) = active.hint.lock() {
+                        *h = Some(err);
+                    }
+                }
+            }
+        }
+
         let resolved_mode = active
             .keystroke_mode
             .lock()
@@ -1828,8 +1875,8 @@ pub fn toggle_recording_hud(
             .map(|cfg| cfg.general.recording_cursor_halo)
             .unwrap_or(false);
         let payload = InputHudConfigPayload {
-            show_keystrokes: active.show_keystrokes.load(Ordering::Relaxed),
-            show_mouse_clicks: active.show_mouse_clicks.load(Ordering::Relaxed),
+            show_keystrokes: keys_on,
+            show_mouse_clicks: clicks_on,
             keystroke_mode: resolved_mode,
             cursor_halo,
             display_x: active.display.logical_x,
@@ -1846,9 +1893,20 @@ pub fn toggle_recording_hud(
         if let Ok(mut hud_guard) = state.input_hud_config.write() {
             *hud_guard = Some(payload.clone());
         }
-        if let Some(win) = app.get_webview_window("input-hud") {
-            let _ = win.emit("kaptu://input-hud-config", &payload);
-        }
+        let exclude_from_capture = !keys_on && !clicks_on;
+        let app_hud = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if let Some(win) = app_hud.get_webview_window("input-hud") {
+                let handle = overlay_handle_for_window(&win);
+                let _ = app_hud
+                    .state::<AppState>()
+                    .services
+                    .overlay
+                    .set_capture_excluded(&handle, exclude_from_capture);
+                let _ = win.emit("kaptu://input-hud-config", &payload);
+            }
+        });
+        let cur_hint = active.hint.lock().ok().and_then(|h| h.clone());
         let progress = RecordingProgress {
             active: true,
             paused: active.paused.load(Ordering::Relaxed),
@@ -1856,11 +1914,11 @@ pub fn toggle_recording_hud(
             width: active.width,
             height: active.height,
             format: active.format,
-            show_keystrokes: active.show_keystrokes.load(Ordering::Relaxed),
-            show_mouse_clicks: active.show_mouse_clicks.load(Ordering::Relaxed),
+            show_keystrokes: keys_on,
+            show_mouse_clicks: clicks_on,
             keystroke_mode: resolved_mode,
             encoder: active.encoder_name.clone(),
-            hint: active.hint.clone(),
+            hint: cur_hint,
         };
         emit_record_bar_progress(app, Some(&progress));
     }
@@ -1882,7 +1940,9 @@ pub fn stop_recording(app: &AppHandle) -> Result<RecordingCompleteResult, String
 
     active.stop_timer.store(true, Ordering::SeqCst);
     active.paused.store(false, Ordering::SeqCst);
-    drop(active.input_guard);
+    if let Ok(mut guard_slot) = active.input_guard.lock() {
+        drop(guard_slot.take());
+    }
 
     let duration_ms = active.elapsed_ms.load(Ordering::Relaxed);
 
@@ -1980,6 +2040,7 @@ pub fn stop_recording(app: &AppHandle) -> Result<RecordingCompleteResult, String
 
     clear_recording_state_file();
     refresh_omarchy_recording_indicator();
+    crate::tray::set_recording_indicator(app, false);
     if size_bytes > 0 {
         notify_recording_saved(
             &path_str,

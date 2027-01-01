@@ -137,6 +137,18 @@ pub trait OverlaySurface: Send + Sync {
         Ok(())
     }
 
+    /// Apply OS-specific native optimizations for a floating `Kaptu Pin` window (e.g.
+    /// hardware-composited opaque `NSWindow` + zero-IPC AppKit drag monitor on macOS).
+    fn configure_pin_window(&self, _handle: &OverlayHandle) -> Result<()> {
+        Ok(())
+    }
+
+    /// Set native window opacity (`0.2..=1.0`) directly in the OS compositor when supported.
+    /// Returns `Ok(true)` when applied natively.
+    fn set_window_opacity(&self, _handle: &OverlayHandle, _opacity: f64) -> Result<bool> {
+        Ok(false)
+    }
+
     /// Synchronously prepare OS window-manager rules (e.g. Hyprland `float + pin`)
     /// immediately BEFORE creating/showing a `Kaptu Pin` window so it floats from frame 0.
     fn prepare_floating_pin(&self, _width: f64, _height: f64) -> Result<()> {

@@ -24,6 +24,8 @@ import type {
   RecordingSpec,
   ScrollProgress,
   ShortcutBindingStatus,
+  SystemPermissionKind,
+  SystemPermissions,
   UiPlatformInfo,
   UpdateActionResult,
   UpdateCheckResult,
@@ -106,7 +108,7 @@ export async function getUiPlatformInfo(): Promise<UiPlatformInfo> {
       modifier_style: "ctrl",
       config_path: "~/.config/kaptu/config.toml",
       supports_global_shortcuts: false,
-      app_version: "0.2.8",
+      app_version: "0.2.9",
     };
   }
   return invoke<UiPlatformInfo>("get_ui_platform_info");
@@ -121,6 +123,37 @@ export async function probeInlineVideoSupport(): Promise<InlineVideoSupport> {
     };
   }
   return invoke<InlineVideoSupport>("probe_inline_video_support");
+}
+
+export async function getSystemPermissions(): Promise<SystemPermissions> {
+  if (!isTauriRuntime()) {
+    return {
+      supported: false,
+      screen_recording: true,
+      input_monitoring: true,
+      accessibility: true,
+    };
+  }
+  return invoke<SystemPermissions>("get_system_permissions");
+}
+
+export async function requestSystemPermission(
+  kind: SystemPermissionKind,
+): Promise<SystemPermissions> {
+  if (!isTauriRuntime()) {
+    return getSystemPermissions();
+  }
+  return invoke<SystemPermissions>("request_system_permission", { kind });
+}
+
+export async function setPinOpacity(opacity: number): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  return invoke<boolean>("set_pin_opacity", { opacity });
+}
+
+export async function pinCopyFrame(frameKey: string): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("pin_copy_frame", { frameKey });
 }
 
 export async function getShortcutStatuses(): Promise<ShortcutBindingStatus[]> {
@@ -297,8 +330,8 @@ export async function quickAccessCursorInside(): Promise<boolean> {
 export async function checkForUpdates(): Promise<UpdateCheckResult> {
   if (!isTauriRuntime()) {
     return {
-      current_version: "0.2.8",
-      latest_version: "0.2.8",
+      current_version: "0.2.9",
+      latest_version: "0.2.9",
       update_available: false,
       release_url: "https://github.com/Nimbly8836/kaptu/releases/latest",
       release_notes: "",

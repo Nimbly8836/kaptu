@@ -204,30 +204,7 @@ pub fn open_media_record(app: &AppHandle, id: Uuid) -> Result<(), String> {
         .or(rec.saved_path.as_deref())
         .ok_or_else(|| "recording file not found on disk".to_string())?;
 
-    #[cfg(target_os = "macos")]
-    {
-        std::process::Command::new("open")
-            .arg(media_path)
-            .spawn()
-            .map_err(|err| err.to_string())?;
-    }
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        std::process::Command::new("cmd")
-            .creation_flags(0x0800_0000)
-            .args(["/C", "start", "", media_path])
-            .spawn()
-            .map_err(|err| err.to_string())?;
-    }
-    #[cfg(target_os = "linux")]
-    {
-        std::process::Command::new("xdg-open")
-            .arg(media_path)
-            .spawn()
-            .map_err(|err| err.to_string())?;
-    }
-    Ok(())
+    crate::platform::open_local_path(media_path)
 }
 
 pub fn save_records(app: &AppHandle, ids: &[Uuid]) -> Result<BatchSaveResult, String> {
@@ -465,10 +442,14 @@ pub fn open_pin_for_record(app: &AppHandle, id: Uuid) -> Result<(), String> {
         return Ok(());
     }
 
-    let scale = (480.0 / (rec.width.max(1) as f64)).min(1.0);
-    let win_w = ((rec.width as f64) * scale).clamp(180.0, 720.0);
-    let win_h = ((rec.height as f64) * scale).clamp(120.0, 540.0);
-
-    crate::platform::create_and_show_pin_window(app, &label, &rec.frame_key, win_w, win_h)?;
+    crate::platform::create_and_show_pin_window(
+        app,
+        &label,
+        &rec.frame_key,
+        rec.width,
+        rec.height,
+        640.0,
+        480.0,
+    )?;
     Ok(())
 }

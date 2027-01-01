@@ -14,6 +14,7 @@
     RefreshCw,
     RotateCcw,
     ScanText,
+    Shield,
     SlidersHorizontal,
     Terminal,
     X,
@@ -26,10 +27,12 @@
     formatShortcut,
     getConfig,
     getShortcutStatuses,
+    getSystemPermissions,
     getUiPlatformInfo,
     installAppUpdate,
     openExternalUrl,
     quickAccessPreviewPlacement,
+    requestSystemPermission,
     saveConfig,
     setGlobalShortcutsPaused,
   } from "../lib/ipc";
@@ -40,6 +43,8 @@
     ScreenCorner,
     ShortcutBindingStatus,
     ShortcutConfig,
+    SystemPermissionKind,
+    SystemPermissions,
     UpdateCheckResult,
   } from "../lib/types";
 
@@ -143,6 +148,42 @@ o.launch_on_start("kaptu daemon")`;
   let updateInstalling = $state(false);
   let updateInfo = $state<UpdateCheckResult | null>(null);
   let updateError = $state<string | null>(null);
+  let permissions = $state<SystemPermissions | null>(null);
+
+  const PERMISSION_ITEMS: { key: SystemPermissionKind; label: string; desc: string }[] = [
+    {
+      key: "screen_recording",
+      label: "Screen Recording",
+      desc: "Required for screenshots, scrolling capture, and screen recording",
+    },
+    {
+      key: "input_monitoring",
+      label: "Input Monitoring",
+      desc: "Required for live keystroke & mouse-click HUD during recording",
+    },
+    {
+      key: "accessibility",
+      label: "Accessibility",
+      desc: "Recommended for global shortcuts & fallback input capture",
+    },
+  ];
+
+  async function refreshPermissions() {
+    try {
+      permissions = await getSystemPermissions();
+    } catch {
+      // Ignore outside desktop runtime
+    }
+  }
+
+  async function handleRequestPermission(kind: SystemPermissionKind) {
+    try {
+      permissions = await requestSystemPermission(kind);
+      statusMessage = "Opened macOS Privacy & Security settings — reopen Kaptu if prompted";
+    } catch (err) {
+      statusMessage = `Permission request failed: ${String(err)}`;
+    }
+  }
 
   function indexStatuses(list: ShortcutBindingStatus[]): Record<string, ShortcutBindingStatus> {
     const map: Record<string, ShortcutBindingStatus> = {};
@@ -169,25 +210,43 @@ o.launch_on_start("kaptu daemon")`;
     }
   }
 
-  onMount(async () => {
-    try {
-      const [platform, loadedConfig] = await Promise.all([getUiPlatformInfo(), getConfig()]);
-      configPath = platform.config_path;
-      modifierStyle = platform.modifier_style;
-      supportsGlobalShortcuts = platform.supports_global_shortcuts;
-      appVersion = platform.app_version;
-      config = loadedConfig;
-      if (platform.modifier_style === "meta") {
-        guideOs = "macos";
-      } else if (platform.config_path.includes(":\\")) {
-        guideOs = "windows";
-      } else {
-        guideOs = "linux";
+  onMount(() => {
+    const onFocus = () => {
+      if (permissions?.supported) {
+        void refreshPermissions();
       }
-      await refreshShortcutStatuses();
-    } catch (err) {
-      statusMessage = `Failed to initialize: ${String(err)}`;
-    }
+    };
+    window.addEventListener("focus", onFocus);
+
+    void (async () => {
+      try {
+        const [platform, loadedConfig, perms] = await Promise.all([
+          getUiPlatformInfo(),
+          getConfig(),
+          getSystemPermissions(),
+        ]);
+        configPath = platform.config_path;
+        modifierStyle = platform.modifier_style;
+        supportsGlobalShortcuts = platform.supports_global_shortcuts;
+        appVersion = platform.app_version;
+        config = loadedConfig;
+        permissions = perms;
+        if (platform.modifier_style === "meta") {
+          guideOs = "macos";
+        } else if (platform.config_path.includes(":\\")) {
+          guideOs = "windows";
+        } else {
+          guideOs = "linux";
+        }
+        await refreshShortcutStatuses();
+      } catch (err) {
+        statusMessage = `Failed to initialize: ${String(err)}`;
+      }
+    })();
+
+    return () => {
+      window.removeEventListener("focus", onFocus);
+    };
   });
 
   onDestroy(() => {
@@ -463,6 +522,86 @@ o.launch_on_start("kaptu daemon")`;
 
   <div class="flex flex-1 flex-col gap-4 overflow-y-auto p-5">
     {#if activeTab === "general"}
+      {#if permissions?.supported}
+        {@const allGranted =
+          permissions.screen_recording &&
+          permissions.input_monitoring &&
+          permissions.accessibility}
+        {#if allGranted}
+          <div
+            class="flex items-center justify-between gap-2 rounded-[var(--kaptu-radius-md)] border border-emerald-400/20 bg-emerald-500/[0.06] px-3.5 py-2 text-xs"
+          >
+            <div class="flex items-center gap-2 text-emerald-300">
+              <Shield size={13} />
+              <span>macOS Permissions granted (Screen Recording · Input Monitoring · Accessibility)</span>
+            </div>
+            <button
+              type="button"
+              onclick={() => void refreshPermissions()}
+              title="Re-check macOS permissions"
+              class="flex h-6 w-6 items-center justify-center rounded text-[var(--kaptu-text-muted)] transition-colors hover:bg-white/10 hover:text-[var(--kaptu-text-primary)]"
+            >
+              <RefreshCw size={11} />
+            </button>
+          </div>
+        {:else}
+          <section
+            class="flex flex-col gap-2.5 rounded-[var(--kaptu-radius-md)] border border-amber-400/30 bg-amber-500/[0.07] p-3.5"
+          >
+            <div class="flex items-center justify-between gap-2">
+              <div class="flex items-center gap-2 text-xs font-semibold text-amber-200">
+                <AlertTriangle size={14} class="text-amber-400" />
+                <span>macOS Permissions Required</span>
+              </div>
+              <button
+                type="button"
+                onclick={() => void refreshPermissions()}
+                class="flex items-center gap-1 rounded-[var(--kaptu-radius-sm)] border border-white/10 bg-black/25 px-2 py-1 text-[11px] text-[var(--kaptu-text-secondary)] transition-colors hover:text-[var(--kaptu-text-primary)]"
+              >
+                <RefreshCw size={11} />
+                <span>Refresh</span>
+              </button>
+            </div>
+
+            <div class="flex flex-col divide-y divide-white/[0.06]">
+              {#each PERMISSION_ITEMS as item (item.key)}
+                {@const granted = permissions[item.key]}
+                <div class="flex items-center justify-between gap-3 py-2 first:pt-0.5 last:pb-0.5">
+                  <div class="min-w-0">
+                    <div class="flex items-center gap-2 text-xs font-medium text-[var(--kaptu-text-primary)]">
+                      <span>{item.label}</span>
+                      {#if granted}
+                        <span class="inline-flex items-center gap-0.5 rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300">
+                          <Check size={10} /> Granted
+                        </span>
+                      {:else}
+                        <span class="rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">
+                          Not Granted
+                        </span>
+                      {/if}
+                    </div>
+                    <div class="text-[11px] text-[var(--kaptu-text-muted)]">{item.desc}</div>
+                  </div>
+                  {#if !granted}
+                    <button
+                      type="button"
+                      onclick={() => void handleRequestPermission(item.key)}
+                      class="shrink-0 rounded-[var(--kaptu-radius-sm)] border border-amber-400/35 bg-amber-500/20 px-2.5 py-1 text-[11px] font-semibold text-amber-100 transition-colors hover:bg-amber-500/30"
+                    >
+                      Grant…
+                    </button>
+                  {/if}
+                </div>
+              {/each}
+            </div>
+
+            <p class="text-[11px] text-[var(--kaptu-text-muted)]">
+              After enabling Screen Recording or Input Monitoring in System Settings, macOS may require quitting and reopening Kaptu for the change to take effect.
+            </p>
+          </section>
+        {/if}
+      {/if}
+
       <!-- Quick Actions -->
       <section class="flex flex-col gap-2.5">
         <div class="flex items-center justify-between">

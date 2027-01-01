@@ -98,6 +98,91 @@ pub enum ModifierStyle {
     Ctrl,
 }
 
+/// OS privacy permission status snapshot (actively queried on macOS TCC; reported as
+/// `supported: false` on Linux/Windows where no TCC preflight panel is required).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct SystemPermissions {
+    pub supported: bool,
+    pub screen_recording: bool,
+    pub input_monitoring: bool,
+    pub accessibility: bool,
+}
+
+/// Query current OS privacy permissions without prompting.
+pub fn get_system_permissions() -> SystemPermissions {
+    #[cfg(target_os = "macos")]
+    {
+        let status = kaptu_macos::check_macos_permissions();
+        SystemPermissions {
+            supported: true,
+            screen_recording: status.screen_recording,
+            input_monitoring: status.input_monitoring,
+            accessibility: status.accessibility,
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        SystemPermissions {
+            supported: false,
+            screen_recording: true,
+            input_monitoring: true,
+            accessibility: true,
+        }
+    }
+}
+
+/// Request a specific OS privacy permission (`screen_recording`, `input_monitoring`,
+/// or `accessibility`) and open the relevant System Settings pane on macOS.
+pub fn request_system_permission(kind: &str) -> SystemPermissions {
+    #[cfg(target_os = "macos")]
+    {
+        let status = kaptu_macos::request_macos_permission(kind);
+        SystemPermissions {
+            supported: true,
+            screen_recording: status.screen_recording,
+            input_monitoring: status.input_monitoring,
+            accessibility: status.accessibility,
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = kind;
+        get_system_permissions()
+    }
+}
+
+/// Open a local file or media path in the user's default system application.
+pub fn open_local_path(path: &str) -> Result<(), String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("empty file path".to_string());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(trimmed)
+            .spawn()
+            .map_err(|err| err.to_string())?;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("cmd")
+            .creation_flags(0x0800_0000)
+            .args(["/C", "start", "", trimmed])
+            .spawn()
+            .map_err(|err| err.to_string())?;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(trimmed)
+            .spawn()
+            .map_err(|err| err.to_string())?;
+    }
+    Ok(())
+}
+
 /// Runtime probe result determining whether the embedded WebView can safely mount
 /// an HTML `<video>` element for inline MP4 (H.264/AAC) playback.
 ///
@@ -400,37 +485,110 @@ pub fn configure_frameless_closable_window(window: &WebviewWindow) {
     });
 }
 
+/// Compute initial Pin window logical dimensions preserving exact image aspect ratio
+/// while keeping the window comfortably sized within `max_w × max_h`.
+pub fn compute_pin_window_size(img_w: u32, img_h: u32, max_w: f64, max_h: f64) -> (f64, f64) {
+    let w = f64::from(img_w.max(1));
+    let h = f64::from(img_h.max(1));
+    let mut scale = (max_w / w).min(max_h / h).min(1.0);
+    let mut out_w = w * scale;
+    let mut out_h = h * scale;
+
+    // Ensure tiny captures stay easy to grab/close while respecting max bounds.
+    let min_dim = 140.0;
+    if out_w < min_dim && out_h < min_dim {
+        let up = (min_dim / out_w.max(out_h)).min(max_w / w).min(max_h / h);
+        scale = scale.max(up);
+        out_w = w * scale;
+        out_h = h * scale;
+    }
+
+    (
+        out_w.round().clamp(120.0, max_w),
+        out_h.round().clamp(90.0, max_h),
+    )
+}
+
+/// Set native window opacity (`0.2..=1.0`) when supported by the OS compositor.
+pub fn set_pin_window_opacity(window: &WebviewWindow, opacity: f64) -> bool {
+    use tauri::Manager;
+
+    let clamped = opacity.clamp(0.2, 1.0);
+    let handle = overlay_handle_for_window(window);
+    window
+        .app_handle()
+        .state::<crate::commands::AppState>()
+        .services
+        .overlay
+        .set_window_opacity(&handle, clamped)
+        .unwrap_or(false)
+}
+
 /// Create and show a frameless, always-on-top, floating `Kaptu Pin` window.
 ///
 /// Synchronously prepares OS window-manager float+pin rules BEFORE building/showing the
 /// window (avoiding race conditions and stale post-reload rule caches on Hyprland), and
-/// triggers post-map verification so Pin windows NEVER open tiled.
+/// configures an opaque GPU-composited `NSWindow` + zero-IPC native drag monitor on macOS.
 pub fn create_and_show_pin_window(
     app: &tauri::AppHandle,
     label: &str,
     frame_key: &str,
-    win_w: f64,
-    win_h: f64,
+    img_w: u32,
+    img_h: u32,
+    max_w: f64,
+    max_h: f64,
 ) -> Result<(), String> {
     use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
+    let (win_w, win_h) = compute_pin_window_size(img_w, img_h, max_w, max_h);
     let state = app.state::<crate::commands::AppState>();
     let _ = state.services.overlay.prepare_floating_pin(win_w, win_h);
 
-    let url = format!("index.html?view=pin&frame={frame_key}");
-    let win = WebviewWindowBuilder::new(app, label, WebviewUrl::App(url.into()))
+    let url = format!("index.html?view=pin&frame={frame_key}&w={img_w}&h={img_h}");
+    let mut builder = WebviewWindowBuilder::new(app, label, WebviewUrl::App(url.into()))
         .title("Kaptu Pin")
         .inner_size(win_w, win_h)
+        .min_inner_size(120.0, 90.0)
         .always_on_top(true)
         .decorations(false)
-        .transparent(true)
-        .shadow(false)
         .skip_taskbar(true)
         .accept_first_mouse(true)
-        .visible(false)
-        .build()
-        .map_err(|err| err.to_string())?;
-    configure_frameless_closable_window(&win);
+        .visible(false);
+
+    #[cfg(target_os = "macos")]
+    {
+        builder = builder
+            .transparent(false)
+            .shadow(true)
+            .background_color(tauri::window::Color(18, 20, 28, 255));
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        builder = builder.transparent(true).shadow(false);
+    }
+
+    let win = builder.build().map_err(|err| err.to_string())?;
+
+    #[cfg(target_os = "macos")]
+    {
+        let app_main = app.clone();
+        let win_label = label.to_string();
+        let _ = app.run_on_main_thread(move || {
+            if let Some(w) = app_main.get_webview_window(&win_label) {
+                let handle = overlay_handle_for_window(&w);
+                let _ = app_main
+                    .state::<crate::commands::AppState>()
+                    .services
+                    .overlay
+                    .configure_pin_window(&handle);
+            }
+        });
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        configure_frameless_closable_window(&win);
+    }
+
     let _ = win.show();
     let _ = state.services.overlay.ensure_floating_pin(win_w, win_h);
     Ok(())
@@ -605,7 +763,22 @@ pub fn ensure_display_env() {
 
 #[cfg(test)]
 mod tests {
-    use super::{evaluate_gstreamer_elements, parse_gst_inspect_elements};
+    use super::{compute_pin_window_size, evaluate_gstreamer_elements, parse_gst_inspect_elements};
+
+    #[test]
+    fn pin_window_size_preserves_aspect_ratio_within_bounds() {
+        // 16:9 4K screenshot fits cleanly inside 640x480 without letterboxing.
+        let (w, h) = compute_pin_window_size(3840, 2160, 640.0, 480.0);
+        assert_eq!((w, h), (640.0, 360.0));
+
+        // Tall 9:16 portrait capture respects max_h while preserving 9:16 ratio.
+        let (pw, ph) = compute_pin_window_size(1080, 1920, 640.0, 480.0);
+        assert_eq!((pw, ph), (270.0, 480.0));
+
+        // Small capture stays at 1:1 if already >= 140px.
+        let (sw, sh) = compute_pin_window_size(300, 200, 640.0, 480.0);
+        assert_eq!((sw, sh), (300.0, 200.0));
+    }
 
     #[test]
     fn parses_gst_inspect_features_and_stops_before_blacklist() {

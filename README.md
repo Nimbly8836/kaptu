@@ -79,9 +79,17 @@ sudo usermod -aG input "$USER"
 
 1. 前往 [GitHub Releases](https://github.com/Nimbly8836/kaptu/releases/latest) 下载对应架构的 `.dmg`（Apple Silicon 选 `aarch64`，Intel 选 `x64`）。
 2. 将 `Kaptu.app` 拖入「应用程序（Applications）」。
-3. 首次启动在「系统设置 → 隐私与安全性」中允许运行，并按提示授予**屏幕录制**（及键鼠 HUD 所需的**辅助功能**）权限。
-4. 内置默认全局快捷键开箱即用（`⌥⇧S` 全功能截图、`⌥⇧H` 3×3 画廊），可在 **Settings → Shortcuts & CLI** 点击任意槽位直接录制修改或追加更多快捷键。
-5. **依赖说明**：截图、标注、画廊内嵌视频播放与 Vision OCR 均调用系统原生能力，零额外依赖；如需支持暂停/继续的 MP4 录屏，可选安装 `brew install ffmpeg`（未安装时支持系统 `screencapture` 及内置 GIF 录制）。
+3. **首次启动（Apple Silicon 必看）**：由于安装包尚未经 Apple 付费公证，Safari 下载后若弹窗提示 `“Kaptu” is damaged and can't be opened`（文件并未损坏），请点击 **Cancel**，然后在终端执行以下命令清除下载隔离标记即可正常打开：
+   ```bash
+   xattr -cr /Applications/Kaptu.app
+   ```
+   （如仍提示签名异常，补执行 `codesign --force --deep --sign - /Applications/Kaptu.app`。）
+4. 打开 Kaptu 后，可在设置页顶部的 **macOS Permissions** 面板一键授予以下权限（授权后如系统提示请重启 Kaptu 生效）：
+   - **Screen Recording（屏幕录制）**：截图、长截图与录屏必需。
+   - **Input Monitoring（输入监控）**：录屏键鼠可视化 HUD（按键胶囊与点击涟漪）必需。
+   - **Accessibility（辅助功能）**：全局快捷键与输入监听回退推荐开启。
+5. 内置默认全局快捷键开箱即用（`⌥⇧S` 全功能截图、`⌥⇧H` 3×3 画廊），可在 **Settings → Shortcuts & CLI** 点击任意槽位直接录制修改或追加更多快捷键。
+6. **依赖说明**：截图、标注、画廊内嵌视频播放与 Vision OCR 均调用系统原生能力，零额外依赖；如需支持暂停/继续的 MP4 录屏，可选安装 `brew install ffmpeg`（未安装时支持系统 `screencapture` 及内置 GIF 录制）。
 
 ### Windows
 

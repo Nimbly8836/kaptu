@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import { listen } from "@tauri-apps/api/event";
   import {
+    AlertTriangle,
     GripVertical,
     Keyboard,
     MousePointerClick,
@@ -12,6 +13,7 @@
   import {
     getRecordingProgress,
     getUiPlatformInfo,
+    requestSystemPermission,
     stopRecording,
     toggleRecordingHud,
     toggleRecordingPause,
@@ -89,8 +91,31 @@
         </span>
       </div>
 
-      <!-- Controls: Pause/Resume, Keys, Clicks, Stop (fire on primary pointerdown for guaranteed macOS 1st-click) -->
+      <!-- Controls: Permission Alert (when input monitor lacks OS access), Pause/Resume, Keys, Clicks, Stop -->
       <div class="flex shrink-0 items-center gap-1">
+        {#if progress.hint && (progress.show_keystrokes || progress.show_mouse_clicks)}
+          <button
+            type="button"
+            onpointerdown={(e) => {
+              if (e.button === 0 && modifierStyle === "meta") {
+                e.preventDefault();
+                e.stopPropagation();
+                void requestSystemPermission("input_monitoring");
+              }
+            }}
+            onclick={(e) => {
+              if (e.detail === 0 && modifierStyle === "meta") {
+                void requestSystemPermission("input_monitoring");
+              }
+            }}
+            title={progress.hint}
+            class="flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-amber-400/35 bg-amber-500/15 px-2 text-[10.5px] font-medium text-amber-300 transition-colors hover:bg-amber-500/25"
+          >
+            <AlertTriangle size={11} />
+            <span>{modifierStyle === "meta" ? "Grant Access" : "HUD N/A"}</span>
+          </button>
+        {/if}
+
         <button
           type="button"
           onpointerdown={(e) => {
@@ -129,10 +154,14 @@
                 void toggleRecordingHud({ showKeystrokes: !progress.show_keystrokes });
               }
             }}
-            title="Toggle keystroke overlay"
+            title={progress.hint
+              ? `Keystroke HUD unavailable: ${progress.hint}`
+              : "Toggle keystroke overlay"}
             aria-label="Toggle keystroke overlay"
-            class="flex h-7 w-7 items-center justify-center rounded-full transition-colors {progress.show_keystrokes
-              ? 'text-[var(--kaptu-accent)]'
+            class="relative flex h-7 w-7 items-center justify-center rounded-full transition-colors {progress.show_keystrokes
+              ? progress.hint
+                ? 'text-amber-300'
+                : 'text-[var(--kaptu-accent)]'
               : 'text-[var(--kaptu-text-muted)] hover:bg-[var(--kaptu-surface-hover)]'}"
           >
             <Keyboard size={13} />
@@ -181,10 +210,14 @@
               void toggleRecordingHud({ showMouseClicks: !progress.show_mouse_clicks });
             }
           }}
-          title="Toggle mouse click ripples"
+          title={progress.hint
+            ? `Click ripples unavailable: ${progress.hint}`
+            : "Toggle mouse click ripples"}
           aria-label="Toggle mouse click ripples"
           class="flex h-7 w-7 items-center justify-center rounded-full transition-colors {progress.show_mouse_clicks
-            ? 'bg-[var(--kaptu-accent-soft)] text-[var(--kaptu-accent)]'
+            ? progress.hint
+              ? 'bg-amber-500/15 text-amber-300'
+              : 'bg-[var(--kaptu-accent-soft)] text-[var(--kaptu-accent)]'
             : 'text-[var(--kaptu-text-muted)] hover:bg-[var(--kaptu-surface-hover)]'}"
         >
           <MousePointerClick size={13} />

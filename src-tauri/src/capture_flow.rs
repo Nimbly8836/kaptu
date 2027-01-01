@@ -1489,10 +1489,9 @@ pub fn handle_action(app: &AppHandle, action: Action) -> Result<ActionDispatchRe
             state.frames.insert_png(frame_key.clone(), png_bytes);
 
             let label = format!("pin-{}", pin_id.simple());
-            let scale = (520.0 / (w.max(1) as f64)).min(1.0);
-            let win_w = ((w as f64) * scale).clamp(180.0, 760.0);
-            let win_h = ((h as f64) * scale).clamp(120.0, 560.0);
-            crate::platform::create_and_show_pin_window(app, &label, &frame_key, win_w, win_h)?;
+            crate::platform::create_and_show_pin_window(
+                app, &label, &frame_key, w, h, 720.0, 540.0,
+            )?;
             Ok(ActionDispatchResponse {
                 accepted: true,
                 action,

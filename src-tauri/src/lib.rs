@@ -10,6 +10,7 @@ mod quick_access;
 mod record_flow;
 mod scroll_flow;
 mod shortcuts;
+mod tray;
 mod updater;
 
 use std::sync::atomic::AtomicBool;
@@ -30,13 +31,14 @@ use crate::commands::{
     gallery_delete, gallery_list, gallery_open_editor, gallery_open_media, gallery_open_pin,
     gallery_pack_zip, gallery_refresh, gallery_save, gallery_stitch_collage, get_active_session,
     get_config, get_input_hud_config, get_recording_progress, get_scroll_progress,
-    get_shortcut_statuses, get_ui_platform_info, install_app_update, open_external_url,
-    open_gallery, overlay_ready, probe_inline_video_support, quick_access_copy,
-    quick_access_cursor_inside, quick_access_delete, quick_access_dismiss, quick_access_list,
-    quick_access_open_editor, quick_access_open_media, quick_access_open_pin,
+    get_shortcut_statuses, get_system_permissions, get_ui_platform_info, install_app_update,
+    open_external_url, open_gallery, overlay_ready, pin_copy_frame, probe_inline_video_support,
+    quick_access_copy, quick_access_cursor_inside, quick_access_delete, quick_access_dismiss,
+    quick_access_list, quick_access_open_editor, quick_access_open_media, quick_access_open_pin,
     quick_access_prepare_drag, quick_access_preview_placement, quick_access_save,
-    quick_access_transient_state, save_config, set_global_shortcuts_paused, start_recording,
-    start_scrolling_capture, stop_recording, toggle_recording_hud, toggle_recording_pause,
+    quick_access_transient_state, request_system_permission, save_config,
+    set_global_shortcuts_paused, set_pin_opacity, start_recording, start_scrolling_capture,
+    stop_recording, toggle_recording_hud, toggle_recording_pause,
 };
 use crate::ipc_server::{
     IpcShotReply, query_status_from_running_instance, run_shot_on_running_instance,
@@ -358,9 +360,8 @@ pub fn run_with_launch_mode(mode: LaunchMode) {
             }
             WindowEvent::Resized(_) => {
                 let label = window.label();
-                let is_app_window = matches!(label, "main" | "gallery")
-                    || label.starts_with("editor-")
-                    || label.starts_with("pin-");
+                let is_app_window =
+                    matches!(label, "main" | "gallery") || label.starts_with("editor-");
                 if is_app_window
                     && let Some(webview_win) = window.app_handle().get_webview_window(label)
                 {
@@ -388,6 +389,7 @@ pub fn run_with_launch_mode(mode: LaunchMode) {
                 });
             }
             record_flow::clear_recording_state_file();
+            tray::setup_tray(&app_handle);
             spawn_ipc_listener(app_handle.clone());
             let _ = shortcuts::sync_from_config(&app_handle, &initial_shortcuts);
 
@@ -417,7 +419,11 @@ pub fn run_with_launch_mode(mode: LaunchMode) {
         })
         .invoke_handler(tauri::generate_handler![
             get_ui_platform_info,
+            get_system_permissions,
+            request_system_permission,
             probe_inline_video_support,
+            set_pin_opacity,
+            pin_copy_frame,
             get_config,
             save_config,
             get_shortcut_statuses,
@@ -481,11 +487,19 @@ pub fn run_with_launch_mode(mode: LaunchMode) {
             // Keep the resident background daemon alive even when all WebViews (including an
             // idle-reaped `overlay`) are closed (`code.is_none()`), while still honoring explicit
             // `app.exit(...)` and OS signals.
-            app.run(|_app_handle, event| {
-                if let tauri::RunEvent::ExitRequested { api, code, .. } = event
-                    && code.is_none()
-                {
+            app.run(|app_handle, event| match event {
+                tauri::RunEvent::ExitRequested { api, code, .. } if code.is_none() => {
                     api.prevent_exit();
+                }
+                #[cfg(target_os = "macos")]
+                tauri::RunEvent::Reopen {
+                    has_visible_windows,
+                    ..
+                } if !has_visible_windows => {
+                    open_settings_window(app_handle);
+                }
+                _ => {
+                    let _ = app_handle;
                 }
             });
         }
